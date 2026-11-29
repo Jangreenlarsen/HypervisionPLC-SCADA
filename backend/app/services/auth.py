@@ -50,6 +50,21 @@ LOCK_S = 60
 # serveren travl med scrypt. Over grænsen afvises der med 429 uden at beregne noget.
 IP_MAX_FAILS = 20
 IP_FAIL_WINDOW_S = 300
+# Pr. brugernavn på tværs af IP-adresser (SIK-3, S-04): en angriber, der skifter adresse, rammer stadig én fælles grænse.
+# Låsen er stigende (30 s, 60 s, 120 s ... højst 15 min) og nulstilles efter en time uden ny lås. Afvejning: den, der kender et
+# brugernavn, kan holde det midlertidigt låst — men aldrig længere end USER_LOCK_MAX_S ad gangen, og `scada-tool restart` rydder den.
+# KENDTE ENHEDER: efter et vellykket login får browseren en signeret enheds-cookie (DEVICE_COOKIE_TTL_S). Et forsøg med en gyldig
+# cookie for samme brugernavn rammes ikke af brugernavnslåsen og tæller ikke mod den — så en angriber, der låser brugernavnet, ikke
+# kan låse brugeren selv ude. (bruger, IP)- og IP-grænserne gælder stadig for alle.
+DEVICE_COOKIE_TTL_S = 90 * 86400
+_DEVICE_CONTEXT = b"scada-device-cookie-v1"
+USER_MAX_FAILS = 10
+USER_LOCK_BASE_S = 30
+USER_LOCK_MAX_S = 900
+USER_LEVEL_DECAY_S = 3600
+# Tællerne ryddes højst så ofte, og ingen af dem vokser ud over MAX_TRACKED poster (ukendte brugernavne og adresser er angriberens valg)
+PRUNE_INTERVAL_S = 60
+MAX_TRACKED = 5000
 # Højst så mange adgangskode-tjek (scrypt) ad gangen; de køres i en tråd, men begrænses, så en byge ikke æder CPU'en
 VERIFY_CONCURRENCY = 2
 VERIFY_WAIT_S = 15
@@ -114,13 +129,20 @@ def check_password_rules(password: Any, username: str = "") -> str:
 
 
 class AuthService:
-    def __init__(self, db: Database, data_dir: Path, *, session_ttl_s: float = 8 * 3600):
+    def __init__(self, db: Database, data_dir: Path, *, session_ttl_s: float = 8 * 3600, secrets_store: Any = None):
         self.db = db
         self.data_dir = data_dir
+        self._secrets = secrets_store           # SecretStore (secrets.json, git-ignoreret): nøglen til enheds-cookien
+        self._device_key_cache: bytes | None = None
+        self._device_key_lock = threading.Lock()
+        self._device_key_retry_at = 0.0
         self.session_ttl_s = session_ttl_s
-        self._fails: dict[tuple[str, str], list[float]] = {}
+        self._fails: dict[tuple[str, str], list[float]] = {}        # (brugernavn, IP) → tidspunkter (inkl. forsøg under behandling)
         self._locked_until: dict[tuple[str, str], float] = {}
-        self._ip_fails: dict[str, list[float]] = {}
+        self._ip_fails: dict[str, list[float]] = {}                 # IP → tidspunkter
+        self._user_fails: dict[str, list[float]] = {}               # brugernavn (alle IP) → tidspunkter
+        self._user_lock: dict[str, tuple[float, int, float]] = {}   # brugernavn → (låst til, niveau, sidste lås)
+        self._last_prune = 0.0
         self._guard = threading.Lock()   # login kører i tråde (G1): tællerne opdateres under lås
         self._verify_slots = threading.BoundedSemaphore(VERIFY_CONCURRENCY)
         self._dummy_hash = hash_password(secrets.token_hex(16))
@@ -155,38 +177,167 @@ class AuthService:
 
     # ----------------------------------------------------------------- login
 
-    def login(self, username: Any, password: Any, ip: str) -> tuple[str, CurrentUser]:
+    # Tællerne: alt under self._guard. Et forsøg RESERVERES (tælles som en fejl), før scrypt kører, og trækkes fra ved succes —
+    # ellers kunne et vilkårligt antal parallelle forsøg alle passere kontrollen, før den første fejl blev talt (S-15).
+    def _recent(self, table: dict, key: Any, window: float, now: float) -> list[float]:
+        """Posten uden forældede tidspunkter (en tom post fjernes, så tabellen ikke vokser)."""
+        fresh = [t for t in table.get(key, []) if now - t < window]
+        if fresh:
+            table[key] = fresh
+        else:
+            table.pop(key, None)
+        return fresh
+
+    def _prune(self, now: float) -> None:
+        """Ryd alle tællere for forældede poster og begræns deres størrelse. Kaldes under self._guard."""
+        biggest = max(len(self._fails), len(self._ip_fails), len(self._user_fails), len(self._locked_until), len(self._user_lock))
+        if now - self._last_prune < PRUNE_INTERVAL_S and biggest <= MAX_TRACKED:
+            return
+        self._last_prune = now
+        for table, window in ((self._fails, FAIL_WINDOW_S), (self._ip_fails, IP_FAIL_WINDOW_S), (self._user_fails, FAIL_WINDOW_S)):
+            for key in list(table):
+                self._recent(table, key, window, now)
+            if len(table) > MAX_TRACKED:          # stadig for mange: de ældste (sidste tidspunkt) fjernes først
+                for key in sorted(table, key=lambda k: max(table[k]))[:len(table) - MAX_TRACKED]:
+                    table.pop(key, None)
+        for key in [k for k, until in self._locked_until.items() if until <= now]:
+            del self._locked_until[key]
+        for key in [k for k, (until, _lvl, last) in self._user_lock.items() if until <= now and now - last > USER_LEVEL_DECAY_S]:
+            del self._user_lock[key]
+        if len(self._locked_until) > MAX_TRACKED:
+            for key in sorted(self._locked_until, key=lambda k: self._locked_until[k])[:len(self._locked_until) - MAX_TRACKED]:
+                del self._locked_until[key]
+        if len(self._user_lock) > MAX_TRACKED:
+            for key in sorted(self._user_lock, key=lambda k: self._user_lock[k][0])[:len(self._user_lock) - MAX_TRACKED]:
+                del self._user_lock[key]
+
+    # ------------------------------------------------------------- kendte enheder
+    # Login må ALDRIG afhænge af enheds-cookien: alt herunder fanger sine egne fejl og giver "ingen cookie" / "ukendt enhed".
+    def _device_key(self) -> bytes | None:
+        """HMAC-nøglen til enheds-cookien. Ligger i secrets.json (genereres første gang; aldrig i git, log eller svar). Kan filen ikke
+        læses eller skrives (korrupt, ingen rettigheder, ingen SecretStore), er der ingen nøgle: None (en advarsel logges højst hvert
+        femte minut, aldrig med værdien), og så udstedes og accepteres ingen cookies — login virker uændret."""
+        key = self._device_key_cache
+        if key is not None:
+            return key
+        with self._device_key_lock:
+            if self._device_key_cache is not None:             # læs igen inden for låsen: en anden tråd kan have lavet den
+                return self._device_key_cache
+            if time.monotonic() < self._device_key_retry_at or self._secrets is None:
+                return None
+            try:
+                value = self._secrets.get_secret("auth", "device_key")
+                if not value:
+                    value = secrets.token_hex(32)
+                    self._secrets.set_secret("auth", "device_key", value)
+                self._device_key_cache = value.encode("utf-8")
+                return self._device_key_cache
+            except Exception as exc:                            # noqa: BLE001 — korrupt/ikke skrivbar secrets.json
+                self._device_key_retry_at = time.monotonic() + 300
+                log.warning("Enheds-cookien er slået fra: nøglen kan ikke læses/gemmes i secrets.json (%s) — login virker uændret",
+                            type(exc).__name__)
+                return None
+
+    def _device_sig(self, user: dict[str, Any], expires: int) -> str | None:
+        # Bundet til brugeren (navn + oprettelsestidspunkt: en slettet og genoprettet bruger arver ikke) og til adgangskode-hashen og
+        # `updated_at`: en nulstilling/ændring af adgangskoden, rolle eller deaktivering/aktivering gør alle eksisterende cookies ugyldige.
+        key = self._device_key()
+        if key is None:
+            return None
+        msg = "\x00".join((user["username"].lower(), repr(user["created_at"]), repr(user["updated_at"]), user["password_hash"], str(expires)))
+        return hmac.new(key, _DEVICE_CONTEXT + b"\x00" + msg.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def issue_device_cookie(self, username: str) -> str | None:
+        """Cookie-værdi til en bruger, der lige har logget ind (None, hvis brugeren ikke findes eller cookien er slået fra)."""
+        try:
+            user = self.db.get_user(username)
+            if user is None:
+                return None
+            expires = int(time.time() + DEVICE_COOKIE_TTL_S)
+            sig = self._device_sig(user, expires)
+            return f"{expires}.{sig}" if sig else None
+        except Exception:                                        # noqa: BLE001 — login må aldrig fejle på en cookie
+            log.warning("Enheds-cookie kunne ikke udstedes", exc_info=True)
+            return None
+
+    def _known_device(self, cookie: str | None, user: dict[str, Any] | None, now: float) -> bool:
+        if not cookie or user is None or len(cookie) > 200 or not cookie.isascii():
+            return False
+        try:
+            exp_text, _, sig = cookie.partition(".")
+            if not (exp_text.isdigit() and len(exp_text) <= 12) or int(exp_text) < now:
+                return False
+            expected = self._device_sig(user, int(exp_text))
+            return expected is not None and hmac.compare_digest(sig.encode("ascii"), expected.encode("ascii"))
+        except (ValueError, TypeError, UnicodeError, OverflowError, KeyError):
+            return False
+
+    def _release(self, key: tuple[str, str], ip: str, ukey: str, stamp: float) -> None:
+        """Træk et reserveret forsøg fra igen (succes, eller et forsøg der aldrig nåede at blive afgjort)."""
+        with self._guard:
+            for table, k in ((self._fails, key), (self._ip_fails, ip), (self._user_fails, ukey)):
+                items = table.get(k)
+                if items and stamp in items:
+                    items.remove(stamp)
+                    if not items:
+                        table.pop(k, None)
+
+    def login(self, username: Any, password: Any, ip: str, device: str | None = None) -> tuple[str, CurrentUser]:
         if not isinstance(username, str) or not isinstance(password, str) or not username.strip() or not password:
             raise ServiceError(400, "Brugernavn og adgangskode skal udfyldes")
         username = username.strip()
-        key = (username.lower(), ip)
+        ukey = username.lower()
+        key = (ukey, ip)
         now = time.time()
+        known = self._known_device(device, self.db.get_user(username), now)     # gyldig enheds-cookie for dette brugernavn
         with self._guard:
+            self._prune(now)
             locked = self._locked_until.get(key, 0) - now
-            ip_fails = [t for t in self._ip_fails.get(ip, []) if now - t < IP_FAIL_WINDOW_S]
-            self._ip_fails[ip] = ip_fails
-        if locked > 0:
-            raise ServiceError(429, f"For mange fejlede login-forsøg — prøv igen om {int(locked) + 1} s")
-        if len(ip_fails) >= IP_MAX_FAILS:
-            wait = int(IP_FAIL_WINDOW_S - (now - ip_fails[0])) + 1
-            raise ServiceError(429, f"For mange fejlede login-forsøg fra denne adresse — prøv igen om {wait} s")
-        user = self.db.get_user(username)
-        # Verificér altid (også for ukendt bruger), så svartiden ikke afslører om brugeren findes.
-        ok = self.verify(password, user["password_hash"] if user else self._dummy_hash)
+            user_locked = 0.0 if known else self._user_lock.get(ukey, (0.0, 0, 0.0))[0] - now
+            ip_fails = self._recent(self._ip_fails, ip, IP_FAIL_WINDOW_S, now)
+            fails = self._recent(self._fails, key, FAIL_WINDOW_S, now)
+            user_fails = self._recent(self._user_fails, ukey, FAIL_WINDOW_S, now)
+            if locked > 0:
+                raise ServiceError(429, f"For mange fejlede login-forsøg — prøv igen om {int(locked) + 1} s")
+            if user_locked > 0:
+                raise ServiceError(429, f"For mange fejlede login-forsøg på dette brugernavn — prøv igen om {int(user_locked) + 1} s")
+            if len(ip_fails) >= IP_MAX_FAILS:
+                wait = int(IP_FAIL_WINDOW_S - (now - ip_fails[0])) + 1
+                raise ServiceError(429, f"For mange fejlede login-forsøg fra denne adresse — prøv igen om {wait} s")
+            if len(fails) >= MAX_FAILS or (not known and len(user_fails) >= USER_MAX_FAILS):     # (grænsen er nået af forsøg, der stadig behandles)
+                raise ServiceError(429, "For mange login-forsøg på én gang — prøv igen om lidt")
+            # reservér forsøget som en fejl; det trækkes fra igen ved succes
+            self._fails.setdefault(key, []).append(now)
+            self._ip_fails.setdefault(ip, []).append(now)
+            if not known:
+                self._user_fails.setdefault(ukey, []).append(now)
+        try:
+            user = self.db.get_user(username)
+            # Verificér altid (også for ukendt bruger), så svartiden ikke afslører om brugeren findes.
+            ok = self.verify(password, user["password_hash"] if user else self._dummy_hash)
+        except BaseException:
+            self._release(key, ip, ukey, now)       # uafgjort (fx 503 optaget, databasefejl): ingen fejl at tælle
+            raise
         if not user or not ok or user["disabled"]:
             with self._guard:
-                fails = [t for t in self._fails.get(key, []) if now - t < FAIL_WINDOW_S] + [now]
-                self._fails[key] = fails
-                if len(fails) >= MAX_FAILS:
+                if len(self._fails.get(key, [])) >= MAX_FAILS:
                     self._locked_until[key] = now + LOCK_S
                     self._fails.pop(key, None)
-                self._ip_fails.setdefault(ip, []).append(now)
-            log.warning("Fejlet login for '%s' fra %s", username, ip)
+                if not known and len(self._user_fails.get(ukey, [])) >= USER_MAX_FAILS:
+                    _until, level, last = self._user_lock.get(ukey, (0.0, 0, 0.0))
+                    level = level + 1 if now - last < USER_LEVEL_DECAY_S else 1
+                    wait_s = min(USER_LOCK_BASE_S * 2 ** (level - 1), USER_LOCK_MAX_S)
+                    self._user_lock[ukey] = (now + wait_s, level, now)
+                    self._user_fails.pop(ukey, None)
+                    log.warning("Brugernavnet '%s' er låst i %d s efter %d fejlede forsøg fra flere adresser", username[:64], wait_s, USER_MAX_FAILS)
+            log.warning("Fejlet login for '%s' fra %s", username[:64], ip)
             if user and ok and user["disabled"]:
                 raise ServiceError(403, "Brugeren er deaktiveret")
             raise ServiceError(401, "Forkert brugernavn eller adgangskode")
+        self._release(key, ip, ukey, now)
         with self._guard:
             self._fails.pop(key, None)
+            self._user_fails.pop(ukey, None)
         token = secrets.token_urlsafe(32)
         self.db.purge_expired_sessions(now)
         self.db.insert_session(_token_hash(token), user["username"], now + self.session_ttl_s, ip)

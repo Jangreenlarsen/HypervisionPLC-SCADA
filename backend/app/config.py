@@ -9,6 +9,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .clientip import DEFAULT_TRUSTED, normalize_list
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 log = logging.getLogger(__name__)
@@ -78,8 +80,13 @@ class Settings:
     energy_days: float = field(default_factory=lambda: _env_float("SCADA_ENERGY_DAYS", 400.0))
     # Root-ejet mappe med status/log for netværksændringer (deploy/apply-config.sh); tjenesten kun læser den
     net_state_dir: Path = field(default_factory=lambda: Path(os.environ.get("SCADA_NET_STATE_DIR", "/var/lib/hypervisionplc-scada-net")))
+    # Root-ejet mappe med status/log for OTA-opdateringer (deploy/apply-update.sh); tjenesten kun læser den
+    update_state_dir: Path = field(default_factory=lambda: Path(os.environ.get("SCADA_UPDATE_STATE_DIR", "/var/lib/hypervisionplc-scada-update")))
     # LLM-hjælperen (v3.37.0): llama-server lytter kun på 127.0.0.1:<port> (deploy/hypervisionplc-scada-llm.service)
     llm_port: int = field(default_factory=lambda: int(os.environ.get("SCADA_LLM_PORT", "8091")))
+    # Betroede reverse proxyer (IP/CIDR, kommasepareret): kun fra dem læses klientens adresse af X-Real-IP/X-Forwarded-For (SIK-3).
+    # Loopback er altid betroet. Kan også sættes under System › Konfiguration (gemmes i <data>/config/settings.json og vinder).
+    trusted_proxies: str = field(default_factory=lambda: os.environ.get("SCADA_TRUSTED_PROXIES") or DEFAULT_TRUSTED)
     start_runtimes: bool = True
 
     def __post_init__(self) -> None:
@@ -87,6 +94,10 @@ class Settings:
             raise ValueError("SCADA_PLC_RATE skal være mellem 0 og 9 req/s (PLC'ens grænse er 10 pr. IP)")
         if self.poll_fast_s <= 0 or self.poll_slow_s <= 0:
             raise ValueError("Poll-intervaller skal være > 0")
+        try:
+            self.trusted_proxies = normalize_list(self.trusted_proxies)
+        except ValueError as exc:
+            raise ValueError(f"SCADA_TRUSTED_PROXIES: {exc}") from None
 
     @property
     def db_path(self) -> Path:
@@ -109,6 +120,14 @@ class Settings:
                 "sendes ukrypteret. Kør bag nginx med TLS og sæt SCADA_COOKIE_SECURE=true."
             )
         return warnings
+
+
+def env_trusted_proxies() -> str:
+    """Betroede proxyer fra miljøvariablen (eller standarden) — det, der gælder, når intet er gemt under System › Konfiguration."""
+    try:
+        return normalize_list(os.environ.get("SCADA_TRUSTED_PROXIES") or DEFAULT_TRUSTED)
+    except ValueError:
+        return DEFAULT_TRUSTED
 
 
 def read_version() -> dict[str, str]:

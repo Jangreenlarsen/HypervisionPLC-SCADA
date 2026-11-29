@@ -17,7 +17,7 @@ from starlette.background import BackgroundTask
 from ..services.auth import CurrentUser
 from ..services.backup import MAX_RESTORE_BYTES, BackupService
 from ..services.errors import ServiceError
-from .auth import ADMIN, audit, require
+from .auth import ADMIN, audit, client_ip, require
 
 log = logging.getLogger("scada.backup")
 router = APIRouter(prefix="/api/backup")
@@ -52,7 +52,7 @@ async def restore(request: Request, user: CurrentUser = Depends(require("admin")
     try:
         result = await _svc(request).restore(backup, user.username)
     except ServiceError as exc:
-        request.app.state.audit_service.record(user.username, request.client.host if request.client else "",
+        request.app.state.audit_service.record(user.username, client_ip(request),
                                                "backup.restore", "", {}, "error", exc.message[:500])
         raise
     # En ældre backup kan have den gamle symbolmodel (før v5.1.0): konvertér den gendannede tegningsopsætning med det samme
@@ -133,7 +133,7 @@ async def merge_trends(request: Request, user: CurrentUser = Depends(require("ad
         try:
             result = await asyncio.to_thread(_svc(request).merge_trends, path)
         except ServiceError as exc:
-            request.app.state.audit_service.record(user.username, request.client.host if request.client else "",
+            request.app.state.audit_service.record(user.username, client_ip(request),
                                                    "backup.trends.merge", "", {"size": size}, "error", exc.message[:500])
             raise
         audit(request, "backup.trends.merge", "", {"size": size, **result})

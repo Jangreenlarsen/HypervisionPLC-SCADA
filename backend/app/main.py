@@ -127,10 +127,10 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         for warning in settings.warn_insecure():
             log.warning("SIKKERHED: %s", warning)
         db = Database(settings.db_path)
-        auth = AuthService(db, settings.data_dir, session_ttl_s=settings.session_hours * 3600)
+        secrets = SecretStore(settings.secrets_path)
+        auth = AuthService(db, settings.data_dir, session_ttl_s=settings.session_hours * 3600, secrets_store=secrets)
         auth.bootstrap(settings.admin_password)
         app.state.auth_service = auth
-        secrets = SecretStore(settings.secrets_path)
         app.state.secrets = secrets
         app.state.metrics_auth_failures = 0
         app.state.metrics_last_log = {}
@@ -164,7 +164,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         app.state.backup_service = BackupService(manager, drawing_files, settings.data_dir / "backups",
                                                  keep=max(1, settings.backup_keep),
                                                  trend_keep=max(0, settings.trend_backup_keep))
-        app.state.update_service = UpdateService(settings.data_dir, app.state.backup_service)
+        app.state.update_service = UpdateService(settings.data_dir, app.state.backup_service, state_dir=settings.update_state_dir)
         app.state.github_releases = GitHubReleases(settings.update_repo)
         app.state.network_service = NetworkService(settings.data_dir, settings.net_state_dir)
         app.state.power_service = PowerService(settings.data_dir, settings.net_state_dir)

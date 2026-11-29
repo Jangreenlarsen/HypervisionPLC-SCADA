@@ -28,7 +28,7 @@ Under **Tags**: afkryds tagsene (Shift-klik vælger et interval, **Vælg alle** 
 Under **Tags**: tryk **Redigér** ved tagget og udfyld **H**/**HH** (høj) eller **L**/**LL** (lav). **Dødbånd** er alarmens hysterese: hvor langt værdien skal tilbage, før alarmen ophører. **Forsinkelse** er hvor længe grænsen skal være overskredet. Prioriteten følger som standard niveauet (HH/LL høj, H/L medium), men **Prioritet** på tagget kan sættes til Høj, Medium eller Lav. Under **Konsekvens**, **Handling** og **Svartid** kan du beskrive, hvad alarmen betyder og hvad operatøren skal gøre; teksten vises under alarmen.
 
 ## Hvordan opretter jeg en ny bruger (ny konto, login til en kollega)?
-<!-- kilde: 13-system#m-brugere sha:b7af828c -->
+<!-- kilde: 13-system#m-brugere sha:e9d2bd68 -->
 Som admin: **System › Brugere**, udfyld **Brugernavn**, vælg **Rolle** og en **midlertidig adgangskode** (mindst 10 tegn), og opret. Brugeren vælger sin egen adgangskode ved første login. Viewer, operatør og driftpanel kan begrænses til udvalgte tegninger.
 
 ## Hvordan skifter jeg min egen adgangskode?
@@ -64,5 +64,5 @@ Som admin: **System › Hjælper (LLM)**. Vælg hardwareprofil, og tryk **Hent o
 Under **Tags**: tryk **Foreslå tags fra PLC**. SCADA'en henter PLC'ens variabler som forslag; afkryds dem, du vil have, og tryk **Importér valgte**. En hel opsætning med tags flyttes mellem servere med **System › Backup** (hent og gendan).
 
 ## Hvordan begrænser jeg en operatør til én eller få tegninger (tegningsadgang, kun se én tegning)?
-<!-- kilde: 13-system#m-brugere sha:b7af828c -->
+<!-- kilde: 13-system#m-brugere sha:e9d2bd68 -->
 Som admin: **System › Brugere**, vælg **Tegningsadgang** for brugeren (viewer, operatør eller driftpanel) og sæt hak ved de tegninger, brugeren må se. Brugeren ser så kun de tegninger og deres tags og kan kun betjene dér. Tekniker og admin ser altid alle tegninger.

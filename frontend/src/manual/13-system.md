@@ -121,6 +121,10 @@ Siden bruger Home Assistant REST-sensorer; en automatisk opdagelse (MQTT) kommer
 
 > Systemet tillader **ikke**, at den sidste aktive administrator slettes, nedgraderes eller deaktiveres — så ingen kan låse sig ude. Reglerne håndhæves af serveren.
 
+**Login-låsning**: efter 5 forkerte adgangskoder på 5 minutter fra samme adresse er brugernavnet låst i 60 sekunder fra den adresse. Kommer der 10 forkerte forsøg på samme brugernavn fra forskellige adresser, låses brugernavnet helt, først i 30 sekunder og derefter dobbelt så længe hver gang, højst 15 minutter; låsen nulstilles efter en time uden ny lås. Et forsøg tæller allerede, mens adgangskoden kontrolleres, så mange forsøg på samme tid ikke kan slippe forbi grænsen. Låsningen ryddes også, når tjenesten genstartes (`scada-tool restart`).
+
+**Kendte enheder**: når du har logget ind, husker browseren dig som en kendt enhed i 90 dage (en signeret cookie, `scada_dev`; den kan ikke læses af sider eller scripts, og den er knyttet til dit brugernavn). Er dit brugernavn låst, fordi nogen andre har gættet forkert mange gange fra andre adresser, kan du stadig logge ind fra en kendt enhed. Fejlede forsøg fra en kendt enhed tæller ikke med i den fælles lås for brugernavnet, men låsen pr. adresse og pr. brugernavn og adresse gælder stadig for alle. Skifter eller nulstilles adgangskoden, eller ændres rolle eller deaktivering for brugeren, holder alle kendte enheder op med at virke, og brugeren skal logge ind igen på hver enhed. En ny browser eller en ryddet cookie er en ukendt enhed.
+
 ## Backup
 
 ![Backup: hent og gendan opsætningen, trend-historik og backup på serveren](../../public/manual/backup.png)
@@ -210,6 +214,12 @@ For at skåne SD-kortet kan historikken ligge på en **USB-SSD**:
 4. Den gamle fil bliver liggende som `trends.db.moved`, til du selv sletter den.
 
 **Tilbage til datamappen** flytter den den anden vej. Mangler disken ved en genstart, starter SCADA'en alligevel — med en tom database i datamappen og en advarsel på siden; historikken på disken er urørt og kommer tilbage, når disken er monteret og du flytter databasen dertil igen.
+
+### Betroede proxyer (klientens IP-adresse)
+
+Login-låsning, audit-loggen og IP-begrænsede API-nøgler bruger klientens IP-adresse. Serveren læser kun adressen fra headerne `X-Real-IP` og `X-Forwarded-For`, når forbindelsen kommer fra en **betroet proxy**. Ellers kunne alle skrive en falsk adresse. Nginx på selve maskinen (loopback) er altid betroet.
+
+Står der endnu en reverse proxy foran maskinen, fx i en DMZ, skal dens adresse skrives i feltet **Betroede proxyer** (IP-adresser eller net adskilt med komma, fx `10.1.130.1`). Ellers står proxyens adresse i loggen i stedet for klientens. Siden viser, hvad serveren ser for din egen forespørgsel, og advarer, hvis der ser ud til at være en ekstra proxy, der ikke er betroet (headeren `X-Forwarded-For` har mindst to led, og den sidste adresse er en privat adresse, der ikke er betroet). Tomt felt betyder standarden (miljøvariablen `SCADA_TRUSTED_PROXIES`, ellers kun loopback). Ændringen gælder straks og skrives i auditloggen. Skriv kun proxyer, du selv kontrollerer, og ikke brede net (IPv4 mindst /8, IPv6 mindst /32). Den ekstra proxy skal enten **overskrive** `X-Forwarded-For` med klientens adresse (nginx: `proxy_set_header X-Forwarded-For $remote_addr;`) eller **tilføje** til den (`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Den må aldrig sende klientens egen header uændret videre, for så kan adressen forfalskes. `X-Real-IP` bruges kun fra nginx på selve maskinen; fra en ekstra proxy læses kun `X-Forwarded-For`.
 
 ### Netværksopsætning
 

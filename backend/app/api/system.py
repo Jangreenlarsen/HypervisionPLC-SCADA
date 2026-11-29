@@ -12,7 +12,7 @@ from ..services.auth import CurrentUser
 from ..services.errors import ServiceError
 from ..services.github_releases import GitHubReleases
 from ..services.updates import MAX_PACKAGE_BYTES, UpdateService
-from .auth import ADMIN, audit, require
+from .auth import ADMIN, audit, client_ip, require
 
 router = APIRouter(prefix="/api/system/update")
 
@@ -50,7 +50,7 @@ async def upload(request: Request, user: CurrentUser = Depends(require("admin"))
         try:
             info = await asyncio.to_thread(svc.stage, user.username, incoming)
         except ServiceError as exc:
-            request.app.state.audit_service.record(user.username, request.client.host if request.client else "",
+            request.app.state.audit_service.record(user.username, client_ip(request),
                                                    "system.update.upload", "", {"size": size}, "error", exc.message[:500])
             raise
     audit(request, "system.update.upload", info["version"], {"version": info["version"], "build": info["build"],
@@ -63,7 +63,7 @@ async def apply(body: ApplyBody, request: Request, user: CurrentUser = Depends(r
     try:
         result = await asyncio.to_thread(_svc(request).apply, body.sha256.lower(), user.username, body.reinstall)
     except ServiceError as exc:
-        request.app.state.audit_service.record(user.username, request.client.host if request.client else "",
+        request.app.state.audit_service.record(user.username, client_ip(request),
                                                "system.update.apply", "", {}, "error", exc.message[:500])
         raise
     audit(request, "system.update.apply", result["version"], result)
@@ -100,7 +100,7 @@ async def github_download(body: GitHubBody, request: Request, user: CurrentUser 
             await asyncio.to_thread(_gh(request).download, incoming, body.name)
             info = await asyncio.to_thread(svc.stage, user.username, incoming)
         except ServiceError as exc:
-            request.app.state.audit_service.record(user.username, request.client.host if request.client else "",
+            request.app.state.audit_service.record(user.username, client_ip(request),
                                                    "system.update.github", body.name, {"name": body.name}, "error", exc.message[:500])
             raise
     audit(request, "system.update.github", info["version"], {"version": info["version"], "build": info["build"], "name": body.name,
