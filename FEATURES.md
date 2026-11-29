@@ -5,6 +5,45 @@ Status: `planned` | `in-progress` | `done`
 
 Faseplan og detaljer: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.md#4-faseplan).
 
+### Backlog fra analysen 2026-11-29 (prioritet P0-P3; detaljer i docs/ANALYSE_2026-11-29.md §4, rækkefølge i §5)
+
+- [ ] planned P1 — **Signerede OTA- og LLM-pakker (ed25519 via openssl; offentlig nøgle root-ejet), tjekket af root-hjælperen og bootstrap** (opgave SIK-4; fund S-01, D-17; kriterier E8).
+- [ ] planned P1 — **Låste Python-afhængigheder med hashes og wheels i OTA-pakken (kræver godkendelse, hvis pip-tools bruges)** (opgave SIK-8; fund S-08, D-05; kriterier E9, F8).
+- [ ] planned P1 — **Tabt forbindelse vises tydeligt: gråtone/overlay med 'data forældet siden', server-heartbeat og klient-watchdog, forbindelsesbjælke på Alarmer og i driftpanelet (ISA-101)** (opgave UI-1; fund F-08, F-09, F-10; kriterier A8, A6).
+- [ ] planned P1 — **Atomar OTA med releases og symlink, genopretning efter strømsvigt, databasekopi før opdatering og integritetstjek ved opstart** (opgave DRI-1; fund D-01, D-04, D-13; kriterier F8, F1, E8).
+- [ ] planned P1 — **Backup til katastrofegendannelse: konsistent databasekopi med brugere til eksterne mål, rettet og øvet KATASTROFEOEVELSE** (opgave DRI-2; fund D-03; kriterier F3, F9).
+- [ ] planned P1 — **Selvhelende SCADA-tjeneste: systemd-watchdog, hukommelsesloft, StartLimit, pæn nedlukning, dyb health** (opgave DRI-5; fund D-09, D-18, P-22; kriterier F1, F4).
+- [ ] planned P1 — **CI på push og PR (pytest, svelte-check, npm test, build), release kun fra main, installationstest i Debian 12/13** (opgave QA-1; fund Q-01, D-17; kriterier G3, F8).
+- [ ] planned P1 — **Hurtigere backend-testsuite (session-fixture for mock-PLC, lav scrypt i tests, pytest.ini); xdist og timeout kræver godkendelse** (opgave QA-2; fund Q-02, Q-23; kriterier G3).
+- [ ] planned P2 — **Driftpanel: knapper mindst 44 px og bekræftelse på Log ud** (opgave BET-7; fund F-17; kriterier A12, G6).
+- [ ] planned P2 — **Kodeopdeling: driftpanel og operatører henter ikke tegneeditoren (bundle 2,6 MB)** (opgave UI-5; fund F-15; kriterier F6).
+- [ ] planned P2 — **Tilgængelighed: dialogfokus og fokusfælde, tastaturbetjening af tegningselementer, kontrast** (opgave UI-6; fund F-16, F-17, F-25; kriterier G6, A3).
+- [ ] planned P2 — **Driftsovervågning: genstarter, OOM, LLM-hukommelse, DB/WAL-størrelse, fejlede enheder, backupfejl og 'ingen ekstern backup' på Status** (opgave DRI-8; fund D-12, D-16, P-21; kriterier F4).
+- [ ] planned P2 — **Netværksændring bekræftes også mod gateway/subnet, ARP og PLC-nåbarhed** (opgave DRI-10; fund D-19; kriterier F2).
+- [ ] planned P2 — **Ydelse i hot paths: symbolruntime, flow-jobs, live-WS PLC-status, adresseopslag** (opgave PERF-3; fund Q-04, Q-05, Q-06, Q-09; kriterier F6).
+- [ ] planned P2 — **Databaseindekser og hurtig fritekstsøgning i alarmhistorikken** (opgave PERF-4; fund Q-07, Q-08; kriterier F6).
+- [ ] planned P2 — **Testhuller: ratelimit, PlcManager, afbrudt SSE, migrering fra gammel DB, test mod rigtig PLC, Playwright-røgtests** (opgave QA-3; fund Q-20, Q-22, Q-25; kriterier G3).
+- [ ] planned P2 — **Python-lint og typecheck (ruff, mypy; nye dev-afhængigheder, kræver godkendelse)** (opgave QA-4b; fund Q-15; kriterier G3).
+- [ ] planned P2 — **Alarm-KPI på Status: alarmrate pr. 10 min, stående alarmer, top-N (EEMUA 191)** (opgave NY-1; fund -; kriterier B7).
+- [ ] planned P2 — **Valgfri lyd ved ny ukvitteret alarm og aria-live; prioritet ikke kun som farve** (opgave NY-2; fund F-18; kriterier B9, A3).
+- [ ] planned P2 — **Gammel og ny værdi i audit ved ændring af alarmgrænser** (opgave NY-3; fund -; kriterier B10).
+- [ ] planned P3 — **Flowberegning med grænser i live og hurtigere pivotvalg** (opgave PERF-5; fund P-20; kriterier F6).
+- [ ] planned P3 — **Arkitekturtest for lag og udgående HTTP; API-laget uden direkte DB-kald; delte testvektorer for backend/frontend-regler** (opgave QA-5; fund Q-10, Q-11, Q-16; kriterier G3).
+- [ ] planned P3 — **Split gud-moduler: db.py, symbols.py, DrawEditor.svelte, SymbolGuide.svelte** (opgave QA-6; fund Q-12, Q-13; kriterier G3).
+- [ ] planned P3 — **Trusselsmodel og procedure for sikkerhedsopdateringer** (opgave DOK-4; fund -; kriterier E11).
+- [ ] planned P3 — **Eskalering af notifikationer for ikke-kvitterede alarmer** (opgave NY-4; fund -; kriterier B11).
+- [ ] planned P3 — **Nedsampling/rollup af gammel trendhistorik** (opgave NY-5; fund -; kriterier D2).
+- [ ] planned P3 — **Drifts- og driftstidsrapporter** (opgave NY-6; fund -; kriterier D5).
+- [ ] planned P3 — **Faceplate-dialog pr. udstyr og fælles driftsart (manuel/auto)** (opgave NY-7; fund -; kriterier A9, C4).
+- [ ] planned P3 — **Begrundet afgrænsning af redundans (enkeltenhed + koldt reserve-setup)** (opgave NY-8; fund -; kriterier F5).
+- [ ] planned P3 — **Flerfaktor (TOTP) for admin** (opgave NY-9; fund -; kriterier E12).
+- [ ] planned P3 — **Natvisning, kiosk-opsætning og bedre smal visning** (opgave NY-10; fund -; kriterier A12).
+- [ ] planned P3 — **Kapacitetsmåling på Pi 4/VM: tags, brugere, opdateringsrate** (opgave NY-11; fund -; kriterier F6).
+- [ ] planned P3 — **Lokal/fjern-spærring for hele anlægget** (opgave NY-12; fund -; kriterier C6).
+- [ ] planned P3 — **Sprogvalg (dansk/engelsk)** (opgave NY-13; fund -; kriterier G5).
+
+### Udført og ældre
+
 - [x] done v6.23.0 — **Fjerde LLM-variant: Qwen3.5-9B (*Test (9B)*)** (Jan 2026-11-23: "lav den som et 4. valg i System, så jeg lige kan teste den for en tid"). Ny post i `deploy/llm-models.json` (Apache-2.0, x86_64, `vm-16` og `vm-32`) og LLM-pakken udgivet som prerelease `llm-qwen3.5-9b-q4_k_m-b12179` (3 dele + SHA256, pakke-SHA256 `b53a9a4f…ace6`); vises sidst under System › Hjælper. Baggrund: femte LLM-måling (`docs/LLM_ANALYSE.md`).
 - [x] done v6.22.0 — **Tegningshierarki** (benchmark A1, PLAN.md › Benchmark-huller, Jan 2026-11-23): valgfri *overordnet tegning* (højst 4 niveauer, ingen cirkler, kontrolleres i backend), brødkrumme og knapper til undertegninger på Overview, og `click:goto` opdaterer adressen. Sletning gør undertegninger til øverste niveau.
 - [x] done v6.21.0 — **Fast ramme i topbaren** (benchmark A6): brugernavn, ur og PLC-status (fra live-strømmen) altid synlige på alle sider, med fast bredde.
