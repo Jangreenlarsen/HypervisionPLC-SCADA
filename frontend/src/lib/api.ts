@@ -31,20 +31,34 @@ export function notifyUnauthorized(): void {
   unauthorizedHandler?.();
 }
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+/** `timeoutMs`: afbryd kaldet efter så lang tid (betjening: samme tid som spærren mod dobbeltklik). Afbrydelsen stopper kun
+ *  ventetiden i browseren — serveren kan have udført kommandoen; beskeden siger det. Uden: ingen tidsgrænse. */
+export async function api<T = unknown>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
   let resp: Response;
   const file = body instanceof Blob; // filer sendes uændret (fx trend-historik), alt andet som JSON
+  const ctrl = timeoutMs ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let text: string;
   try {
-    resp = await fetch(path, {
-      method,
-      headers: body === undefined ? undefined : { 'Content-Type': file ? 'application/octet-stream' : 'application/json' },
-      body: body === undefined ? undefined : file ? (body as Blob) : JSON.stringify(body),
-    });
-  } catch (e) {
-    throw new ApiError(0, `Ingen forbindelse til SCADA-serveren (${(e as Error).message})`);
+    try {
+      resp = await fetch(path, {
+        method,
+        headers: body === undefined ? undefined : { 'Content-Type': file ? 'application/octet-stream' : 'application/json' },
+        body: body === undefined ? undefined : file ? (body as Blob) : JSON.stringify(body),
+        signal: ctrl?.signal,
+      });
+      // Også afbrydelse under læsning af svaret skal give den samme klare besked (ikke en rå DOMException)
+      text = resp.status === 204 ? '' : await resp.text();
+    } catch (e) {
+      if (ctrl?.signal.aborted) {
+        throw new ApiError(0, `Intet svar fra SCADA-serveren inden for ${Math.round((timeoutMs ?? 0) / 1000)} s — kommandoen kan være udført; kontrollér værdien, før du prøver igen`);
+      }
+      throw new ApiError(0, `Ingen forbindelse til SCADA-serveren (${(e as Error).message})`);
+    }
+    if (resp.status === 204) return undefined as T;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (resp.status === 204) return undefined as T;
-  const text = await resp.text();
   let data: unknown = text;
   try {
     data = text ? JSON.parse(text) : null;
@@ -57,7 +71,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 }
 
 export const get = <T>(path: string) => api<T>('GET', path);
-export const post = <T>(path: string, body: unknown) => api<T>('POST', path, body);
+export const post = <T>(path: string, body: unknown, timeoutMs?: number) => api<T>('POST', path, body, timeoutMs);
 export const patch = <T>(path: string, body: unknown) => api<T>('PATCH', path, body);
 export const put = <T>(path: string, body: unknown) => api<T>('PUT', path, body);
 export const del = (path: string) => api<void>('DELETE', path);

@@ -9,7 +9,7 @@
   import MessageSlot from '../lib/MessageSlot.svelte';
   import ChartBig from '../lib/ChartBig.svelte';
   import type { Msg } from '../lib/messages';
-  import { get, post, type Binding, type DrawingView, type LiveValue, type PlcSummary } from '../lib/api';
+  import { get, post as apiPost, type Binding, type DrawingView, type LiveValue, type PlcSummary } from '../lib/api';
   import { clickFor, parseSetpoint, positionLabel, positions, rangeText, toggleQuestion } from '../lib/actions';
   import { formatValue } from '../lib/animate';
   import { byTag as indexByTag, fitSvg, mountSvg, onLayoutChange, renderAll, renderBinding } from '../lib/canvas';
@@ -19,6 +19,11 @@
   import { panBy, pickDrawing, zoomAt, zoomLevel, type View } from '../lib/viewport';
   import { breadcrumb, childrenOf, flatOrder, indentedName } from '../lib/drawingTree';
   import { createLoadGuard, shouldLoadFromHash } from '../lib/loadGuard';
+  import { SEND_TIMEOUT_MS, bindingBlock, connectionBlock, createSendGuard, enterSubmits, expectedOf, operateBlock, recentStep, type LastStep } from '../lib/safeOperate';
+
+  // Betjening afbrydes efter samme tid som spærren mod dobbeltklik varer. Serveren kan have udført et afbrudt kald; toggle og
+  // symbolskift er dækket af `expected`/symbollåsen, og beskeden beder operatøren kontrollere værdien før et nyt forsøg
+  const post = <T,>(path: string, body: unknown): Promise<T> => apiPost<T>(path, body, SEND_TIMEOUT_MS);
 
   let { route = 'overview', canEdit = false, canOperate = false, panel = false, sourceUrl = '', onlogout }: {
     route?: string; canEdit?: boolean; canOperate?: boolean;
@@ -140,6 +145,10 @@
   let toastTimer: ReturnType<typeof setTimeout>;
 
   const values: Record<string, LiveValue> = {};
+  // `values` er et almindeligt objekt (tegningens render-funktioner læser det direkte). Dialogerne skal alligevel vise den levende
+  // værdi (F-01): hver ændring tæller `liveRev` op, og `lv()` læser den, så alt i en dialog, der går gennem `lv()`, opdateres.
+  let liveRev = $state(0);
+  const lv = (tag: string): LiveValue | undefined => { void liveRev; return values[tag]; };
   let byTag = new Map<string, Binding[]>();
 
   let alarmTags = new Map<string, 'unack' | 'ack'>();
@@ -163,14 +172,13 @@
   const symbolsOf = (): Record<string, SymbolView> => view?.symbol_config ?? {};
   let stopCharts: () => void = () => {};
   const shownPos = (element: string): number | null => {
-    const v = values[symbolsOf()[element]?.pseudo?.pos ?? '']?.value;
+    const v = lv(symbolsOf()[element]?.pseudo?.pos ?? '')?.value;
     return typeof v === 'number' ? v : null;
   };
   const symState = (element: string): SymbolState | null => {
     const p = symbolsOf()[element]?.pseudo;
     if (!p) return null;
-    const lv = values[p.state];
-    return (lv?.value as SymbolState) ?? 'unknown';
+    return (lv(p.state)?.value as SymbolState) ?? 'unknown';
   };
   const symName = (element: string): string =>
     svgRoot?.querySelector(`#${CSS.escape(element)}`)?.getAttribute('data-hv-name') || element;
@@ -191,6 +199,7 @@
   const live = new LiveClient(
     (changes) => {
       Object.assign(values, changes);
+      liveRev++;
       for (const name of Object.keys(changes)) for (const b of byTag.get(name) ?? []) render(b);
       for (const name of Object.keys(changes)) {
         const el = pseudoOf.get(name);
@@ -387,14 +396,14 @@
       return;
     }
     if (b.anim === 'click:write') {
-      const v = values[b.tag]?.value;
+      const v = lv(b.tag)?.value;
       dialog = { binding: b, step: 'input', input: typeof v === 'number' ? String(v) : '', value: null, error: '', busy: false };
     } else if (b.anim === 'click:select') {
       dialog = { binding: b, step: 'input', input: '', value: null, error: '', busy: false };
     } else if (b.params.confirm) {
       dialog = { binding: b, step: 'confirm', input: '', value: null, error: '', busy: false };
     } else {
-      await execute(b, null);
+      await withSending(b.element, b.params.title || view.tags[b.tag]?.description || b.tag, () => execute(b, null));
     }
   }
 
@@ -411,7 +420,8 @@
   }
 
   async function submitDialog(): Promise<void> {
-    if (!dialog || !view) return;
+    if (!dialog || !view || dialog.busy) return;   // en kommando afventer allerede svar
+    if (dBlock) return;                            // spærret (tabt forbindelse / værdi uden frisk kvalitet) — årsagen vises i dialogen
     const b = dialog.binding;
     if (b.anim === 'click:select' && dialog.value === null) return; // vælg en position først
     if (b.anim === 'click:write' && dialog.step === 'input') {
@@ -439,13 +449,18 @@
     const meta = view?.tags[b.tag];
     const name = b.params.title || meta?.description || b.tag;
     try {
+      const block = bindingBlock(b.anim, connected, lv(b.tag));   // også ved direkte klik (uden dialog): intet sendes mod en forældet visning
+      if (block) throw new Error(block);
       if (b.anim === 'click:write' || b.anim === 'click:select') {
         const r = await post<{ written: number; matches: boolean; warning: string }>(`/api/tags/${tag}/write`, { value });
         const shown = b.anim === 'click:select' ? `"${positionLabel(b.params, r.written) ?? formatValue(r.written, meta)}"` : formatValue(r.written, meta);
         if (r.matches) showToast('ok', `${name} sat til ${shown}`);
         else showToast('warn', r.warning);
       } else if (b.anim === 'click:toggle') {
-        const r = await post<{ written: unknown; matches: boolean; warning: string }>(`/api/tags/${tag}/toggle`, {});
+        // `expected`: det operatøren ser nu. Afviger PLC'ens værdi, når serveren læser den, afvises skiftet (409) — det gør aldrig det modsatte af det viste
+        const expected = expectedOf(lv(b.tag));
+        if (expected === null) throw new Error('Betjening er spærret: den viste værdi er ukendt.');
+        const r = await post<{ written: unknown; matches: boolean; warning: string }>(`/api/tags/${tag}/toggle`, { expected });
         if (r.matches) showToast('ok', `${name}: ${formatValue(r.written, meta)}`);
         else showToast('warn', r.warning);
       } else if (b.anim === 'click:pulse') {
@@ -460,18 +475,43 @@
     }
   }
 
+  // ---- spærre mod dobbeltklik (F-03): mens en kommando på et symbol/element afventer svar, ignoreres yderligere klik på det.
+  // "Sender …" ses som dæmpet symbol (kun opacity — intet flytter sig) og en besked i den faste plads; frigives når svaret er kommet.
+  const sendGuard = createSendGuard();
+  function markSending(element: string, on: boolean): void {
+    svgRoot?.querySelector(`#${CSS.escape(element)}`)?.classList.toggle('hv-sending', on);
+  }
+  /** Kør `run` med spærren på `element`. → undefined hvis en tidligere kommando på elementet stadig afventer (klikket ignoreres). */
+  async function withSending<T>(element: string, label: string, run: () => Promise<T>): Promise<T | undefined> {
+    const token = sendGuard.begin(element);
+    if (token === null) return undefined;
+    const sending = `${label}: sender …`;
+    markSending(element, true);
+    showToast('ok', sending);
+    try {
+      return await run();
+    } finally {
+      sendGuard.end(element, token);
+      markSending(element, false);
+      if (toast?.text === sending) toast = null;   // resultatet har erstattet beskeden; ellers fjernes "sender …"
+    }
+  }
+
   // ---- symbolstandarden: betjening (serveren afgør — fejlbeskeder vises uændret)
   const symUrl = (element: string, what: string) =>
     `/api/drawings/${encodeURIComponent(view?.id ?? '')}/symbols/${encodeURIComponent(element)}/${what}`;
 
   // Venstre/højre-betjening: den position der sidst blev bestilt, til PLC'en har svaret (så hurtige tryk tæller videre fra den)
-  let lastStep: { element: string; to: number; ts: number } | null = null;
+  let lastStep: LastStep | null = null;
 
   async function stepSymbol(element: string, s: SymbolView, e: MouseEvent): Promise<void> {
+    if (sendGuard.busy(element)) return;   // forrige skift afventer svar; hurtige tryk tæller videre fra lastStep, når det er kommet
     const node = svgRoot?.querySelector(`#${CSS.escape(element)}`);
     const rect = node?.getBoundingClientRect();
     const shown = shownPos(element);
-    const recent = lastStep && lastStep.element === element && Date.now() - lastStep.ts < 4000 && shown !== lastStep.to ? lastStep.to : null;
+    // Hurtige tryk tæller kun videre fra den bestilte position, hvis visningen stadig står på udgangspositionen (PLC'en har ikke svaret
+    // endnu). Står den på en tredje position, har PLC'en selv flyttet sig — så regnes der fra det viste (BET-2).
+    const recent = recentStep(lastStep, element, shown, Date.now());
     const r = rect ? stepTarget(s, recent ?? shown, clickSide(e.clientX, rect)) : ({ kind: 'dialog' } as const);
     if (r.kind === 'limit') {
       showToast('warn', `${symName(element)} står allerede i ${r.end === 'first' ? 'første' : 'sidste'} position`);
@@ -481,10 +521,18 @@
       symDialog = { element, name: symName(element), sym: s, pick: null, pin: '', entry: '', writes: null, error: '', busy: false };
       return;
     }
-    lastStep = { element, to: r.to, ts: Date.now() };
     if (pickAction(s, shown, r.to) === 'operate') {
-      if (!(await doOperate(element, r.to, ''))) lastStep = null;
+      const blocked = connectionBlock(connected);
+      if (blocked) {
+        showToast('error', blocked);
+        return;
+      }
+      lastStep = { element, from: shown, to: r.to, ts: Date.now() };
+      // expected = den position, trykket regner fra (den sidst bestilte ved hurtige tryk, ellers den viste) — serveren afviser, hvis den er ændret
+      const sent = await withSending(element, symName(element), () => doOperate(element, r.to, '', recent ?? shown));
+      if (sent !== true) lastStep = null;
     } else {
+      lastStep = { element, from: shown, to: r.to, ts: Date.now() };
       // bekræftelse eller kode kræves: dialogen åbnes med den valgte position (som ved to positioner)
       symDialog = { element, name: symName(element), sym: s, pick: r.to, pin: '', entry: '', writes: null, error: '', busy: false };
       await loadPlan(r.to);
@@ -504,10 +552,16 @@
       return;
     }
     const action = clickAction(s, shownPos(element));
-    if (action.kind === 'pulse') await doPulse(element);
-    else if (action.kind === 'operate') await doOperate(element, action.to, '');
-    else if (action.kind === 'dialog') {
-      const v = s.tag ? values[s.tag]?.value : undefined;
+    if (action.kind === 'pulse' || action.kind === 'operate') {
+      const blocked = connectionBlock(connected);
+      if (blocked) {
+        showToast('error', blocked);
+        return;
+      }
+      if (action.kind === 'pulse') await withSending(element, symName(element), () => doPulse(element));
+      else await withSending(element, symName(element), () => doOperate(element, action.to, '', shownPos(element)));
+    } else if (action.kind === 'dialog') {
+      const v = s.tag ? lv(s.tag)?.value : undefined;
       symDialog = { element, name: symName(element), sym: s, pick: action.pick, pin: '', entry: typeof v === 'number' ? String(v) : '',
         writes: null, error: '', busy: false };
       if (action.pick !== null) await loadPlan(action.pick);
@@ -537,10 +591,14 @@
     await loadPlan(j);
   }
 
-  async function doOperate(element: string, position: number, pin: string): Promise<boolean> {
+  /** `expected`: den position operatøren regner fra (null = ukendt, sendes ikke). Serveren afviser med 409, hvis den er ændret. */
+  async function doOperate(element: string, position: number, pin: string, expected: number | null = null): Promise<boolean> {
     const s = symbolsOf()[element];
     try {
-      const r = await post<{ label: string; writes: unknown[] }>(symUrl(element, 'operate'), pin ? { position, pin } : { position });
+      const body: { position: number; pin?: string; expected?: number } = { position };
+      if (pin) body.pin = pin;
+      if (expected !== null) body.expected = expected;
+      const r = await post<{ label: string; writes: unknown[] }>(symUrl(element, 'operate'), body);
       showToast('ok', `${symName(element)}: ${r.label} valgt${r.writes.length ? '' : ' (intet at skrive)'}`);
       return true;
     } catch (e) {
@@ -564,7 +622,8 @@
   }
 
   async function submitSymbol(position: number | null = null): Promise<void> {
-    if (!symDialog || !view) return;
+    if (!symDialog || !view || symDialog.busy) return;   // en kommando afventer allerede svar (Enter to gange, dobbeltklik)
+    if (symBlock) return;                                // spærret — årsagen vises i dialogen
     const d = symDialog;
     d.busy = true;
     d.error = '';
@@ -582,7 +641,7 @@
       }
     } else {
       const to = position ?? d.pick;
-      if (to !== null) ok = await doOperate(d.element, to, d.pin.trim());
+      if (to !== null) ok = await doOperate(d.element, to, d.pin.trim(), shownPos(d.element));
     }
     if (ok) symDialog = null;
     else if (symDialog) symDialog.busy = false;
@@ -606,7 +665,8 @@
     }
     if (!dialog || dialog.busy) return;
     if (e.key === 'Escape') dialog = null;
-    else if (e.key === 'Enter') submitDialog();
+    // Enter sender kun fra dialogens inputfelt. På en knap gør knappen selv det, den siger (Annullér annullerer) — F-02
+    else if (enterSubmits(e)) void submitDialog();
   }
 
   let destroyed = false;
@@ -675,7 +735,14 @@
   });
   const dMeta = $derived(dialog && view ? view.tags[dialog.binding.tag] : undefined);
   const dName = $derived(dialog ? dialog.binding.params.title || dMeta?.description || dialog.binding.tag : '');
-  const dLive = $derived(dialog ? values[dialog.binding.tag] : undefined);
+  const dLive = $derived(dialog ? lv(dialog.binding.tag) : undefined);
+  // Betjening spærres i dialogen ved tabt forbindelse eller en værdi uden frisk kvalitet (F-01); knapperne deaktiveres, og årsagen vises
+  const dBlock = $derived(dialog ? bindingBlock(dialog.binding.anim, connected, dLive) : '');
+  const symBlock = $derived.by(() => {
+    if (!symDialog) return '';
+    const tag = symDialog.sym.op === 'entry' ? symDialog.sym.tag : undefined;
+    return tag ? operateBlock(connected, lv(tag)) : connectionBlock(connected);
+  });
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -763,7 +830,7 @@
   {@const d = symDialog}
   {@const shown = shownPos(d.element)}
   {@const st = symState(d.element)}
-  {@const remote = values[d.sym.pseudo?.remote ?? '']?.value}
+  {@const remote = lv(d.sym.pseudo?.remote ?? '')?.value}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={() => !d.busy && (symDialog = null)}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -782,7 +849,7 @@
         <div class="positions" role="group" aria-label="Vælg position">
           {#each d.sym.labels as label, j}
             <button class:primary={d.pick === j} aria-pressed={d.pick === j} class:current={shown === j}
-              onclick={() => pickPosition(j)} disabled={d.busy}>
+              onclick={() => pickPosition(j)} disabled={d.busy || !!symBlock}>
               {#if lockedPosition(d.sym, j)}<span aria-label="låst">🔒 </span>{/if}{label}
             </button>
           {/each}
@@ -801,7 +868,7 @@
           {/if}
         {/if}
       {:else if d.sym.op === 'entry'}
-        <p class="muted small">Nu: <strong>{formatValue(values[d.sym.tag ?? '']?.value, view?.tags[d.sym.tag ?? ''])}</strong></p>
+        <p class="muted small">Nu: <strong>{formatValue(lv(d.sym.tag ?? '')?.value, view?.tags[d.sym.tag ?? ''])}</strong></p>
         <label class="field">Ny værdi
           <!-- svelte-ignore a11y_autofocus -->
           <input bind:value={d.entry} inputmode="decimal" autofocus onkeydown={(e) => e.key === 'Enter' && submitSymbol()} />
@@ -810,14 +877,15 @@
       {:else}
         <p>Send en puls på {d.sym.pulse_ms ?? 500} ms?</p>
       {/if}
+      {#if symBlock}<div class="error">{symBlock}</div>{/if}
       {#if d.error}<div class="error">{d.error}</div>{/if}
       <div class="row">
         {#if d.sym.op === 'positions'}
           {#if d.pick !== null}
-            <button class="primary" onclick={() => submitSymbol()} disabled={d.busy}>{operateLabel(d.sym, shown, d.pick)}</button>
+            <button class="primary" onclick={() => submitSymbol()} disabled={d.busy || !!symBlock}>{operateLabel(d.sym, shown, d.pick)}</button>
           {/if}
         {:else}
-          <button class="primary" onclick={() => submitSymbol()} disabled={d.busy}>{d.sym.op === 'entry' ? 'OK' : 'Send puls'}</button>
+          <button class="primary" onclick={() => submitSymbol()} disabled={d.busy || !!symBlock}>{d.sym.op === 'entry' ? 'OK' : 'Send puls'}</button>
         {/if}
         <button onclick={() => (symDialog = null)} disabled={d.busy}>Annullér</button>
       </div>
@@ -847,7 +915,7 @@
         <div class="positions" role="group" aria-label="Vælg position">
           {#each positions(dialog.binding.params) as p}
             {@const active = positionLabel(dialog.binding.params, dLive?.value) === p.label}
-            <button class:primary={active} aria-pressed={active} onclick={() => choosePosition(p.value)} disabled={dialog.busy}>{p.label}</button>
+            <button class:primary={active} aria-pressed={active} onclick={() => choosePosition(p.value)} disabled={dialog.busy || !!dBlock}>{p.label}</button>
           {/each}
         </div>
       {:else if dialog.binding.anim === 'click:select'}
@@ -857,10 +925,11 @@
       {:else}
         <p>Send en puls på {dialog.binding.params.ms ?? 500} ms til <strong>{dName}</strong>?</p>
       {/if}
+      {#if dBlock}<div class="error">{dBlock}</div>{/if}
       {#if dialog.error}<div class="error">{dialog.error}</div>{/if}
       <div class="row">
         {#if !(dialog.binding.anim === 'click:select' && dialog.step === 'input')}
-          <button class="primary" onclick={submitDialog} disabled={dialog.busy}>
+          <button class="primary" onclick={submitDialog} disabled={dialog.busy || !!dBlock}>
             {dialog.binding.anim === 'click:write' && dialog.step === 'input' ? 'OK' : 'Bekræft'}
           </button>
         {/if}

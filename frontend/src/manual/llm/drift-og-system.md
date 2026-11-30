@@ -8,16 +8,16 @@ Tillæg til hjælperens LLM-manual (vises IKKE i Manual-siden) — se llm/tegn.m
 På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (diagnose: hvorfor starter serveren ikke), `logs [--fejl] [-f]`, `start|stop|restart`, `update status|reset|apply FIL.tar|rollback` (`reset` rydder en opdatering, der står fast som "i gang"), `backup list|create|restore FIL.db`, `user reset NAVN` (nulstil en adgangskode) og `config`. Ændringer spørger først og logges.
 
 ## Hvordan kvitterer jeg en alarm (acknowledge, bekræft alarm, klokken blinker)?
-<!-- kilde: 03-alarmer#m-kvitt-r-en-alarm sha:dd8861a0 -->
-Åbn **Alarmer** (klik på alarmklokken) og tryk **Kvittér** ud for alarmen eller **Kvittér alle**. Det kræver rollen operatør. En kvitteret alarm står stadig som aktiv, til årsagen er væk.
+<!-- kilde: 03-alarmer#m-kvitt-r-en-alarm sha:6179b5ce -->
+Åbn **Alarmer** (klik på alarmklokken) og tryk **Kvittér** ud for alarmen eller **Kvittér alle** (kun de alarmer, der står på listen). Det kræver rollen operatør. En kvitteret alarm står stadig som aktiv, til årsagen er væk.
 
 ## Hvordan udsætter jeg en alarm (skjuler midlertidigt, shelve, undertrykker alarm)?
 <!-- kilde: 03-alarmer#m-udsaet-en-alarm sha:66b2773f -->
 Åbn **Alarmer**, tryk **Udsæt** ud for en aktiv tag- eller symbolalarm, skriv en begrundelse (mindst 3 tegn) og vælg varighed (15 minutter til 24 timer). Det kræver rollen operatør. Alarmen står under fanen **Udsatte**, hvor **Genindsæt** lægger den tilbage. Når tiden er gået, rejses alarmen igen, hvis den stadig er i alarm; stiger den til et højere niveau, ophæves udsættelsen af sig selv. Kommunikations- og systemalarmer kan ikke udsættes.
 
 ## Værdien er grå, svag eller tonet ned — hvorfor (dårlig kvalitet, kommunikationsfejl, gammel værdi)?
-<!-- kilde: 02-drift#m3-naar-vaerdien-ikke-er-frisk-datakvalitet sha:f28f806f -->
-Værdien er ikke frisk: der er kommunikationsfejl til PLC'en, tagget kan ikke læses (dårlig), eller der er endnu ingen værdi (ukendt). Symbolet tones ned, og betjening afvises, til værdien er god igen. Tjek PLC'en under **System › Status**.
+<!-- kilde: 02-drift#m3-naar-vaerdien-ikke-er-frisk-datakvalitet sha:06611863 -->
+Værdien er ikke frisk: der er kommunikationsfejl til PLC'en, tagget kan ikke læses (dårlig), eller der er endnu ingen værdi (ukendt). Symbolet tones ned, og betjening afvises, til værdien er god igen (dog ikke trykknapper/puls, som kun kræver forbindelsen). Tjek PLC'en under **System › Status**.
 
 ## Hvordan sletter jeg flere tags på én gang (fjern tags, oprydning)?
 <!-- kilde: 05-plcer-og-tags#m-tags sha:23ece453 -->

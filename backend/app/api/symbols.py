@@ -35,6 +35,9 @@ class ConfigBody(_Model):
 class OperateBody(_Model):
     position: int = Field(ge=0, le=7)
     pin: str | None = Field(default=None, max_length=8)
+    # Positionen klienten regnede med som den nuværende (viste, eller ved hurtige tryk den sidst bestilte). Afviger
+    # serverens position, afvises med 409. Udeladt (ældre klienter, ukendt position): ingen kontrol, men det logges.
+    expected: int | None = Field(default=None, ge=0, le=7)
 
 
 class EntryBody(_Model):
@@ -174,7 +177,8 @@ async def plan(drawing_id: str, element: str, position: int, request: Request) -
 async def operate(drawing_id: str, element: str, body: OperateBody, request: Request,
                   user: CurrentUser = Depends(OPERATOR)) -> dict[str, Any]:
     _check(request, drawing_id)
-    return await _ops(request).operate_position(user, client_ip(request), drawing_id, element, body.position, body.pin)
+    return await _ops(request).operate_position(user, client_ip(request), drawing_id, element, body.position, body.pin,
+                                                expected=body.expected)
 
 
 @router.post("/{drawing_id}/symbols/{element}/pulse")

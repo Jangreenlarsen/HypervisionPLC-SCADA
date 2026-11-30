@@ -118,14 +118,44 @@ def test_return_unacked_then_ack_removes(api, mock_plc):
     a = _wait(lambda: (x := _active(api).get("tag:Fejl:state")) and x["state"] == "rtn_unack" and x)
     assert a["priority"] == "high"
     assert api.get("/api/alarms").json()["summary"]["unacked"] == 1
-    api.post("/api/alarms/ack", json={"keys": None})  # kvittér alle synlige
+    api.post("/api/alarms/ack", json={"all": True})  # kvittér alle synlige
     assert _active(api) == {}
+
+
+def test_ack_requires_keys_or_explicit_all(api, mock_plc):
+    """BET-4: manglende/null 'keys' må aldrig kvittere alt — kun 'all': true gør."""
+    mock_plc.state.hr[5] = 850
+    _wait(lambda: _active(api).get("tag:Temp:high"))
+    for body in ({}, {"keys": None}, {"all": False}, {"all": False, "keys": None}):
+        r = api.post("/api/alarms/ack", json=body)
+        assert r.status_code == 400 and "all" in r.json()["error"], (body, r.text)
+    assert _active(api)["tag:Temp:high"]["state"] == "active_unack"          # intet er kvitteret
+    r = api.post("/api/alarms/ack", json={"all": True, "keys": ["tag:Temp:high"]})
+    assert r.status_code == 400                                              # tvetydigt
+    assert _active(api)["tag:Temp:high"]["state"] == "active_unack"
+    assert api.post("/api/alarms/ack", json={"all": True}).json() == {"acked": 1}
+    assert _active(api)["tag:Temp:high"]["state"] == "active_ack"
+    entry = api.get("/api/audit?action=alarm.ack").json()[0]
+    assert entry["detail"]["all"] is True
+
+
+def test_ack_with_keys_only_acks_those_keys(api, mock_plc):
+    """Kvittér alle i UI'et sender de viste nøgler: en alarm, der opstod bagefter, forbliver ukvitteret."""
+    mock_plc.state.hr[5] = 850
+    _wait(lambda: _active(api).get("tag:Temp:high"))
+    mock_plc.state.coils[4] = True
+    _wait(lambda: _active(api).get("tag:Fejl:state"))
+    assert api.post("/api/alarms/ack", json={"keys": ["tag:Temp:high"]}).json() == {"acked": 1}
+    a = _active(api)
+    assert a["tag:Temp:high"]["state"] == "active_ack" and a["tag:Fejl:state"]["state"] == "active_unack"
+    assert api.post("/api/alarms/ack", json={"keys": []}).json() == {"acked": 0}
+    assert _active(api)["tag:Fejl:state"]["state"] == "active_unack"
 
 
 def test_escalation_requires_new_ack(api, mock_plc):
     mock_plc.state.hr[5] = 850
     _wait(lambda: _active(api).get("tag:Temp:high"))
-    api.post("/api/alarms/ack", json={"keys": None})
+    api.post("/api/alarms/ack", json={"all": True})
     mock_plc.state.hr[5] = 950  # → HH
     a = _wait(lambda: (x := _active(api).get("tag:Temp:high")) and x["level"] == "HH" and x)
     assert a["state"] == "active_unack" and a["priority"] == "high"
@@ -138,7 +168,7 @@ def test_delay(api, mock_plc):
     assert "tag:Fejl:state" not in _active(api)
     _wait(lambda: "tag:Fejl:state" in _active(api), timeout=3)
     # kortvarig betingelse udløser ikke
-    api.post("/api/alarms/ack", json={"keys": None})
+    api.post("/api/alarms/ack", json={"all": True})
     mock_plc.state.coils[4] = False
     _wait(lambda: _active(api) == {})
 
@@ -204,7 +234,7 @@ def test_scoped_user_sees_only_own_alarms_and_viewer_cannot_ack(api, mock_plc):
     api.post("/api/auth/password", json={"old_password": "Hemmelig-123", "new_password": "Hemmelig-123-ny"})
     assert set(_active(api)) == {"tag:Fejl:state"}
     assert all(e["tag"] == "Fejl" for e in api.get("/api/alarms/history").json())
-    r = api.post("/api/alarms/ack", json={"keys": None})
+    r = api.post("/api/alarms/ack", json={"all": True})
     assert r.status_code == 403
 
 

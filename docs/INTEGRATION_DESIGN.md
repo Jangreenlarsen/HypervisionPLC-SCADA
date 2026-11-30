@@ -48,7 +48,7 @@ Node-RED / HA / tredjepart
 | `GET /values?tags=` | øjebliksbillede `{navn: {v, q, ts}}` |
 | `GET /stream` (SSE) | først et øjebliksbillede, derefter ændringer og alarmhændelser; genoptagelse med `Last-Event-ID`; hjerteslag; kun nøglens punkter |
 | `GET /history` | historik (genbruger trend-nedsamplingen) |
-| `GET /alarms`, `POST /alarms/ack` | alarmer inden for nøglens afgrænsning |
+| `GET /alarms`, `POST /alarms/ack` | alarmer inden for nøglens afgrænsning. Kvittering (ikke bygget endnu) skal følge samme regel som web-API'et: de alarmer, der kvitteres, angives i `keys`; "alle" kræver eksplicit `all: true`, og manglende/`null` `keys` giver 400 |
 | `POST /points/{navn}/write` | **valgfri** styring, se 3.3 |
 | `GET /openapi.json` | maskinlæsbar beskrivelse (kun denne del) |
 

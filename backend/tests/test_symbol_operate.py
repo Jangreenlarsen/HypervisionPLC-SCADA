@@ -95,6 +95,113 @@ def test_break_before_make_and_only_changed_signals(api, mock_plc):
     assert _op(api, 5).status_code == 200 and _coil_writes(mock_plc) == []
 
 
+def test_expected_position_is_checked_against_shown_or_chosen(api, mock_plc):
+    """BET-2: klientens forventede position skal være den viste eller den sidst valgte (hurtige tryk); ellers 409."""
+    _set_bits(mock_plc, 1)                    # PLC'en står i position 1 (indeks 0)
+    _setup(api, mock_plc)
+    _wait(lambda: api.app.state.symbol_runtime.state(api.did, V1) and api.app.state.symbol_runtime.state(api.did, V1).pos == 0)
+
+    def op(position, expected=None):
+        body = {"position": position}
+        if expected is not None:
+            body["expected"] = expected
+        return api.post(f"/api/drawings/{api.did}/symbols/{V1}/operate", json=body)
+
+    mock_plc.state.writes.clear()
+    r = op(5, expected=3)                     # operatøren regnede med 4, men PLC'en står i 1
+    assert r.status_code == 409, r.text
+    assert "Positionen er ændret til" in r.json()["error"] and "tjek og prøv igen" in r.json()["error"]
+    assert _coil_writes(mock_plc) == []
+    entry = api.get("/api/audit?action=symbol.operate").json()[0]
+    assert entry["result"] == "error" and entry["detail"]["expected"] == "4" and entry["detail"]["actual"] == "1"
+
+    assert op(5, expected=0).status_code == 200                      # den viste position
+    assert _coil_writes(mock_plc)                                     # skrevet
+    # PLC'en har endnu ikke svaret: serveren viser stadig 1, men 6 er sidst valgt — hurtige tryk tæller videre derfra
+    assert op(6, expected=5).status_code == 200
+    assert op(6, expected=3).status_code == 409                      # hverken vist (1) eller valgt (7)
+    assert op(0, expected=6).status_code == 200
+
+
+def test_stale_chosen_does_not_satisfy_expected(api, mock_plc):
+    """Reviewer: en forældet sidst valgt position (PLC'en har selv flyttet sig siden) må ikke give et match."""
+    _set_bits(mock_plc, 1)                    # PLC'en står i position 1 (indeks 0)
+    _setup(api, mock_plc)
+    rt = api.app.state.symbol_runtime
+    _wait(lambda: rt.state(api.did, V1) and rt.state(api.did, V1).pos == 0)
+    rt.set_chosen((api.did, V1), 5, "tidligere", time.time() - 120)      # valgt for to minutter siden, PLC'en står andetsteds
+    _wait(lambda: rt.state(api.did, V1).pos == 0)
+    mock_plc.state.writes.clear()
+    r = api.post(f"/api/drawings/{api.did}/symbols/{V1}/operate", json={"position": 2, "expected": 5})
+    assert r.status_code == 409 and "Positionen er ændret til" in r.json()["error"], r.text
+    assert _coil_writes(mock_plc) == []
+    r = api.post(f"/api/drawings/{api.did}/symbols/{V1}/operate", json={"position": 2, "expected": 0})
+    assert r.status_code == 200, r.text
+
+
+def test_concurrent_shifts_with_same_expected_only_one_wins(api, mock_plc):
+    """A (0→5) og B (0→3) forventer begge 0: kun ét skift udføres, det andet afvises, og PLC'en får kun det enes skrivninger."""
+    _set_bits(mock_plc, 1)
+    _setup(api, mock_plc)
+    _wait(lambda: api.app.state.symbol_runtime.state(api.did, V1).pos == 0)
+    mock_plc.state.writes.clear()
+    mock_plc.state.slow_writes, mock_plc.state.slow_write_s = 3, 0.3
+    results = {}
+
+    def go(name, pos):
+        results[name] = api.post(f"/api/drawings/{api.did}/symbols/{V1}/operate", json={"position": pos, "expected": 0})
+
+    ta, tb = threading.Thread(target=go, args=("A", 5)), threading.Thread(target=go, args=("B", 2))
+    ta.start()
+    time.sleep(0.05)
+    tb.start()
+    ta.join()
+    tb.join()
+    assert sorted(r.status_code for r in results.values()) == [200, 409], [r.text for r in results.values()]
+    winner = "A" if results["A"].status_code == 200 else "B"
+    assert _coil_writes(mock_plc) == ([(10, False), (11, True), (12, True)] if winner == "A" else [(11, True)])
+
+
+def test_expected_is_checked_under_the_lock_after_a_slow_pin_check(api, mock_plc, monkeypatch):
+    """Under den langsomme nøglekontrol holder B symbolets lås og kontrollerer `expected` bagefter, mod frisk tilstand —
+    et samtidigt skift A kan ikke snige sig ind (afvises: 'betjenes allerede'), og B's forventning er stadig sand."""
+    _set_bits(mock_plc, 1)
+    cfg = dec_bin(display="remote", lock={"positions": [False] * 5 + [True, False], "leave": False})
+    _setup(api, mock_plc, cfg, pin="4711")
+    svc = api.app.state.symbol_operate_service
+    order = []
+    real = svc._check_pin
+
+    def slow(*a, **k):
+        order.append("pin")
+        time.sleep(0.5)
+        return real(*a, **k)
+
+    monkeypatch.setattr(svc, "_check_pin", slow)
+    res = {}
+
+    def b():
+        res["B"] = api.post(f"/api/drawings/{api.did}/symbols/{V1}/operate", json={"position": 5, "pin": "4711", "expected": 0})
+
+    t = threading.Thread(target=b)
+    t.start()
+    _wait(lambda: order)
+    res["A"] = api.post(f"/api/drawings/{api.did}/symbols/{V1}/operate", json={"position": 2, "expected": 0})
+    t.join()
+    assert res["A"].status_code == 409 and "betjenes allerede" in res["A"].json()["error"]
+    assert res["B"].status_code == 200, res["B"].text
+
+
+def test_operate_without_expected_still_works_and_is_logged(api, mock_plc, caplog):
+    import logging
+    _set_bits(mock_plc, 1)
+    _setup(api, mock_plc)
+    with caplog.at_level(logging.INFO, logger="app.services.symbol_operate"):
+        assert _op(api, 5).status_code == 200                        # ældre klient / ukendt position: ingen kontrol
+    assert "uden 'expected'" in caplog.text
+    assert api.get("/api/audit?action=symbol.operate").json()[0]["detail"]["expected_missing"] is True
+
+
 def test_plan_endpoint_shows_writes_without_writing(api, mock_plc):
     _set_bits(mock_plc, 1)
     _setup(api, mock_plc)
@@ -274,6 +381,23 @@ def test_pulse_and_entry_symbols(api, mock_plc):
     # forkert betjeningsform
     r = api.post(f"/api/drawings/{did}/symbols/Lampe/pulse")
     assert r.status_code == 409 and "setpunkt" in r.json()["error"]
+
+
+def test_pulse_needs_no_good_read_quality_but_entry_and_positions_do(api, mock_plc, monkeypatch):
+    """En puls ("nulstil fejl") kan gives, selv om kommando-tagget ikke kan læses; setpunkt og positioner kræver frisk værdi."""
+    from app.services.live_cache import LiveValue
+    did = _setup(api, mock_plc, {"op": "pulse", "signals": [{"id": "S1", "tag": "Bit2"}], "pulse_ms": 150,
+                                 "anims": [{"part": "Lampe_glas", "type": "fill", "src": "Bit2"}]}, element="Lampe")
+    cache = api.app.state.symbol_operate_service.cache
+    monkeypatch.setattr(cache, "get", lambda name: LiveValue(value=False, quality="comm_error"))
+    mock_plc.state.writes.clear()
+    r = api.post(f"/api/drawings/{did}/symbols/Lampe/pulse")
+    assert r.status_code == 200, r.text
+    assert _coil_writes(mock_plc) == [(12, True), (12, False)]
+    api.put(f"/api/drawings/{did}/symbols/Lampe/config",
+            json={"config": {"op": "entry", "signals": [{"id": "S1", "tag": "Setpunkt"}]}})
+    r = api.post(f"/api/drawings/{did}/symbols/Lampe/entry", json={"value": 42})
+    assert r.status_code == 503 and "Ingen forbindelse" in r.json()["error"]
 
 
 # ------------------------------------------------------------------ gamle bindinger og forhåndsvisning

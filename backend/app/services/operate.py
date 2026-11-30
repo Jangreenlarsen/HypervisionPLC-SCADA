@@ -256,15 +256,40 @@ class OperateService:
             if tag["max"] is not None and value > tag["max"]:
                 raise ServiceError(400, f"Værdien {value:g} er over maksimum {tag['max']:g}")
 
+    @staticmethod
+    def _fmt_state(value: Any) -> str:
+        if isinstance(value, bool):
+            return '"til"' if value else '"fra"'   # i anførselstegn: ændret til "til"
+        if isinstance(value, (int, float)):
+            return f"{value:g}"
+        return str(value)
+
     async def write(self, actor: CurrentUser, ip: str, tag_name: str, value: Any, action: str = "write",
                     allowed: set[str] | None = None, allowed_values: set[float] | None = None,
-                    toggle: bool = False) -> dict[str, Any]:
+                    toggle: bool = False, expected: Any = None) -> dict[str, Any]:
         """Skriv `value` — eller med `toggle=True` det modsatte af den værdi PLC'en har NU. Ved toggle læses
         værdien frisk fra PLC'en under tag-låsen, så samtidige tryk giver til→fra og aldrig "til" to gange
-        (BUGS v0.27.0 #2), og en forældet cache-værdi aldrig bruges."""
+        (BUGS v0.27.0 #2), og en forældet cache-værdi aldrig bruges.
+
+        `expected` (kun toggle): den værdi klienten så, da operatøren bekræftede. Afviger PLC'ens værdi (læst under
+        låsen), afvises med 409 og intet skrives — så en bekræftelse aldrig gør det modsatte af det viste (BET-2).
+        Uden `expected` (ældre klient) udføres toggle som før, og det logges. Med `expected` afvises også, når cachens
+        værdi ikke er frisk (kvalitet ≠ good): operatøren kan da ikke have set en pålidelig værdi."""
         detail: dict[str, Any] = {"requested": "toggle" if toggle else value}
         try:
             tag, source, runtime = self._prepare(tag_name, allowed)
+            if toggle and expected is not None:
+                detail["expected"] = expected
+                lv = self.manager.cache.get(tag_name)
+                if lv.quality != "good":
+                    detail["quality"] = lv.quality
+                    log.warning("Toggle af %s afvist: værdiens kvalitet er %s (bruger %s)", tag_name, lv.quality, actor.username)
+                    raise ServiceError(503, f"Betjening af '{tag_name}' er spærret — værdien er ikke frisk "
+                                            f"(kvalitet: {lv.quality}). Intet er skrevet")
+            elif toggle:
+                detail["expected_missing"] = True
+                log.info("Toggle af %s uden 'expected' (ældre klient, bruger %s) — udføres mod PLC'ens aktuelle værdi",
+                         tag_name, actor.username)
             # Operatør med kun en omskifter: kun dens positioner (ikke vilkårlige værdier via API'et)
             if not toggle and allowed_values is not None and not (
                     isinstance(value, (int, float)) and float(value) in allowed_values):
@@ -285,6 +310,13 @@ class OperateService:
                     if current is None:
                         raise ServiceError(409, f"Kan ikke skifte '{tag_name}': den aktuelle værdi er ukendt")
                     detail["old"] = current
+                    if expected is not None and not self._same(current, expected):
+                        detail["actual"] = current
+                        log.warning("Toggle af %s afvist: operatøren så %s, PLC'en har %s (bruger %s)", tag_name,
+                                    expected, current, actor.username)
+                        raise ServiceError(409, f"Værdien af '{tag_name}' er ændret til {self._fmt_state(current)}, siden du "
+                                                f"åbnede dialogen (du så {self._fmt_state(expected)}) — tjek og prøv igen. "
+                                                "Intet er skrevet")
                     value = (not current) if isinstance(current, bool) else (0 if current else 1)
                     self._check_limits(tag, source, value)
                     raw, actual = to_raw(value, source, tag["scale"], tag["offset"])
@@ -377,12 +409,13 @@ class OperateService:
                 raise _plc_error(first_error, f"Puls på {tag_name} kunne ikke bekræftes (hvileværdien er skrevet)")
         runtime.poke()
 
-    async def toggle(self, actor: CurrentUser, ip: str, tag_name: str, allowed: set[str] | None = None) -> dict[str, Any]:
+    async def toggle(self, actor: CurrentUser, ip: str, tag_name: str, allowed: set[str] | None = None,
+                     expected: Any = None) -> dict[str, Any]:
         if allowed is not None and tag_name not in allowed:
             exc = ServiceError(403, f"Du har ikke adgang til at betjene '{tag_name}'")
             self._log(actor, ip, "toggle", tag_name, {}, error=exc)
             raise exc
-        return await self.write(actor, ip, tag_name, None, action="toggle", allowed=allowed, toggle=True)
+        return await self.write(actor, ip, tag_name, None, action="toggle", allowed=allowed, toggle=True, expected=expected)
 
     async def pulse(self, actor: CurrentUser, ip: str, tag_name: str, ms: int,
                     allowed: set[str] | None = None) -> dict[str, Any]:

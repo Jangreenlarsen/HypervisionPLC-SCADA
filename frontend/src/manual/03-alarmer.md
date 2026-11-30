@@ -20,11 +20,11 @@ En alarm, der ikke er kvitteret, har en **rød streg** i venstre side af rækken
 
 ## Vælg system
 
-Har anlægget flere tegninger (systemer), viser listen en kolonne **System**, og ved siden af fanerne kan du vælge et **System** og kun se dets alarmer, både under *Aktive* og *Historik*. En alarm hører til de tegninger, der bruger dens tag, og til tegningens egne symbolalarmer. Sæt derfor en **lampe** (eller et andet symbol) bundet til alarm-tagget på tegningen, så alarmen hører til systemet. Alarmer, der ikke står på nogen tegning, ses under **Uden system**. Alarmer om SCADA-serveren og PLC-forbindelsen vises altid. Kommer du til Alarmer fra en tegning (klokken eller *Gå til Alarmer*), åbner siden med **den tegnings** alarmer; vælg *Alle systemer* for at se alt. Klokken i topbjælken tæller stadig alle alarmer, og med et system valgt kvitterer **Kvittér alle** kun de viste alarmer.
+Har anlægget flere tegninger (systemer), viser listen en kolonne **System**, og ved siden af fanerne kan du vælge et **System** og kun se dets alarmer, både under *Aktive* og *Historik*. En alarm hører til de tegninger, der bruger dens tag, og til tegningens egne symbolalarmer. Sæt derfor en **lampe** (eller et andet symbol) bundet til alarm-tagget på tegningen, så alarmen hører til systemet. Alarmer, der ikke står på nogen tegning, ses under **Uden system**. Alarmer om SCADA-serveren og PLC-forbindelsen vises altid. Kommer du til Alarmer fra en tegning (klokken eller *Gå til Alarmer*), åbner siden med **den tegnings** alarmer; vælg *Alle systemer* for at se alt. Klokken i topbjælken tæller stadig alle alarmer, og **Kvittér alle** kvitterer altid kun de alarmer, der står på listen (med et system valgt: kun det systems alarmer).
 
 ## Kvittér en alarm
 
-Tryk **Kvittér** på en alarm for at sige, at du har set den, eller **Kvittér alle (N)** øverst til højre for alle ukvitterede på én gang. Kvittering kræver rollen **operatør** (eller højere); en bruger med rollen *viewer* ser teksten *Kvittering kræver rollen operatør*.
+Tryk **Kvittér** på en alarm for at sige, at du har set den, eller **Kvittér alle (N)** øverst til højre for alle ukvitterede på én gang. *Kvittér alle* kvitterer præcis de ukvitterede alarmer, du ser på listen, når du trykker — en alarm, der opstår bagefter, forbliver ukvitteret, til du har set den. Kvittering kræver rollen **operatør** (eller højere); en bruger med rollen *viewer* ser teksten *Kvittering kræver rollen operatør*.
 
 Hvad sker der bagefter?
 

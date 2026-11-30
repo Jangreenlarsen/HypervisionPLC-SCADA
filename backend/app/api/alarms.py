@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import logging
 import re
 from datetime import datetime, time, timedelta
 from typing import Any
@@ -21,6 +22,7 @@ from ..services.schedule_engine import TZ
 from .auth import audit, require
 
 router = APIRouter(prefix="/api/alarms")
+log = logging.getLogger(__name__)
 
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PRIO_TEXT = {"high": "Høj", "medium": "Medium", "low": "Lav"}
@@ -30,7 +32,9 @@ EVENT_TEXT = {"raise": "Opstået", "clear": "Ophørt", "ack": "Kvitteret", "chan
 
 class AckBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    keys: list[str] | None = Field(default=None, description="null = alle synlige")
+    keys: list[str] | None = Field(default=None, description="nøglerne på de alarmer, der kvitteres (de viste)")
+    all: bool = Field(default=False, description="true = kvittér ALLE synlige alarme, også dem brugeren ikke har set. "
+                                                 "Kræves eksplicit; `keys` udeladt/null uden `all` giver 400")
 
 
 class ShelveBody(BaseModel):
@@ -63,10 +67,18 @@ async def active(request: Request, user: CurrentUser = Depends(require("viewer")
 async def ack(body: AckBody, request: Request, user: CurrentUser = Depends(require("operator"))) -> dict[str, Any]:
     svc = _svc(request)
     vis = _visible(request, user)
-    keys = body.keys if body.keys is not None else [a["key"] for a in svc.active(vis)]
+    # BET-4: "alle" må aldrig være en tilfældig følge af en manglende nøgleliste — det kvitterer alarmer, ingen har set
+    if body.all and body.keys is not None:
+        log.warning("Kvittering med både 'keys' (%d) og 'all: true' afvist (bruger %s)", len(body.keys), user.username)
+        raise ServiceError(400, "Angiv enten 'keys' eller 'all': true — ikke begge dele")
+    if not body.all and body.keys is None:
+        log.warning("Kvittering uden 'keys' og uden 'all: true' afvist (bruger %s)", user.username)
+        raise ServiceError(400, "Angiv de alarmer, der skal kvitteres ('keys': [...]). Vil du kvittere alle synlige alarmer, "
+                                "skal du sende 'all': true eksplicit")
+    keys = [a["key"] for a in svc.active(vis)] if body.all else body.keys
     count = svc.ack(keys, user.username, svc.visible_keys(vis))
-    if count:
-        audit(request, "alarm.ack", "", {"count": count, "keys": keys[:50]})
+    if count or body.all:
+        audit(request, "alarm.ack", "", {"count": count, "keys": keys[:50], "all": body.all})
     return {"acked": count}
 
 
