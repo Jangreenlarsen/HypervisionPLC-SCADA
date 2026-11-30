@@ -240,9 +240,12 @@ class PlcClient:
         body = await self.request("GET", f"{base}/{_EXT_TYPE[kind]}/{start}", params=params)
         if not isinstance(body, dict):
             raise PlcApiError("Uventet svar fra PLC på /api/ext")
+        values: list[Any]
+        states: list[Any]
         if count > 1 and isinstance(body.get("values"), list):
             values = body["values"]
-            states = body.get("states") if isinstance(body.get("states"), list) else ["ok"] * len(values)
+            raw_states = body.get("states")
+            states = raw_states if isinstance(raw_states, list) else ["ok"] * len(values)
         else:
             values, states = [body.get("value")], [body.get("status", "ok")]
         if len(values) < count or len(states) < len(values):

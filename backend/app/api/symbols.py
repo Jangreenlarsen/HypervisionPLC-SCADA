@@ -14,7 +14,6 @@ from ..services.errors import ServiceError
 from ..services.migrations import v51_symbols
 from ..services.symbol_operate import SymbolOperateService
 from ..services.symbols import SymbolService, validate_config, write_plan
-from ..services.svg_sanitize import describe_element
 from .auth import ENGINEER, VIEWER, audit, client_ip, require
 
 OPERATOR = require("operator")

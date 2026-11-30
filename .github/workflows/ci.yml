@@ -1,0 +1,126 @@
+# CI (QA-1, analysen 2026-11-29): tests, statisk kontrol, build og en installationstest på hvert push og hver PR.
+# Genbruges af release.yml (workflow_call), så en udgivelse aldrig bygges af kode, der ikke har bestået det hele.
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+
+jobs:
+  backend:
+    name: Backend (ruff, mypy, pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'          # Debian 12 / Raspberry Pi OS (bookworm)
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Installér
+        run: python -m pip install -r requirements-dev.txt
+      - name: Lint (ruff)
+        run: python -m ruff check --output-format github
+      - name: Typecheck (mypy)
+        run: python -m mypy
+      - name: Manualen og hjælperens tillæg passer sammen
+        run: python -m app.services.manual_compiler --check
+      - name: Tests (parallelt, se pytest.ini)
+        run: python -m pytest -q -p no:cacheprovider
+
+  frontend:
+    name: Frontend (svelte-check, vitest, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: svelte-check
+        run: npm run check
+      - name: Tests
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  package:
+    name: Pakke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - name: Byg pakken (samme som OTA-opdateringen)
+        run: sh deploy/make-package.sh
+      - name: Shell-scripts kan fortolkes
+        run: for f in deploy/*.sh; do sh -n "$f" || exit 1; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scada-package
+          path: scada-*.tar
+          retention-days: 7
+
+  install:
+    name: Installationstest (${{ matrix.image }})
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:12', 'debian:13']
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: scada-package
+      - name: Udpak, installér afhængigheder og start serveren
+        shell: sh
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq python3 python3-venv curl >/dev/null
+          python3 --version
+          tar -xf scada-*.tar -C /opt
+          cd /opt/scada
+          python3 -m venv /opt/venv
+          /opt/venv/bin/pip install -q --disable-pip-version-check -r backend/requirements.txt
+          WANT=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' version.json)
+          mkdir -p /tmp/data
+          cd backend
+          SCADA_DATA_DIR=/tmp/data SCADA_FRONTEND_DIR=/opt/scada/frontend/dist SCADA_PORT=8080 \
+            /opt/venv/bin/python -m app > /tmp/server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/api/health > /tmp/health.json 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat /tmp/health.json || { cat /tmp/server.log; exit 1; }
+          grep -q "\"version\": *\"$WANT\"\|\"version\":\"$WANT\"" /tmp/health.json || { echo "::error::forkert version"; cat /tmp/server.log; exit 1; }
+          curl -fsS -o /dev/null http://127.0.0.1:8080/ || { echo "::error::forsiden svarer ikke"; cat /tmp/server.log; exit 1; }
+          echo "OK: $WANT kører på $(. /etc/os-release; echo $PRETTY_NAME)"

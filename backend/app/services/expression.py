@@ -14,6 +14,7 @@ Ingen eval: udtrykket parses til lukninger.
 from __future__ import annotations
 
 import math
+import operator
 import re
 from typing import Callable
 
@@ -88,8 +89,8 @@ def compile_expression(src: str) -> Compiled:
         while is_op("+") or is_op("-"):
             op = toks[pos][1]
             pos += 1
-            l, r = left, term()
-            left = (lambda l, r: lambda x: l(x) + r(x))(l, r) if op == "+" else (lambda l, r: lambda x: l(x) - r(x))(l, r)
+            a, b = left, term()
+            left = _bin(operator.add if op == "+" else operator.sub, a, b)
         return left
 
     def term() -> Compiled:
@@ -98,13 +99,13 @@ def compile_expression(src: str) -> Compiled:
         while is_op("*") or is_op("/") or is_op("%"):
             op = toks[pos][1]
             pos += 1
-            l, r = left, unary()
+            a, b = left, unary()
             if op == "*":
-                left = (lambda l, r: lambda x: l(x) * r(x))(l, r)
+                left = _bin(operator.mul, a, b)
             elif op == "/":
-                left = (lambda l, r: lambda x: _div(l(x), r(x)))(l, r)
+                left = _bin(_div, a, b)
             else:
-                left = (lambda l, r: lambda x: _mod(l(x), r(x)))(l, r)
+                left = _bin(_mod, a, b)
         return left
 
     def unary() -> Compiled:
@@ -157,6 +158,11 @@ def compile_expression(src: str) -> Compiled:
     if pos < len(toks):
         raise ExpressionError(f'Uventet "{toks[pos][1]}" — mangler der et regnetegn (+ - * /)?')
     return result
+
+
+def _bin(fn: Callable[[float, float], float], a: Compiled, b: Compiled) -> Compiled:
+    """To deludtryk sat sammen med en operator (værdierne bindes her, ikke i en løkkevariabel)."""
+    return lambda x: fn(a(x), b(x))
 
 
 def _div(a: float, b: float) -> float:

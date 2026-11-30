@@ -2,6 +2,11 @@
 
 ---
 
+## v6.27.0 — 2026-11-30 — Automatisk kontrol af hver udgivelse
+
+- **Hver ændring testes automatisk** på GitHub (backend, frontend, build og en prøveinstallation på Debian 12 og 13).
+- **Udgivelser på GitHub** (til nye installationer via `bootstrap.sh`) bygges nu kun fra `main` og kun af en pakke, der har bestået hele kontrollen. Ingen ændring i betjeningen.
+
 ## v6.26.0 — 2026-11-30 — Robust drift efter fejl og genstart
 
 - **En deaktiveret PLC viser ikke længere gamle værdier som live.** Dens tags står som *ukendt* med årsagen, og trends og energi registrerer ikke imens.

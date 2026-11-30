@@ -91,9 +91,9 @@ def test_kun_admin_kan_laese_konfigurationen(tmp_path):
 
 
 # ---------------------------------------------------------------- trend-indstillinger
-import pytest
+import pytest  # noqa: E402
 
-from app.services.errors import ServiceError
+from app.services.errors import ServiceError  # noqa: E402
 
 GOOD = {"retention_days": 60, "flush_s": 30, "energy_days": 400}
 

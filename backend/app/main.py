@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
-import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 

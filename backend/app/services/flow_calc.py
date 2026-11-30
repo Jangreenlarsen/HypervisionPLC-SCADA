@@ -279,7 +279,7 @@ def solve(n: int, edges: list[tuple[int, int, float]], inject: dict[int, float],
                     A[j].pop(k, None)
             continue
         bk = b.pop(k)
-        for j, ajk in list(row.items()):
+        for j, _ajk in list(row.items()):
             if j == k or j not in A:
                 continue
             f = A[j].get(k, 0.0) / piv

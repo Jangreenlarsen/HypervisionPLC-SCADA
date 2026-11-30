@@ -193,7 +193,7 @@ class SymbolOperateService:
         detail["expected"] = labels[expected] if in_range else expected
         ch = self.runtime.chosen.get(key)
         chosen = ch["chosen"] if ch else None
-        fresh = bool(ch) and chosen is not None and (
+        fresh = ch is not None and chosen is not None and (
             (st is not None and st.state == "pending")
             or time.time() - float(ch["chosen_at"]) < max(float(cfg.get("validate_s", 5)), CHOSEN_FRESH_S))
         if expected == shown or (fresh and expected == chosen):

@@ -19,10 +19,8 @@ import json
 import logging
 import re
 import threading
-import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
 
 import httpx
 

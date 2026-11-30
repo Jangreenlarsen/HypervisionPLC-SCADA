@@ -231,6 +231,7 @@ def _status(tmp_path):
     return json.loads((tmp_path / "state/llm.json").read_text())
 
 
+@pytest.mark.slow
 @needs_sh
 def test_helper_installs_checks_and_controls(tmp_path):
     env, calls = _helper_env(tmp_path)

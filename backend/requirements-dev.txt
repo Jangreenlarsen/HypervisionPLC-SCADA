@@ -1,2 +1,7 @@
 -r requirements.txt
 pytest>=8,<9
+# Test og kvalitet (QA-2/QA-4, alle MIT — godkendt af Jan 2026-11-30); kun udvikling og CI, ikke i pakken
+pytest-xdist>=3.6,<4
+pytest-timeout>=2.3,<3
+ruff>=0.8,<1
+mypy>=1.13,<2

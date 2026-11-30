@@ -15,7 +15,7 @@ import logging
 import math
 import time
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, List
 
 from .auth import CurrentUser
 from .errors import ServiceError
@@ -164,7 +164,7 @@ class ScheduleService:
         clean = validate_schedule({**(data if isinstance(data, dict) else {}), "name": "preview"}, self._tags())
         return self._timeline(clean, datetime.now(TZ))
 
-    def usage(self, tag: str) -> list[str]:
+    def usage(self, tag: str) -> List[str]:   # typing.List: metoden `list` ovenfor skygger for den indbyggede i klassen
         """Navne på ugeprogrammer der skriver til tagget (tag-servicen bruger det til at blokere sletning m.m.)."""
         return [s["name"] for s in self.db.list_schedules() if s["tag"] == tag]
 

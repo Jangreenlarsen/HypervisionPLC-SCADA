@@ -279,7 +279,6 @@
   .src input[type='number'] { width: 6rem; }
   .baseline { padding-left: .6rem; border-left: 3px solid var(--line); }
   .src input[type='range'] { width: 9rem; }
-  .field-row input { width: 7rem; }
   .ways { border-collapse: collapse; margin: .3rem 0; }
   .ways th, .ways td { border: 1px solid var(--line); padding: .15rem .45rem; text-align: center; }
   .ways td:first-child { text-align: left; }

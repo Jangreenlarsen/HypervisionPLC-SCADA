@@ -55,7 +55,7 @@
       confirm_write: t.confirm_write,
       alarm_hh: s(t.alarm_hh), alarm_h: s(t.alarm_h), alarm_l: s(t.alarm_l), alarm_ll: s(t.alarm_ll),
       alarm_deadband: String(t.alarm_deadband ?? 0), alarm_delay_s: String(t.alarm_delay_s ?? 0), alarm_on: t.alarm_on ?? '', alarm_priority: t.alarm_priority ?? '',
-      consequence: t.alarm_consequence ?? '', action: t.alarm_action ?? '', responseMin: s(t.alarm_response_min),
+      consequence: t.alarm_consequence ?? '', action: t.alarm_action ?? '', responseMin: s(t.alarm_response_min ?? null),
       trend: t.trend, trend_interval_s: String(t.trend_interval_s ?? 10),
       energy: t.energy ?? '', energy_factor: String(t.energy_factor ?? 1), priority: t.priority ?? 'normal',
     };

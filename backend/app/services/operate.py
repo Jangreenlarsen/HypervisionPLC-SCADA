@@ -366,8 +366,11 @@ class OperateService:
                 return None  # skrevet og bekræftet af slaven, men kunne ikke læses tilbage
             ext_words = [int(bool(v)) if isinstance(v, bool) else int(v) for v, _ in items]
             return apply_scaling(decode_words(ext_words, source.datatype), tag["scale"], tag["offset"])
-        words = await runtime.client.read_bulk(source.kind, source.addr, source.words)
-        value = decode_words([words[a] for a in range(source.addr, source.addr + source.words)], source.datatype)
+        addr = source.addr
+        if addr is None:   # kan ikke ske for et register-tag (valideres ved oprettelse) — men læs aldrig en tilfældig adresse
+            raise ServiceError(500, f"Tagget har ingen registeradresse ({source})")
+        words = await runtime.client.read_bulk(source.kind, addr, source.words)
+        value = decode_words([words[a] for a in range(addr, addr + source.words)], source.datatype)
         return apply_scaling(value, tag["scale"], tag["offset"])
 
     @staticmethod
@@ -481,10 +484,10 @@ class OperateService:
             detail["slave_result"] = confirmed  # ikke bekræftet af slaven — tilbagelæsningen afgør
         warning = ""
         if readback is None and confirmed != "ok":
-            exc = ServiceError(502, f"Skrivningen til {source.device} blev ikke bekræftet og værdien kunne ikke læses "
+            err = ServiceError(502, f"Skrivningen til {source.device} blev ikke bekræftet og værdien kunne ikke læses "
                                     "tilbage — kontrollér værdien")
-            self._log(actor, ip, action, tag_name, detail, error=exc)
-            raise exc
+            self._log(actor, ip, action, tag_name, detail, error=err)
+            raise err
         if readback is None:
             warning = f"Skrevet og bekræftet af {source.device}, men værdien kunne ikke læses tilbage endnu"
         elif not self._same(readback, actual):

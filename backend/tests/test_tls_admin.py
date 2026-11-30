@@ -227,6 +227,7 @@ def test_api_admin_only_and_secrets_never_returned(api):
 
 # ------------------------------------------------------------------ root-hjælperen ende til ende (sh + openssl)
 
+@pytest.mark.slow
 @pytest.mark.skipif(SH is None or OPENSSL is None, reason="sh/openssl findes ikke")
 def test_helper_installs_keeps_prev_restores_and_rejects_bad_pairs(tmp_path):
     data, state, priv, tlsdir = tmp_path / "data", tmp_path / "state", tmp_path / "priv", tmp_path / "tls"
@@ -311,6 +312,7 @@ def test_le_requests_are_validated_queued_one_at_a_time_and_token_is_write_only(
     assert "TESTTOKEN" not in json.dumps(s.le_status())
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(SH is None, reason="sh findes ikke")
 def test_le_helper_validates_runs_and_reports(tmp_path):
     data, state, priv, conf = tmp_path / "data", tmp_path / "state", tmp_path / "priv", tmp_path / "conf"

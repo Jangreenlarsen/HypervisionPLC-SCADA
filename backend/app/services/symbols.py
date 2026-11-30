@@ -1391,7 +1391,6 @@ class SymbolService:
         if pin is not None and not _PIN.fullmatch(pin):
             raise ServiceError(400, "Koden til nøglelåsen skal være præcis 4 cifre", {"steps": {"5": ["Koden til nøglelåsen skal være præcis 4 cifre."]}})
         has_pin = pin is not None or self.db.get_symbol_pin_hash(drawing_id, element) is not None
-        was = (self.db.get_symbol_config(drawing_id, element) or {}).get("config", {})
         others = {k: v for k, v in self.configs(drawing_id).items() if k != element}
         normalized, res = validate_config(config, info, self._tags(), has_pin, element, others)
         if not res.count:

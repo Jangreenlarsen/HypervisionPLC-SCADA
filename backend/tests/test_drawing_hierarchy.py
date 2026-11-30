@@ -274,7 +274,7 @@ def test_concurrent_parent_changes_never_create_a_cycle(tmp_path):
         results = []
         barrier = threading.Barrier(3)
 
-        def go(child, parent):
+        def go(child, parent, barrier=barrier, svc=svc, results=results):
             barrier.wait()
             try:
                 svc.set_parent(child, parent)

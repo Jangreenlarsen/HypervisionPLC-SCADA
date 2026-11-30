@@ -1,3 +1,4 @@
+/// <reference types="node" />
 // Brugermanualen (v0.52.0): opbygning, rendering, søgning — og at alle menusider og symboler er omtalt.
 import { describe, expect, it } from 'vitest';
 import { buildChapters, groupChapters, highlight, manualImageSrc, renderMarkdown, searchChapters, slugify } from './manual';
