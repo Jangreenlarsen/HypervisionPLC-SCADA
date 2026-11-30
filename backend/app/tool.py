@@ -19,6 +19,7 @@ terminalen (eller stdin) — aldrig fra kommandolinjen — og vises eller logges
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -27,10 +28,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Sequence
+
+from .safeio import SafeDir, UnsafePath, drop_privileges, read_nofollow, refuse_symlinks
 
 APP = Path(os.environ.get("SCADA_APP_DIR") or "/opt/hypervisionplc-scada")      # (ikke det generiske "APP": det kan arves fra miljøet)
 ENVFILE = Path(os.environ.get("ENVFILE", "/etc/hypervisionplc-scada.env"))
@@ -100,14 +104,24 @@ def is_running(unit: str) -> bool | None:
     return out.strip() in ("active", "activating", "reloading", "deactivating")
 
 
+def _owner_of(ref: Path) -> tuple[int, int]:
+    st = ref.stat()
+    return st.st_uid, st.st_gid
+
+
+def _scratch_dir() -> str | None:
+    """Midlertidig arbejdsplads til root (mkdtemp: 0700, unik): disken, ikke en lille tmpfs, når den findes."""
+    return "/var/tmp" if os.path.isdir("/var/tmp") else None
+
+
+# SIKKERHED (SIK-2): scada-tool kører som root, men data-mappen og dens undermapper ejes af tjenesten, som kan lægge symlinks,
+# hardlinks og FIFO'er dér og bytte en mappe ud med et symlink. Alt, root skriver, chown'er, tømmer eller sletter i den, går derfor
+# gennem app/safeio.py (O_NOFOLLOW|O_EXCL, dir_fd, fchown på åben fil) — aldrig gennem Path.write_text/chmod/os.chown på en sti.
 def write_json(path: Path, data: dict[str, Any], mode: int = 0o644, like: Path | None = None) -> None:
-    """Skriv atomisk (tmp + replace) — web-siden læser filen, mens vi skriver."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.chmod(mode)
-    if like is not None:
-        _chown_like(tmp, like)
-    tmp.replace(path)
+    """Skriv atomisk (tmp + replace) — web-siden læser filen, mens vi skriver. Følger aldrig et symlink."""
+    owner = _owner_of(like) if like is not None else None
+    with SafeDir(path.parent) as d:
+        d.write_atomic(path.name, json.dumps(data, ensure_ascii=False).encode("utf-8"), mode, owner)
 
 
 def num(v: Any, default: float = 0.0) -> float:
@@ -118,11 +132,14 @@ def num(v: Any, default: float = 0.0) -> float:
 
 
 def fix_owner(s: Any) -> None:
-    """Root har måske åbnet databasen: giv scada.db, -wal og -shm tilbage til ejeren af data-mappen (ellers kan tjenesten ikke skrive)."""
+    """Root har måske åbnet databasen: giv scada.db, -wal og -shm tilbage til ejeren af data-mappen (ellers kan tjenesten ikke skrive).
+    Et symlink (eller hardlink) med et af navnene følges ikke — det springes over med en advarsel."""
     for ext in ("", "-wal", "-shm"):
         p = Path(str(s.db_path) + ext)
-        if p.exists():
-            _chown_like(p, s.data_dir)
+        try:
+            _chown_like(p, s.data_dir, trusted_parent=True, strict=True)
+        except UnsafePath as exc:
+            say(f"ADVARSEL: ejerskabet af {p.name} er ikke ændret: {exc}")
 
 
 def health(port: int, timeout: float = 3) -> dict[str, Any] | None:
@@ -146,7 +163,7 @@ def wait_health(port: int, seconds: float, want: tuple[str, str] | None = None) 
 
 def read_json(path: Path) -> dict[str, Any] | None:
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
+        d = json.loads(read_nofollow(path).decode("utf-8"))      # root læser ikke gennem et symlink i tjenestens mapper
         return d if isinstance(d, dict) else None
     except (OSError, ValueError):
         return None
@@ -179,7 +196,7 @@ def cmd_status(_: argparse.Namespace) -> int:
     h = health(s.port)
     say(f"/api/health (:{s.port}):   " + (f"ok — {h.get('version')} build {h.get('build')}" if h and h.get("status") == "ok"
                                           else "SVARER IKKE" + ("" if active else " (tjenesten kører ikke — prøv: scada-tool check)")))
-    st = read_json(s.data_dir / "updates" / "status.json")
+    st = _update_status(s)
     if st:
         say(f"Seneste opdatering:    {st.get('state')} — {st.get('message')} ({st.get('from')} → {st.get('to')})")
     for label, path in (("Disk (data)", s.data_dir), ("Disk (/)", Path("/"))):
@@ -230,9 +247,10 @@ def cmd_check(_: argparse.Namespace) -> int:
             line(path != s.db_path, f"{path.name} findes", "(oprettes ved første start)" if path != s.db_path else "mangler")
             continue
         try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
-            res = con.execute("PRAGMA quick_check").fetchone()
-            con.close()
+            with drop_privileges(s.data_dir):         # SQLite som tjenestens bruger (følger symlinks på -wal/-shm; SIK-2)
+                con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+                res = con.execute("PRAGMA quick_check").fetchone()
+                con.close()
             line(bool(res) and res[0] == "ok", f"{path.name}: PRAGMA quick_check", str(res[0] if res else "intet svar"))
         except sqlite3.Error as exc:
             line(False, f"{path.name} kan ikke åbnes", str(exc))
@@ -259,7 +277,7 @@ def cmd_check(_: argparse.Namespace) -> int:
             say("\nFra loggen (seneste fejl):")
             say("\n".join("  " + ln[:220] for ln in hit[-8:]))
     # en hængende opdatering?
-    st = read_json(s.data_dir / "updates" / "status.json")
+    st = _update_status(s)
     if st and st.get("state") in ("applying", "queued"):
         ua = is_running(UNITS["update"])
         age = time.time() - num(st.get("ts"))
@@ -307,9 +325,26 @@ def _updates(s: Any) -> Path:
     return s.data_dir / "updates"
 
 
+def _update_status(s: Any) -> dict[str, Any] | None:
+    """Nyeste opdateringsstatus: hjælperens root-ejede mappe, ellers den gamle placering i <data>/updates (ældre hjælper)."""
+    from .services.updates import latest_status
+    return latest_status(s.update_state_dir, _updates(s))[0]
+
+
+def _update_log(s: Any, lines: int = 20) -> list[str]:
+    """Seneste linjer af opdateringsloggen (samme prioritering som status; symlinks følges ikke)."""
+    for base in (s.update_state_dir, _updates(s)):
+        try:
+            return read_nofollow(base / "update.log").decode("utf-8", errors="replace").splitlines()[-lines:]
+        except OSError:
+            continue
+    return []
+
+
 def cmd_update_status(_: argparse.Namespace) -> int:
-    d = _updates(settings())
-    st = read_json(d / "status.json")
+    s = settings()
+    d = _updates(s)
+    st = _update_status(s)
     say(json.dumps(st, ensure_ascii=False, indent=2) if st else "Ingen opdateringsstatus (aldrig opdateret via web/CLI).")
     staged = read_json(d / "staged.json")
     if staged:
@@ -317,57 +352,78 @@ def cmd_update_status(_: argparse.Namespace) -> int:
     say(f"Anmodning venter: {'ja' if (d / 'apply.request').exists() else 'nej'}")
     ua = is_running(UNITS["update"])
     say(f"Opdateringstjenesten: {'kører' if ua else 'kører ikke' if ua is False else 'ukendt'}")
-    try:
-        log = (d / "update.log").read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-        if log:
-            say("\nupdate.log (seneste 20 linjer):\n" + "\n".join("  " + ln for ln in log))
-    except OSError:
-        pass
+    log = _update_log(s)
+    if log:
+        say("\nupdate.log (seneste 20 linjer):\n" + "\n".join("  " + ln for ln in log))
     return 0
 
 
 def cmd_update_reset(a: argparse.Namespace) -> int:
     """Ryd en hængende opdatering (status 'applying'/'queued', en anmodning eller halvfærdige filer) — rører kun updates/-mappen."""
-    d = _updates(settings())
+    s = settings()
+    d = _updates(s)
     if is_running(UNITS["update"]) and not a.force:
         say("Opdateringstjenesten kører lige nu — vent til den er færdig (eller brug --force, hvis du er sikker på, at den hænger).")
         return 1
-    st = read_json(d / "status.json") or {}
+    st = _update_status(s) or {}
     say(f"Status nu: {st.get('state', 'ingen')} — {st.get('message', '')}")
     if not confirm("Ryd den hængende opdatering?"):
         return 1
-    for name in ("apply.request", "apply.request.tmp", "incoming.tar"):
-        (d / name).unlink(missing_ok=True)
-    for p in d.glob("incoming-*.part"):
-        p.unlink(missing_ok=True)
+    try:
+        with SafeDir(d) as sd:           # navnene fjernes relativt til den åbnede mappe; et symlink følges aldrig
+            for name in ("apply.request", "apply.request.tmp", "incoming.tar", "staged.tar.tmp"):
+                sd.unlink(name)
+            for name in sd.listdir():
+                if name.startswith("incoming-") and name.endswith(".part"):
+                    sd.unlink(name)
+    except UnsafePath as exc:
+        say(f"Opdateringsmappen er ikke sikker at rydde som root: {exc}")
+        return 1
     keep = ("from", "to", "by")
     write_json(d / "status.json", {"state": "failed", "message": "Ryddet manuelt med scada-tool update reset", "ts": time.time(),
-                                   **{k: st[k] for k in keep if k in st}})
+                                   **{k: st[k] for k in keep if k in st}}, like=d)
     audit("update reset: hængende opdatering ryddet")
     say("Ryddet. Du kan nu uploade/anvende en pakke igen.")
     return 0
 
+
 def _backup_db(s: Any, kind: str) -> Path:
-    dest_dir = s.data_dir / "backups"
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"scada-{kind}-{time.strftime('%Y%m%d-%H%M%S')}.db"
-    src = sqlite3.connect(f"file:{s.db_path}?mode=ro", uri=True, timeout=30)
-    dst = sqlite3.connect(dest)
-    try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
-    dest.chmod(0o600)
-    _chown_like(dest, s.data_dir)
+    """SQLite-backup af scada.db til <data>/backups. Hele trinnet kører som tjenestens bruger (drop_privileges; som root kun ved test og
+    på maskiner, hvor datamappen ejes af root): backuppen laves i en privat arbejdsmappe og kopieres derefter ind i backups-mappen
+    med en sikker skrivning (O_EXCL|O_NOFOLLOW), så et forudlagt symlink med backupfilens navn ikke følges. Symlink-tjekket
+    af databasefilerne er kun forsvar i dybden."""
+    with drop_privileges(s.data_dir):       # SQLite som tjenestens bruger (se safeio.drop_privileges)
+        owner = _owner_of(s.data_dir)
+        refuse_symlinks(*(Path(str(s.db_path) + ext) for ext in ("", "-wal", "-shm", "-journal")))    # root åbner databasen: forsvar i dybden
+        name = f"scada-{kind}-{time.strftime('%Y%m%d-%H%M%S')}.db"
+        work = tempfile.mkdtemp(prefix="scada-tool-", dir=_scratch_dir())
+        try:
+            tmp = Path(work) / name
+            src = sqlite3.connect(f"file:{s.db_path}?mode=ro", uri=True, timeout=30)
+            dst = sqlite3.connect(tmp)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+            with SafeDir(s.data_dir, trusted=True) as root, root.subdir("backups", create=True, owner=owner) as backups, tmp.open("rb") as f:
+                backups.write_new(name, f, 0o600, owner)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     fix_owner(s)
-    return dest
+    return s.data_dir / "backups" / name
 
 
-def _chown_like(path: Path, ref: Path) -> None:
+def _chown_like(path: Path, ref: Path, *, trusted_parent: bool = False, strict: bool = False) -> None:
+    """Giv `path` samme ejer som `ref` — uden at følge et symlink (fchown på en åben, kontrolleret fil). `strict`: kast UnsafePath
+    i stedet for at ignorere et symlink/hardlink, så kalderen kan advare."""
     try:
-        st = ref.stat()
-        os.chown(path, st.st_uid, st.st_gid)
+        owner = _owner_of(ref)
+        with SafeDir(path.parent, trusted=trusted_parent) as d:
+            d.chown_existing(path.name, owner)
+    except UnsafePath:
+        if strict:
+            raise
     except (OSError, AttributeError):
         pass
 
@@ -385,23 +441,23 @@ def cmd_update_apply(a: argparse.Namespace) -> int:
     if is_running(UNITS["update"]):
         say("Opdateringstjenesten kører lige nu — vent til den er færdig.")      # (gælder også med --force: to kørsler ødelægger hinanden)
         return 1
-    st = read_json(d / "status.json") or {}
+    st = _update_status(s) or {}
     if st.get("state") in ("applying", "queued") and not a.force:
         say("En opdatering står som i gang — tjek 'scada-tool update status', og ryd evt. med 'scada-tool update reset'.")
         return 1
-    # først en kopi, og alt kontrolleres på KOPIEN — så kontrolsummen i anmodningen er af præcis den fil, der installeres
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / "staged.tar.tmp"
+    # først en kopi i en root-ejet arbejdsmappe, og alt kontrolleres på KOPIEN — så kontrolsummen i anmodningen er af præcis den
+    # fil, der installeres. Ind i tjenestens mappe skrives der kun med en sikker skrivning (aldrig gennem et symlink).
+    owner = _owner_of(d)
+    work = tempfile.mkdtemp(prefix="scada-tool-", dir=_scratch_dir())
+    tmp = Path(work) / "staged.tar"
     try:
-        shutil.copyfile(pkg, tmp)
-        tmp.chmod(0o600)
-        _chown_like(tmp, d)
-        info = inspect_package(tmp)
-    except (ServiceError, OSError) as exc:
-        tmp.unlink(missing_ok=True)
-        say(f"Pakken kan ikke bruges: {getattr(exc, 'message', exc)}")
-        return 1
-    try:
+        try:
+            shutil.copyfile(pkg, tmp)
+            tmp.chmod(0o600)
+            info = inspect_package(tmp)
+        except (ServiceError, OSError) as exc:
+            say(f"Pakken kan ikke bruges: {getattr(exc, 'message', exc)}")
+            return 1
         cur = json.loads((APP / "version.json").read_text(encoding="utf-8"))
         rel = relation(cur, info)
         say(f"Pakke:      {info['version']} build {info['build']} ({human(info['size'])}, {info['files']} filer)")
@@ -418,31 +474,39 @@ def cmd_update_apply(a: argparse.Namespace) -> int:
             return 1
         if not a.no_backup:
             say(f"Backup af databasen: {_backup_db(s, 'pre-update-cli').name}")
-        tmp.replace(d / "staged.tar")
+        try:
+            with SafeDir(d) as sd, tmp.open("rb") as f:
+                sd.write_atomic("staged.tar", f, 0o600, owner)
+        except OSError as exc:
+            say(f"Pakken kunne ikke lægges klar i {d}: {exc}")
+            return 1
     finally:
-        tmp.unlink(missing_ok=True)
-    write_json(d / "staged.json", {**info, "relation": rel, "uploaded_by": "scada-tool", "uploaded_at": time.time()}, like=d)
-    write_json(d / "status.json", {"state": "queued", "message": "Anmodning sendt til opdateringstjenesten", "from": cur.get("version"),
-                                   "to": info["version"], "by": "scada-tool", "ts": time.time()})
-    req = d / "apply.request.tmp"
-    req.write_text(f"SHA256={info['sha256']}\nBY=scada-tool\nVERSION={info['version']}\nBUILD={info['build']}\n", encoding="utf-8")
-    req.replace(d / "apply.request")      # først nu ser opdateringstjenesten den
+        shutil.rmtree(work, ignore_errors=True)
+    try:
+        write_json(d / "staged.json", {**info, "relation": rel, "uploaded_by": "scada-tool", "uploaded_at": time.time()}, like=d)
+        write_json(d / "status.json", {"state": "queued", "message": "Anmodning sendt til opdateringstjenesten", "from": cur.get("version"),
+                                       "to": info["version"], "by": "scada-tool", "ts": int(time.time())}, like=d)
+        with SafeDir(d) as sd:
+            sd.write_atomic("apply.request", (f"SHA256={info['sha256']}\nBY=scada-tool\nVERSION={info['version']}\nBUILD={info['build']}\n").encode("utf-8"),
+                            0o644, owner)      # først nu ser opdateringstjenesten anmodningen
+    except OSError as exc:
+        say(f"Anmodningen kunne ikke skrives i {d}: {exc}")
+        return 1
     audit(f"update apply {info['version']} build {info['build']} fra {pkg.name}")
     say("Anmodning sendt. Venter på resultatet …")
     end, last = time.time() + UPDATE_WAIT_S, ""
     while time.time() < end:
         time.sleep(3)
-        st = read_json(d / "status.json") or {}
+        st = _update_status(s) or {}
         msg = f"{st.get('state')}: {st.get('message')}"
         if msg != last:
             say("  " + msg)
             last = msg
         if st.get("state") in ("done", "failed", "rolled_back"):
             if st["state"] != "done":
-                try:
-                    say("\nupdate.log:\n" + "\n".join("  " + ln for ln in (d / "update.log").read_text(errors="replace").splitlines()[-20:]))
-                except OSError:
-                    pass
+                log = _update_log(s)
+                if log:
+                    say("\nupdate.log:\n" + "\n".join("  " + ln for ln in log))
             return 0 if st["state"] == "done" else 1
     say("Tiden gik, før opdateringen blev færdig — tjek 'scada-tool update status'.")
     return 1
@@ -481,11 +545,16 @@ def cmd_update_rollback(_: argparse.Namespace) -> int:
             shutil.rmtree(dest, ignore_errors=True)
         say(f"Tjenesten kunne ikke stoppes ({out}) — afbrudt, intet er ændret.")
         return 1
-    for sub, dest in new.items():
-        shutil.rmtree(APP / sub, ignore_errors=True)
-        if dest.is_dir():
-            dest.rename(APP / sub)
-    shutil.copyfile(prev / "version.json", APP / "version.json")
+    try:
+        for sub, dest in new.items():
+            shutil.rmtree(APP / sub, ignore_errors=True)
+            if dest.is_dir():
+                dest.rename(APP / sub)
+        shutil.copyfile(prev / "version.json", APP / "version.json")
+    except OSError as exc:
+        say(f"Tilbagerulningen fejlede ({exc}) — starter tjenesten igen. Tjek 'scada-tool check'.")
+        run(["systemctl", "start", UNITS["scada"]], 120)
+        return 1
     audit(f"update rollback til {version_of(prev)}")
     run(["systemctl", "start", UNITS["scada"]], 120)
     ok = wait_health(s.port, 60)
@@ -493,6 +562,35 @@ def cmd_update_rollback(_: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 # ------------------------------------------------------------------------------------------------- backup, brugere
+
+def _in_datadir(path: Path, data_dir: Path) -> bool:
+    """Ligger stien (som navngivet, uden at følge et symlink i sidste led) i datamappen — også når datamappen selv er et symlink?"""
+    named = Path(os.path.abspath(path))
+    parent_real = Path(os.path.realpath(named.parent))
+    roots = {Path(os.path.abspath(data_dir)), Path(os.path.realpath(data_dir))}
+    return any(r in named.parents or r == parent_real or r in parent_real.parents for r in roots)
+
+
+def _open_backup_source(s: Any, src: Path) -> Any:
+    """Åbn backupfilen til læsning og returnér filobjektet (filbeskrivelsen holdes åben, så en udskiftning af STIEN bagefter ikke
+    ændrer, hvad der kopieres). Ligger den i datamappen (tjenestens), åbnes den som tjenestens bruger og med O_NOFOLLOW; et symlink
+    afvises. En fil, administratoren selv har lagt et andet sted, åbnes som root."""
+    inside = _in_datadir(src, s.data_dir)
+    if inside and not hasattr(os, "O_NOFOLLOW"):
+        refuse_symlinks(src)                          # (Windows/udvikling: lstat-kontrol i stedet)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | (getattr(os, "O_NOFOLLOW", 0) if inside else 0)
+    with (drop_privileges(s.data_dir) if inside else contextlib.nullcontext()):
+        fd = os.open(src, flags)
+    return os.fdopen(fd, "rb")
+
+
+def _drop_restore_copy(s: Any, tmp_name: str) -> None:
+    try:
+        with SafeDir(s.data_dir, trusted=True) as root:
+            root.unlink(tmp_name)
+    except OSError:
+        pass
+
 
 def cmd_backup(a: argparse.Namespace) -> int:
     s = settings()
@@ -514,36 +612,54 @@ def cmd_backup(a: argparse.Namespace) -> int:
     if not src.is_file() or src.suffix != ".db":
         say("Angiv en .db-backup fra 'scada-tool backup list' (JSON-backups gendannes i web: System › Backup).")
         return 1
+    # 1) en privat KOPI i datamappen, lavet fra en åben filbeskrivelse (ikke fra stien, der kan byttes ud, mens vi spørger) — 2) kontrol
+    # af KOPIEN som tjenestens bruger — 3) først derefter spørgsmål, stop, backup og udskiftning. Tjenesten startes altid igen ved fejl.
+    owner = _owner_of(s.data_dir)
+    tmp_name = s.db_path.name + ".restore.tmp"
     try:
-        con = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
-        ok = con.execute("PRAGMA quick_check").fetchone()
-        con.close()
-    except sqlite3.Error as exc:
+        with _open_backup_source(s, src) as f, SafeDir(s.data_dir, trusted=True) as root:
+            root.write_new(tmp_name, f, 0o640, owner)
+        with drop_privileges(s.data_dir):       # SQLite som tjenestens bruger; kopien ligger i tjenestens mappe
+            con = sqlite3.connect(f"file:{s.data_dir / tmp_name}?mode=ro", uri=True)
+            try:
+                ok = con.execute("PRAGMA quick_check").fetchone()
+            finally:
+                con.close()
+    except (OSError, sqlite3.Error) as exc:
+        _drop_restore_copy(s, tmp_name)
         say(f"Backuppen kan ikke åbnes: {exc}")
         return 1
     if not ok or ok[0] != "ok":
+        _drop_restore_copy(s, tmp_name)
         say("Backuppen er beskadiget (quick_check).")
         return 1
     if not confirm(f"Erstat databasen med {src.name}? Serveren stoppes, og den nuværende database gemmes først"):
+        _drop_restore_copy(s, tmp_name)
         return 1
     if is_running(UNITS["update"]):
+        _drop_restore_copy(s, tmp_name)
         say("Opdateringstjenesten kører lige nu — vent til den er færdig.")
         return 1
     code, out = run(["systemctl", "stop", UNITS["scada"]], 120)
     if code != 0 or is_active(UNITS["scada"]):
+        _drop_restore_copy(s, tmp_name)
         say(f"Tjenesten kunne ikke stoppes ({out}) — afbrudt, databasen er urørt.")
         return 1
-    keep = _backup_db(s, "before-restore")
-    tmp = s.db_path.with_name(s.db_path.name + ".restore.tmp")
     try:
-        shutil.copyfile(src, tmp)
-        tmp.chmod(0o640)
-        _chown_like(tmp, s.data_dir)
-        for ext in ("-wal", "-shm"):
-            Path(str(s.db_path) + ext).unlink(missing_ok=True)
-        tmp.replace(s.db_path)
+        keep = _backup_db(s, "before-restore")
+    except (OSError, sqlite3.Error) as exc:
+        _drop_restore_copy(s, tmp_name)
+        say(f"Backup af den nuværende database fejlede ({exc}) — databasen er urørt. Starter tjenesten igen.")
+        run(["systemctl", "start", UNITS["scada"]], 120)
+        return 1
+    try:
+        # alt i data-mappen sker relativt til den åbnede mappe og uden at følge symlinks (SIK-2)
+        with SafeDir(s.data_dir, trusted=True) as root:
+            for ext in ("-wal", "-shm"):
+                root.unlink(s.db_path.name + ext)
+            root.replace(tmp_name, s.db_path.name)
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
+        _drop_restore_copy(s, tmp_name)
         say(f"Gendannelsen fejlede ({exc}) — den nuværende database er urørt (kopi: {keep.name}). Starter tjenesten igen.")
         run(["systemctl", "start", UNITS["scada"]], 120)
         return 1
@@ -569,14 +685,18 @@ def cmd_user(a: argparse.Namespace) -> int:
     if not s.db_path.is_file():
         say(f"Databasen {s.db_path} findes ikke — tjek 'scada-tool config' (forkert data-mappe?).")
         return 1
-    db = Database(s.db_path)
     try:
-        return _user(a, db, s)
+        # SQLite åbnes som tjenestens bruger (ikke root): den åbner selv -wal/-shm/-journal og følger symlinks (SIK-2)
+        with drop_privileges(s.data_dir):
+            db = Database(s.db_path)
+            try:
+                return _user(a, db, s)
+            finally:
+                try:
+                    db._conn.close()
+                except Exception:
+                    pass
     finally:
-        try:
-            db._conn.close()
-        except Exception:
-            pass
         fix_owner(s)         # root må ikke efterlade scada.db-wal/-shm, som tjenesten ikke kan skrive i
 
 
@@ -695,7 +815,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.cmd == "user" and args.action == "reset" and not args.name:
         print("Angiv brugernavn: scada-tool user reset NAVN", file=sys.stderr)
         return 2
-    return int(args.fn(args) or 0)
+    try:
+        return int(args.fn(args) or 0)
+    except UnsafePath as exc:        # symlink/hardlink i tjenestens mapper: afvist (SIK-2) — en pæn besked i stedet for en traceback
+        say(f"Afvist af sikkerhedshensyn: {exc}")
+        say("Tjenestens mapper må ikke indeholde symlinks eller hårde links, som root skal skrive til. Ryd dem manuelt og prøv igen.")
+        return 1
 
 
 if __name__ == "__main__":

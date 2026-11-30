@@ -2,6 +2,12 @@
 
 ---
 
+## v6.24.0 — 2026-11-29 — Sikkerhed: opdatering, klientens IP-adresse og login-låsning
+
+- **Opdateringer og vedligehold er hærdet**: root-hjælperne (OTA-opdatering, `scada-tool`, `scada-maint`) kan ikke længere narres via symlinks i SCADA'ens egen datamappe. Status og log for en opdatering ligger nu i `/var/lib/hypervisionplc-scada-update`. Ruller en opdatering tilbage til en ældre version, viser den ældre version ikke status for næste opdatering (den kører alligevel); det retter sig, når den nye version er installeret.
+- **Klientens IP-adresse kan ikke forfalskes**: login-låsning, audit-loggen og IP-begrænsede API-nøgler bruger nu kun adressen fra betroede proxyer. Står der en ekstra reverse proxy foran maskinen, skal den tilføjes under **System › Konfiguration › Betroede proxyer**; ellers står proxyens adresse i loggen. Proxyen skal overskrive eller tilføje til `X-Forwarded-For`.
+- **Login-låsning pr. brugernavn**: mange forkerte adgangskoder på samme brugernavn fra forskellige adresser låser brugernavnet midlertidigt (30 sekunder, stigende til højst 15 minutter). En browser, der tidligere har logget ind som brugeren (*kendt enhed*), rammes ikke af den lås, så ingen udefra kan holde administratoren ude.
+
 ## v6.23.0 — 2026-11-23 — Fjerde hjælper-variant: Qwen3.5-9B til afprøvning
 
 - Under **System › Hjælper (LLM)** er der nu en fjerde variant, **Test (9B)** (Qwen3.5-9B, 5,7 GB, Apache-2.0), til x86_64-maskiner med profilen *vm-16* eller *vm-32*. Tryk *Hent og installér* for at prøve den; serveren henter den fra projektets GitHub-udgivelse og kontrollerer den (SHA256).

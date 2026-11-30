@@ -199,6 +199,35 @@
       saving = false;
     }
   }
+  // ---- Betroede proxyer (klientens IP): kun fra dem læses X-Real-IP/X-Forwarded-For
+  interface ProxySeen { peer: string; x_real_ip: string; x_forwarded_for: string; peer_trusted: boolean; peer_is_loopback: boolean; real_ip_trusted: boolean | null;
+    real_ip_private: boolean; forwarded_hops: number; last_hop_trusted: boolean | null; client_ip: string }
+  interface ProxyState { trusted: string; effective: string[]; default: string; overridden: boolean; seen: ProxySeen }
+  let proxy = $state<ProxyState | null>(null);
+  let proxyText = $state('');
+  let proxyError = $state('');
+  let proxySaved = $state('');
+  let proxyBusy = $state(false);
+
+  async function loadProxy(): Promise<void> {
+    try {
+      proxy = await get<ProxyState>('/api/system/config/proxy');
+      proxyText = proxy.overridden ? proxy.trusted : '';
+    } catch (e) { proxyError = (e as Error).message; }
+  }
+  async function saveProxy(): Promise<void> {
+    proxyBusy = true; proxyError = ''; proxySaved = '';
+    try {
+      proxy = await api<ProxyState>('PUT', '/api/system/config/proxy', { trusted: proxyText });
+      proxyText = proxy.overridden ? proxy.trusted : '';
+      proxySaved = 'Gemt — gælder straks.';
+    } catch (e) { proxyError = (e as Error).message; } finally { proxyBusy = false; }
+  }
+  // Der ser ud til at ligge en ekstra proxy foran: X-Forwarded-For har mindst to led, og adressen nginx så (X-Real-IP = sidste led) er
+  // en privat adresse, der ikke er betroet. En direkte klient har kun ét led (nginx tilføjer sin egen adresse).
+  const frontProxyHint = $derived(!!proxy && proxy.seen.peer_is_loopback && proxy.seen.forwarded_hops >= 2
+    && proxy.seen.real_ip_trusted === false && proxy.seen.last_hop_trusted === false && proxy.seen.real_ip_private);
+
   // ---- Genstart (v1.8.0): SCADA-tjenesten eller hele maskinen. Serveren udfører den via en root-hjælper.
   interface PowerState { enabled: boolean; pending: boolean; last: { action: string; by: string; ts: number } | null }
   let power = $state<PowerState | null>(null);
@@ -241,7 +270,7 @@
     restarting = '';
     powerError = 'Serveren svarede ikke inden for 6 minutter — tjek maskinen, eller åbn den nye IP-adresse, hvis du har ændret den.';
   }
-  onMount(() => { void refresh(); void loadPower(); });
+  onMount(() => { void refresh(); void loadPower(); void loadProxy(); });
 </script>
 
 <section class="panel">
@@ -410,6 +439,33 @@
         <p class="muted small">Opsætningen anvendes med det samme. Du har derefter {net.confirm_s} sekunder til at bekræfte fra den nye adresse — ellers gendannes den gamle automatisk, så du ikke låser dig ude.</p>
       </form>
     {/if}
+  </section>
+
+  <section class="panel">
+    <h3>Betroede proxyer (klientens IP-adresse)</h3>
+    <p class="muted small">Login-låsning, audit-log og IP-begrænsede API-nøgler bruger klientens adresse. Serveren læser den kun fra headerne
+      <code>X-Real-IP</code> / <code>X-Forwarded-For</code>, når forbindelsen kommer fra en betroet proxy. Står der en ekstra proxy foran maskinen
+      (fx en reverse proxy i en DMZ), skal dens adresse tilføjes her — ellers vises proxyens adresse i stedet for klientens. Loopback (nginx på maskinen) er altid betroet.
+      Den ekstra proxy skal overskrive eller tilføje til <code>X-Forwarded-For</code> (aldrig sende klientens egen header uændret videre).</p>
+    {#if proxy}
+      <p>Serveren ser for <strong>denne</strong> forespørgsel: forbindelse fra <code>{proxy.seen.peer || '–'}</code>{proxy.seen.peer_trusted ? ' (betroet)' : ' (ikke betroet)'},
+        X-Real-IP <code>{proxy.seen.x_real_ip || '–'}</code>{proxy.seen.real_ip_trusted === null ? '' : proxy.seen.real_ip_trusted ? ' (betroet)' : ' (ikke betroet)'},
+        X-Forwarded-For <code>{proxy.seen.x_forwarded_for || '–'}</code> → klientens adresse: <strong>{proxy.seen.client_ip || '–'}</strong>.</p>
+      {#if frontProxyHint}
+        <div class="notice warn">Der ser ud til at ligge en ekstra proxy foran (<code>{proxy.seen.x_real_ip}</code>), som ikke er betroet. Tilføj den herunder, så de rigtige klientadresser kommer med i audit-loggen og login-låsningen.
+          Proxyen skal enten <strong>overskrive</strong> <code>X-Forwarded-For</code> med klientens adresse (<code>proxy_set_header X-Forwarded-For $remote_addr;</code>) eller <strong>tilføje</strong> til den
+          (<code>$proxy_add_x_forwarded_for</code>) — aldrig sende klientens egen header uændret videre, ellers kan adressen forfalskes.</div>
+      {/if}
+      <form class="settings" onsubmit={(e) => { e.preventDefault(); void saveProxy(); }}>
+        <label>Betroede proxyer (IP eller net, adskilt med komma) — tom = standard ({proxy.default})
+          <input bind:value={proxyText} placeholder="10.1.130.1, 10.2.0.0/16" disabled={proxyBusy} />
+        </label>
+        <div class="row"><button class="primary" type="submit" disabled={proxyBusy}>{proxyBusy ? 'Gemmer …' : 'Gem'}</button></div>
+        <p class="muted small">Gælder nu: {proxy.effective.join(', ')}</p>
+      </form>
+      {#if proxySaved}<div class="notice" role="status">{proxySaved}</div>{/if}
+    {/if}
+    {#if proxyError}<div class="error">{proxyError}</div>{/if}
   </section>
 
   <section class="panel">

@@ -5,3 +5,11 @@ Description=Installér en OTA-opdatering af HypervisionPLC SCADA (root)
 Type=oneshot
 ExecStart=/usr/local/lib/hypervisionplc-scada/apply-update.sh
 TimeoutStartSec=900
+# Sandkasse: SÅ MEGET SOM MULIGT, uden at install.sh --update knækker. install.sh skriver i /opt, /etc (nginx, miljøfil, units),
+# /usr/local, /var/lib og /var/tmp, installerer pakker (apt, pip med cache under /root), genstarter tjenester og kører systemctl,
+# så ProtectSystem=strict/full, ProtectHome og ReadWritePaths ville kræve en liste over alt det, en fremtidig install.sh måtte
+# røre (og en fejl her betyder, at OTA-opdateringen ikke kan rulle en rettelse ud). Derfor kun det, der ikke ændrer hvad
+# scriptet må skrive. Selve beskyttelsen mod tjenesten ligger i scriptet (root-ejet arbejdsmappe, mv, validering) — se apply-update.sh.
+PrivateTmp=yes
+LockPersonality=yes
+RestrictRealtime=yes

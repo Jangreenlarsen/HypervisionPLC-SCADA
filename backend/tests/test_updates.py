@@ -288,6 +288,6 @@ def test_helper_is_installed_outside_the_replaced_program_directory_and_removes_
     install = (REPO / "deploy" / "install.sh").read_text(encoding="utf-8")
     assert "/usr/local/lib/hypervisionplc-scada/apply-update.sh" in install and "--update" in install
     helper = (REPO / "deploy" / "apply-update.sh").read_text(encoding="utf-8")
-    assert helper.index('rm -f "$REQ"') < helper.index('sh "$WORK/scada/deploy/install.sh"')   # ellers udløser .path-enheden igen og igen
+    assert helper.index('mv -T "$REQ" "$WORKREQ"') < helper.index('sh "$WORK/scada/deploy/install.sh"')   # ellers udløser .path-enheden igen og igen
     assert "sha256sum" in helper and "rollback" in helper and "/api/health" in helper
     assert "PathExists=/var/lib/hypervisionplc-scada/updates/apply.request" in (REPO / "deploy" / "hypervisionplc-scada-update.path").read_text(encoding="utf-8")

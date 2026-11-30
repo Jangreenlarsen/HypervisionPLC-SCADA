@@ -18,6 +18,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .. import clientip
 from .errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -152,7 +153,41 @@ def apply_overrides(settings: Any) -> dict[str, float]:
     ov = load_overrides(settings.data_dir)
     for key, value in ov.items():
         setattr(settings, _SETTINGS_ATTR[key], value)
+    proxies = load_trusted_proxies(settings.data_dir)
+    if proxies:
+        settings.trusted_proxies = proxies
     return ov
+
+
+# ---------------------------------------------------------------- betroede proxyer (klientens IP, SIK-3)
+def load_trusted_proxies(data_dir: Path) -> str:
+    """Den gemte liste ('' = ingen gemt → miljøvariablen/standarden gælder). En ugyldig gemt liste ignoreres med en advarsel."""
+    try:
+        raw = json.loads(_settings_path(data_dir).read_text(encoding="utf-8"))
+        v = raw.get("proxy", {}).get("trusted") if isinstance(raw, dict) else None
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if not isinstance(v, str) or not v.strip():
+        return ""
+    try:
+        return clientip.normalize_list(v)
+    except ValueError as exc:
+        log.warning("Den gemte liste over betroede proxyer er ugyldig og ignoreres: %s", exc)
+        return ""
+
+
+def validate_trusted_proxies(raw: Any) -> str:
+    """Kontrollér admin-indtastningen. Tom = tilbage til standarden (miljøvariablen). Afviser med en specifik besked (400)."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ServiceError(400, "Betroede proxyer: skriv adresserne som tekst, adskilt med komma")
+    if not raw.strip():
+        return ""
+    try:
+        return clientip.normalize_list(raw)
+    except ValueError as exc:
+        raise ServiceError(400, f"Betroede proxyer: {exc}") from None
 
 
 def validate_trend_settings(values: dict[str, Any]) -> dict[str, float]:

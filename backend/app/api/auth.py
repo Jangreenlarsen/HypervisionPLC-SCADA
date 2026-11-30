@@ -8,10 +8,13 @@ from typing import Any, Callable
 from fastapi import APIRouter, Depends, Request, Response, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..services.auth import AuthService, CurrentUser, role_at_least
+from .. import clientip
+from ..services.auth import DEVICE_COOKIE_TTL_S, AuthService, CurrentUser, role_at_least
 from ..services.errors import ServiceError
 
 COOKIE = "scada_session"
+DEVICE_MAX_AGE = int(DEVICE_COOKIE_TTL_S)
+DEVICE_COOKIE = "scada_dev"      # "kendt enhed": signeret, 90 dage — se services/auth.py (login-lås pr. brugernavn)
 router = APIRouter(prefix="/api")
 
 
@@ -20,11 +23,12 @@ def _auth(request: Request) -> AuthService:
 
 
 def client_ip(request: Request) -> str:
-    # Bag nginx (127.0.0.1) bruges X-Real-IP; ellers socket-adressen. Kun til log og login-låsning.
+    """Klientens adresse — til login-låsning, audit, integrationsnøglers `ip_allow` og hastighedsgrænser. ALTID denne funktion,
+    aldrig `request.client.host` (det er proxyens adresse bag nginx). Headers (X-Real-IP, X-Forwarded-For) bruges kun, når
+    forbindelsen kommer fra en betroet proxy (SCADA_TRUSTED_PROXIES / System › Konfiguration) — se app/clientip.py."""
     peer = request.client.host if request.client else ""
-    if peer in ("127.0.0.1", "::1") and request.headers.get("x-real-ip"):
-        return request.headers["x-real-ip"]
-    return peer
+    nets = clientip.trusted_networks(request.app.state.settings.trusted_proxies)
+    return clientip.resolve(peer, request.headers.get("x-real-ip"), ", ".join(request.headers.getlist("x-forwarded-for")), nets)
 
 
 def require(role: str, *, allow_password_change: bool = False) -> Callable[[Request], CurrentUser]:
@@ -95,7 +99,8 @@ class UserUpdate(_Model):
 async def login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
     try:
         # scrypt i en tråd (kodeanalyse 2, G1): ellers holdt fejlede logins hele serveren travl
-        token, user = await asyncio.to_thread(_auth(request).login, body.username, body.password, client_ip(request))
+        token, user = await asyncio.to_thread(_auth(request).login, body.username, body.password, client_ip(request),
+                                              request.cookies.get(DEVICE_COOKIE))
     except ServiceError as exc:
         request.app.state.audit_service.record(body.username[:64], client_ip(request), "login", body.username[:64],
                                                {}, "error", exc.message)
@@ -104,6 +109,10 @@ async def login(body: LoginBody, request: Request, response: Response) -> dict[s
     response.set_cookie(COOKIE, token, httponly=True, samesite="strict", path="/",
                         secure=request.app.state.settings.cookie_secure,
                         max_age=int(_auth(request).session_ttl_s))
+    device = _auth(request).issue_device_cookie(user.username)       # fornyes ved hvert login (90 dage fra nu)
+    if device:
+        response.set_cookie(DEVICE_COOKIE, device, httponly=True, samesite="strict", path="/",
+                            secure=request.app.state.settings.cookie_secure, max_age=DEVICE_MAX_AGE)
     return user.public()
 
 

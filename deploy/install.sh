@@ -56,6 +56,30 @@ fi
 echo "== Bruger og mapper"
 id scada >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin scada
 install -d -o scada -g scada -m 0750 "$DATA"
+# SIKKERHED: $DATA og alt under den ejes af tjenesten (scada), som kan lægge symlinks dér. Root må derfor ALDRIG oprette, skrive,
+# chown'e eller chmod'e noget under $DATA — det gøres som scada (kan et symlink kun pege på det, scada selv må røre). Kun selve
+# $DATA (navnet ligger i /var/lib, ejet af root) oprettes/chown'es af root ovenfor.
+# >>> as_scada (testes i backend/tests/test_install_scada_steps.py)
+as_scada() {
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u scada -- "$@"
+    elif command -v setpriv >/dev/null 2>&1; then
+        setpriv --reuid=scada --regid=scada --init-groups -- "$@"
+    else
+        echo "Hverken runuser eller setpriv findes (util-linux) — kan ikke oprette mapper i $DATA som tjenestens bruger" >&2
+        exit 1
+    fi
+}
+# Opret en undermappe til tjenesten (som scada; en eksisterende mappe/et symlink røres ikke af root)
+scada_dir() { as_scada mkdir -p -m 0750 "$1"; }
+# Alle trin herunder er IDEMPOTENTE og må ikke vælte installationen: på en eksisterende installation kan filer og mapper under $DATA være
+# ejet af root (den gamle install.sh oprettede dem som root), og scada får så EACCES. En fejl her giver en advarsel — `set -e` må ikke
+# stoppe en OTA-opdatering halvvejs (ny hjælper og nye units på plads, men den gamle backend kørende).
+# Tom markørfil: oprettes kun, hvis den mangler (en eksisterende, evt. root-ejet fil røres ikke)
+scada_marker() { as_scada sh -c '[ -e "$1" ] || : > "$1"' sh "$1"; }
+# Skriv stdin til en fil som scada. Findes filen (evt. root-ejet fra en ældre version), fjernes navnet først: scada ejer mappen
+scada_write() { as_scada sh -c 'rm -f -- "$1" && cat > "$1"' sh "$1"; }
+# <<< as_scada
 
 echo "== Kode"
 rm -rf "$APP.new"
@@ -115,8 +139,12 @@ install -d -m 0755 /usr/local/lib/hypervisionplc-scada
 install -m 0755 "$SRC/deploy/apply-update.sh" /usr/local/lib/hypervisionplc-scada/apply-update.sh.new
 mv /usr/local/lib/hypervisionplc-scada/apply-update.sh.new /usr/local/lib/hypervisionplc-scada/apply-update.sh
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-update.service" "$SRC/deploy/hypervisionplc-scada-update.path" /etc/systemd/system/
-install -d -o scada -g scada -m 0750 "$DATA/updates"
-: > "$DATA/updates/enabled"
+scada_dir "$DATA/updates" || echo "ADVARSEL: $DATA/updates kunne ikke oprettes som scada — kontrollér ejerskabet" >&2
+# Status og log for opdateringen ejes af ROOT (gruppen scada læser; tjenesten kan ikke skrive) — hjælperen skriver aldrig i den
+# scada-ejede mappe (symlinks). setgid, så nye filer får gruppen scada.
+install -d -o root -g scada -m 2750 /var/lib/hypervisionplc-scada-update
+chown root:scada /var/lib/hypervisionplc-scada-update && chmod 2750 /var/lib/hypervisionplc-scada-update   # også for en mappe fra en ældre installation
+scada_marker "$DATA/updates/enabled" || echo "ADVARSEL: $DATA/updates/enabled kunne ikke oprettes — opdatering via web kan være slået fra" >&2
 
 echo "== Vedligeholdelse ved fuld disk (scada-maint)"
 install -m 0755 "$SRC/deploy/scada-maint.sh" /usr/local/sbin/scada-maint
@@ -130,7 +158,7 @@ install -m 0755 "$SRC/deploy/net-watchdog.sh" /usr/local/lib/hypervisionplc-scad
 mv /usr/local/lib/hypervisionplc-scada/net-watchdog.sh.new /usr/local/lib/hypervisionplc-scada/net-watchdog.sh
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-config.service" "$SRC/deploy/hypervisionplc-scada-config.path" \
     "$SRC/deploy/hypervisionplc-scada-netwatch.service" "$SRC/deploy/hypervisionplc-scada-netwatch.timer" /etc/systemd/system/
-install -d -o scada -g scada -m 0750 "$DATA/config"
+scada_dir "$DATA/config" || echo "ADVARSEL: $DATA/config kunne ikke oprettes som scada — kontrollér ejerskabet" >&2
 # Status og log ejes af ROOT (tjenesten kun læser) — så kan tjenesten ikke narre root-hjælperen med symlinks i sin egen mappe
 install -d -o root -g root -m 0755 /var/lib/hypervisionplc-scada-net
 # Genstart af SCADA-tjenesten / maskinen fra web (System › Konfiguration › Genstart): samme mønster som netværk — anmodning i <data>/config, root-hjælper
@@ -202,15 +230,14 @@ install -m 0644 "$SRC/deploy/hypervisionplc-scada-le.service" "$SRC/deploy/hyper
 
 echo "== LLM-hjælper (System › Hjælper) — valgfri; selve tjenesten startes først, når en LLM-pakke er installeret og slået til"
 id scada-llm >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin scada-llm
-install -d -o scada -g scada -m 0750 "$DATA/llm"
+scada_dir "$DATA/llm" || echo "ADVARSEL: $DATA/llm kunne ikke oprettes som scada — kontrollér ejerskabet" >&2
 install -m 0755 "$SRC/deploy/apply-llm.sh" /usr/local/lib/hypervisionplc-scada/apply-llm.sh.new
 mv /usr/local/lib/hypervisionplc-scada/apply-llm.sh.new /usr/local/lib/hypervisionplc-scada/apply-llm.sh
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-llm.service" "$SRC/deploy/hypervisionplc-scada-llm-apply.service"     "$SRC/deploy/hypervisionplc-scada-llm-apply.path" /etc/systemd/system/
 : > /var/lib/hypervisionplc-scada-net/llm-enabled
 if [ -n "$HW" ]; then
-    printf '{"profile": "%s", "by": "install.sh"}
-' "$HW" > "$DATA/config/hw.json"
-    chown scada:scada "$DATA/config/hw.json"
+    # skrives som scada (aldrig som root gennem et muligt symlink): filen får tjenestens ejer af sig selv
+    printf '{"profile": "%s", "by": "install.sh"}\n' "$HW" | scada_write "$DATA/config/hw.json"         || echo "ADVARSEL: hardwareprofilen kunne ikke gemmes i $DATA/config/hw.json — vælg den under System › Hjælper" >&2
     echo "Hardwareprofil: $HW"
 fi
 

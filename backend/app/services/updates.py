@@ -4,8 +4,11 @@ Arbejdsdeling (se deploy/apply-update.sh):
   * SCADA-tjenesten kører som en almindelig bruger og kan hverken skrive til programmappen eller genstarte sig selv.
   * Den modtager pakken, KONTROLLERER den (uden at pakke den ud), tager en backup og lægger `apply.request` i
     `<data>/updates/`. En root-tjeneste (systemd .path) installerer pakken, genstarter, tjekker /api/health og
-    ruller tilbage ved fejl. Status skrives til `status.json` og `update.log`.
-  * Pakken pakkes aldrig ud her — hjælperen kopierer den, tjekker kontrolsummen og pakker selv ud som root.
+    ruller tilbage ved fejl. Hjælperen skriver status og log i sin EGEN root-ejede mappe (`state_dir`, standard
+    /var/lib/hypervisionplc-scada-update), som tjenesten kun læser; en ældre version af hjælperen skrev i `<data>/updates/`,
+    så begge steder læses, og den nyeste status (højeste `ts`) vinder.
+  * Pakken pakkes aldrig ud her — hjælperen flytter den ind i sin egen mappe, kopierer den, tjekker kontrolsummen og pakker
+    selv ud som root.
 
 Afgrænsning: kontrolsummen beskytter mod beskadigelse og mod at en anden pakke end den godkendte installeres, ikke mod en
 ondsindet admin (en admin kan via opdateringen i praksis køre kode som root). Signerede pakker kan tilføjes senere.
@@ -28,6 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
 from ..config import read_version
+from ..safeio import read_nofollow
 from .errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -44,6 +48,7 @@ _USER = re.compile(r"[^A-Za-z0-9_.@-]")
 APPLYING_STALE_S = 20 * 60               # "applying" så længe = hjælperen er gået i stå
 NO_HELPER_STALE_S = 2 * 60               # ... eller efter 2 min, hvis opdateringstjenesten slet ikke kører (fx genstart midt i opdateringen)
 HELPER_UNIT = "hypervisionplc-scada-update.service"
+DEFAULT_STATE_DIR = Path("/var/lib/hypervisionplc-scada-update")   # root-ejet: hjælperens status.json og update.log
 
 
 _helper_cache: tuple[float, bool | None] = (0.0, None)
@@ -82,6 +87,34 @@ def relation(current: dict[str, str], new: dict[str, str]) -> str:
     except (KeyError, ValueError):
         return "unknown"
     return "newer" if b > a else "same" if b == a else "older"
+
+
+def read_json_file(path: Path) -> dict[str, Any] | None:
+    """Læs en JSON-fil uden at følge et symlink (scada-tool kører som root og læser også i tjenestens mappe)."""
+    try:
+        data = json.loads(read_nofollow(path).decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _ts(status: dict[str, Any] | None) -> float:
+    try:
+        return float((status or {}).get("ts", 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def latest_status(*dirs: Path) -> tuple[dict[str, Any] | None, Path | None]:
+    """Nyeste `status.json` blandt mapperne (højeste `ts`; ved lige tid vinder den første) og den mappe, den lå i.
+    Den root-ejede mappe skal stå først: en opdatering FRA en ældre version skriver stadig i `<data>/updates/`."""
+    best: dict[str, Any] | None = None
+    where: Path | None = None
+    for d in dirs:
+        st = read_json_file(d / "status.json")
+        if st is not None and (best is None or _ts(st) > _ts(best)):
+            best, where = st, d
+    return best, where
 
 
 def inspect_package(path: Path) -> dict[str, Any]:
@@ -137,9 +170,11 @@ def inspect_package(path: Path) -> dict[str, Any]:
 
 
 class UpdateService:
-    def __init__(self, data_dir: Path, backups: Any, current: Callable[[], dict[str, str]] = read_version):
+    def __init__(self, data_dir: Path, backups: Any, current: Callable[[], dict[str, str]] = read_version,
+                 state_dir: Path | None = None):
         self.dir = data_dir / "updates"
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.state = state_dir or DEFAULT_STATE_DIR      # ejes af root: hjælperens status og log (tjenesten kun læser)
         self.backups = backups
         self.current = current
         self._receiving = threading.Lock()   # én pakke modtages ad gangen (upload eller GitHub)
@@ -167,11 +202,19 @@ class UpdateService:
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.dir / name)
 
-    def _log_tail(self, lines: int = 40) -> list[str]:
-        try:
-            return (self.dir / "update.log").read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
-        except OSError:
-            return []
+    def _last_status(self) -> tuple[dict[str, Any] | None, Path]:
+        """Nyeste status fra den root-ejede mappe og den gamle placering (se `latest_status`) + mappen den kom fra."""
+        last, where = latest_status(self.state, self.dir)
+        return last, where or self.state
+
+    def _log_tail(self, lines: int = 40, source: Path | None = None) -> list[str]:
+        """Loggen fra samme sted som den viste status (ellers den root-ejede, så den gamle placering)."""
+        for d in ([source] if source else []) + [self.state, self.dir]:
+            try:
+                return (d / "update.log").read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
+            except OSError:
+                continue
+        return []
 
     # ------------------------------------------------------------- status
     def status(self) -> dict[str, Any]:
@@ -179,7 +222,7 @@ class UpdateService:
         staged = self._read("staged.json")
         if staged:
             staged["relation"] = relation(current, staged)
-        last = self._read("status.json")
+        last, source = self._last_status()
         pending = (self.dir / "apply.request").exists()
         state = (last or {}).get("state", "idle")
         if pending and state not in ("applying", "queued"):
@@ -190,7 +233,7 @@ class UpdateService:
             if age > APPLYING_STALE_S or (age > NO_HELPER_STALE_S and self.helper_running() is False):
                 state = "stalled"
         return {"enabled": self.enabled, "current": current, "staged": staged, "state": state, "last": last,
-                "busy": state in ("applying", "queued"), "log": self._log_tail()}
+                "busy": state in ("applying", "queued"), "log": self._log_tail(source=source)}
 
     # ------------------------------------------------------------- pakke
     @contextmanager
@@ -248,7 +291,7 @@ class UpdateService:
         backup = self.backups.save_to_server("pre-update", actor)
         who = _USER.sub("", actor)[:64] or "ukendt"
         self._write("status.json", {"state": "queued", "message": "Anmodning sendt til opdateringstjenesten", "from": self.current()["version"],
-                                    "to": staged["version"], "by": who, "ts": time.time(), "backup": backup})
+                                    "to": staged["version"], "by": who, "ts": int(time.time()), "backup": backup})
         tmp = self.dir / "apply.request.tmp"
         tmp.write_text(f"SHA256={staged['sha256']}\nBY={who}\nVERSION={staged['version']}\nBUILD={staged['build']}\n", encoding="utf-8")
         tmp.replace(self.dir / "apply.request")      # først nu ser hjælperen den

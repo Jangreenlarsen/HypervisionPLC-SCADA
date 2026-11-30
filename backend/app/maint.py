@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import Settings
+from .safeio import SafeDir, UnsafePath, drop_privileges, refuse_symlinks
 from .services import sysconfig
 from .storage.trends_db import TrendDatabase
 
@@ -77,14 +78,24 @@ class Maint:
             return
         subprocess.run(["systemctl", action, SERVICE], check=False, timeout=120)
 
-    def _remove(self, path: Path) -> int:
+    def _guard_db(self, path: Path) -> None:
+        """Root åbner databasen (og SQLite opretter -wal/-shm/-journal ved siden af): et symlink med et af navnene afvises, så root
+        ikke skriver gennem det (SIK-2). Forsvar i dybden — filerne i datamappen ejes af tjenesten."""
         try:
-            size = path.stat().st_size
+            refuse_symlinks(*(Path(str(path) + ext) for ext in ("", "-wal", "-shm", "-journal")))
+        except UnsafePath as exc:
+            raise SystemExit(f"{exc} — ryd det manuelt, før der køres vedligeholdelse") from None
+
+    def _remove(self, path: Path, trusted: bool = False) -> int:
+        """Slet en fil relativt til sin åbnede mappe (aldrig gennem et symlink). `trusted`: mappen er root-/admin-valgt, ikke tjenestens."""
+        try:
+            size = path.lstat().st_size
         except OSError:
             return 0
         if self.execute:
             try:
-                path.unlink()
+                with SafeDir(path.parent, trusted=trusted) as d:
+                    d.unlink(path.name, missing_ok=False)
             except OSError as exc:
                 self.out(f"  kunne ikke slette {path}: {exc}")
                 return 0
@@ -119,7 +130,7 @@ class Maint:
     # ------------------------------------------------------------- logfiler
     def _logs(self) -> list[Path]:
         found = []
-        for d, patterns in ((self.s.net_state_dir, ("*.log",)), (self.data / "updates", ("*.log",))):
+        for d, patterns in ((self.s.net_state_dir, ("*.log",)), (self.s.update_state_dir, ("*.log",)), (self.data / "updates", ("*.log",))):
             if d.is_dir():
                 for pat in patterns:
                     found += [p for p in d.glob(pat) if p.is_file() and not p.is_symlink()]
@@ -147,7 +158,8 @@ class Maint:
             total += size
             if self.execute:
                 try:
-                    lg.write_text("", encoding="utf-8")   # tømmes (filen bevares, så den ikke bliver oprettet med forkert ejer)
+                    with SafeDir(lg.parent) as d:
+                        d.truncate(lg.name)   # tømmes uden at følge et symlink (filen bevares, så den ikke oprettes med forkert ejer)
                 except OSError as exc:
                     self.out(f"  kunne ikke tømme {lg}: {exc}")
         self.note(f"Logfiler tømmes: {fmt(total)}")
@@ -170,7 +182,7 @@ class Maint:
             for suffix in ("", "-wal", "-shm"):
                 p = Path(str(self.trend_path) + ".moved" + suffix)
                 if p.exists():
-                    total += self._remove(p)
+                    total += self._remove(p, trusted=True)
         self.note(f"Gamle backups slettes (beholder de {keep} nyeste af hver slags{', samt trends.db.moved' if moved else ''}): {fmt(total)}")
         return total
 
@@ -182,73 +194,82 @@ class Maint:
                              f"Tag først 'logs'/'backups', eller brug 'trends-reset'.")
 
     def trends(self, keep_days: float, shrink: bool = False) -> int:
-        if not self.trend_path.exists():
-            self.out("Ingen trend-database fundet")
-            return 0
-        cutoff = time.time() - keep_days * 86400
-        energy_cut = time.time() - max(self.s.energy_days, keep_days) * 86400
-        keep = {name: energy_cut for name in self._energy_tags()}
-        con = sqlite3.connect(f"file:{self.trend_path}?mode=ro", uri=True, timeout=60)
-        try:
-            sql = "SELECT COUNT(*) FROM samples s JOIN trend_tags t ON t.id = s.tag_id WHERE s.ts < ?"
-            if keep:
-                sql += " AND t.name NOT IN (%s)" % ",".join("?" * len(keep))
-            marks = con.execute(sql, (cutoff, *keep)).fetchone()[0]
-        finally:
-            con.close()
-        self.note(f"Trend-værdier ældre end {keep_days:g} dage slettes (energi-tags beholdes længere): {marks} rækker")
-        if self.execute and marks:
-            tdb = TrendDatabase(self.trend_path)
-            tdb.purge_before(cutoff, keep)
-            self._compact(self.trend_path, shrink)
-        return marks
+        with drop_privileges(self.trend_path.parent):    # SQLite som tjenestens bruger, ikke root (SIK-2): SQLite følger symlinks på -wal/-journal
+            if not self.trend_path.exists():
+                self.out("Ingen trend-database fundet")
+                return 0
+            self._guard_db(self.trend_path)
+            cutoff = time.time() - keep_days * 86400
+            energy_cut = time.time() - max(self.s.energy_days, keep_days) * 86400
+            keep = {name: energy_cut for name in self._energy_tags()}
+            con = sqlite3.connect(f"file:{self.trend_path}?mode=ro", uri=True, timeout=60)
+            try:
+                sql = "SELECT COUNT(*) FROM samples s JOIN trend_tags t ON t.id = s.tag_id WHERE s.ts < ?"
+                if keep:
+                    sql += " AND t.name NOT IN (%s)" % ",".join("?" * len(keep))
+                marks = con.execute(sql, (cutoff, *keep)).fetchone()[0]
+            finally:
+                con.close()
+            self.note(f"Trend-værdier ældre end {keep_days:g} dage slettes (energi-tags beholdes længere): {marks} rækker")
+            if self.execute and marks:
+                tdb = TrendDatabase(self.trend_path)
+                tdb.purge_before(cutoff, keep)
+                self._compact(self.trend_path, shrink)
+            return marks
 
     def _energy_tags(self) -> list[str]:
         """Energi-tags (gemmes længere end anden historik). Læses skrivebeskyttet — ingen oprettelse/migrering af scada.db."""
-        path = self.data / "scada.db"
-        if not path.exists():
-            return []
-        try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+        with drop_privileges(self.data):    # SQLite som tjenestens bruger, ikke root (SIK-2): SQLite følger symlinks på -wal/-journal
+            path = self.data / "scada.db"
+            if not path.exists():
+                return []
+            self._guard_db(path)
             try:
-                return [r[0] for r in con.execute("SELECT name FROM tags WHERE energy IS NOT NULL")]
-            finally:
-                con.close()
-        except sqlite3.Error as exc:
-            self.out(f"  advarsel: energi-tags kunne ikke læses ({exc}) — alle tags trimmes ens")
-            return []
+                con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+                try:
+                    return [r[0] for r in con.execute("SELECT name FROM tags WHERE energy IS NOT NULL")]
+                finally:
+                    con.close()
+            except sqlite3.Error as exc:
+                self.out(f"  advarsel: energi-tags kunne ikke læses ({exc}) — alle tags trimmes ens")
+                return []
 
     def history(self, audit_days: float, alarm_days: float, shrink: bool = False) -> int:
-        path = self.data / "scada.db"
-        con = sqlite3.connect(str(path), timeout=60)
-        try:
-            a = con.execute("SELECT COUNT(*) FROM audit WHERE ts < ?", (time.time() - audit_days * 86400,)).fetchone()[0]
-            b = con.execute("SELECT COUNT(*) FROM alarm_events WHERE ts < ?", (time.time() - alarm_days * 86400,)).fetchone()[0]
-            self.note(f"Audit ældre end {audit_days:g} dage: {a} rækker; alarmhistorik ældre end {alarm_days:g} dage: {b} rækker slettes")
+        with drop_privileges(self.data):    # SQLite som tjenestens bruger, ikke root (SIK-2): SQLite følger symlinks på -wal/-journal
+            path = self.data / "scada.db"
+            self._guard_db(path)
+            con = sqlite3.connect(str(path), timeout=60)
+            try:
+                a = con.execute("SELECT COUNT(*) FROM audit WHERE ts < ?", (time.time() - audit_days * 86400,)).fetchone()[0]
+                b = con.execute("SELECT COUNT(*) FROM alarm_events WHERE ts < ?", (time.time() - alarm_days * 86400,)).fetchone()[0]
+                self.note(f"Audit ældre end {audit_days:g} dage: {a} rækker; alarmhistorik ældre end {alarm_days:g} dage: {b} rækker slettes")
+                if self.execute and (a or b):
+                    con.execute("DELETE FROM audit WHERE ts < ?", (time.time() - audit_days * 86400,))
+                    con.execute("DELETE FROM alarm_events WHERE ts < ?", (time.time() - alarm_days * 86400,))
+                    con.commit()
+            finally:
+                con.close()
             if self.execute and (a or b):
-                con.execute("DELETE FROM audit WHERE ts < ?", (time.time() - audit_days * 86400,))
-                con.execute("DELETE FROM alarm_events WHERE ts < ?", (time.time() - alarm_days * 86400,))
-                con.commit()
-        finally:
-            con.close()
-        if self.execute and (a or b):
-            self._compact(path, shrink)
-        return a + b
+                self._compact(path, shrink)
+            return a + b
 
     def _compact(self, path: Path, shrink: bool) -> None:
-        con = sqlite3.connect(str(path), timeout=60, isolation_level=None)
-        try:
-            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            if shrink:
-                self._need_space_to_shrink(path)
-                self.note(f"VACUUM af {path.name} (filen skrumper)")
-                con.execute("VACUUM")
+        with drop_privileges(path.parent):    # SQLite som tjenestens bruger, ikke root (SIK-2): SQLite følger symlinks på -wal/-journal
+            self._guard_db(path)
+            con = sqlite3.connect(str(path), timeout=60, isolation_level=None)
+            try:
                 con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        finally:
-            con.close()
+                if shrink:
+                    self._need_space_to_shrink(path)
+                    self.note(f"VACUUM af {path.name} (filen skrumper)")
+                    con.execute("VACUUM")
+                    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                con.close()
 
     def trends_reset(self, archive: Path | None = None) -> int:
         """Nødløsning: slet HELE trend-historikken (fx når disken er så fuld, at en almindelig sletning ikke kan skrive)."""
+        self._guard_db(self.trend_path)
         files = [Path(str(self.trend_path) + s) for s in ("", "-wal", "-shm")]
         total = sum(f.stat().st_size for f in files if f.exists())
         self.note(f"Hele trend-historikken slettes ({self.trend_path}): {fmt(total)}"
@@ -259,9 +280,12 @@ class Maint:
         try:
             if archive is not None and self.trend_path.exists():
                 archive.mkdir(parents=True, exist_ok=True)
-                target = archive / f"trends-{time.strftime('%Y%m%d-%H%M%S')}.db.gz"
-                with self.trend_path.open("rb") as src, gzip.open(target, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                name = f"trends-{time.strftime('%Y%m%d-%H%M%S')}.db.gz"
+                target = archive / name
+                # arkivmappen vælges af administratoren, men et forudlagt navn (symlink) må aldrig følges: O_EXCL|O_NOFOLLOW
+                with SafeDir(archive, trusted=True) as ad, self.trend_path.open("rb") as src:
+                    with os.fdopen(ad.create(name, 0o600), "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as dst:
+                        shutil.copyfileobj(src, dst)
                 self.out(f"  arkiveret: {target}")
             for f in files:
                 f.unlink(missing_ok=True)

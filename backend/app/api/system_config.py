@@ -8,6 +8,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 
+from .. import clientip
+from ..config import env_trusted_proxies
 from ..services import netconfig, sysconfig
 from ..services.errors import ServiceError
 from ..services.auth import CurrentUser
@@ -144,3 +146,36 @@ async def put_storage(body: StorageBody, request: Request) -> dict[str, Any]:
         request.app.state.trend_storage_warning = ""
         audit(request, "system.config.storage", "trends.db", {"from": old, "to": str(target), "kept_as": str(moved)})
         return _trend_view(request)
+
+
+# ---------------------------------------------------------------- betroede proxyer (klientens IP, SIK-3)
+class ProxyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trusted: str = ""     # tom = tilbage til standarden (SCADA_TRUSTED_PROXIES eller 127.0.0.1, ::1)
+
+
+def _proxy_view(request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    nets = clientip.trusted_networks(settings.trusted_proxies)
+    seen = clientip.explain(request.client.host if request.client else "", request.headers.get("x-real-ip"),
+                            ", ".join(request.headers.getlist("x-forwarded-for")), nets)
+    return {"trusted": settings.trusted_proxies, "effective": [str(n) for n in nets], "default": env_trusted_proxies(),
+            "overridden": bool(sysconfig.load_trusted_proxies(settings.data_dir)), "seen": seen}
+
+
+@router.get("/proxy", dependencies=[ADMIN])
+async def get_proxy(request: Request) -> dict[str, Any]:
+    """Hvilke proxyer serveren stoler på til at oplyse klientens adresse — og hvad serveren ser for DENNE forespørgsel."""
+    return _proxy_view(request)
+
+
+@router.put("/proxy", dependencies=[ADMIN])
+async def put_proxy(body: ProxyBody, request: Request) -> dict[str, Any]:
+    """Gem listen over betroede proxyer (IP/CIDR). Gælder straks, kræver ikke root. Loopback er altid betroet."""
+    settings = request.app.state.settings
+    value = sysconfig.validate_trusted_proxies(body.trusted)
+    old = settings.trusted_proxies
+    await asyncio.to_thread(sysconfig.save_section, settings.data_dir, "proxy", {"trusted": value})
+    settings.trusted_proxies = value or env_trusted_proxies()
+    audit(request, "system.config.proxy", "", {"old": old, "new": settings.trusted_proxies})
+    return _proxy_view(request)
