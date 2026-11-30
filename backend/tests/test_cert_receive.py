@@ -4,7 +4,7 @@ installerer dem med den rigtige cert-deploy.sh (falsk nginx/systemctl, rigtig op
 import io
 import tarfile
 
-from tests.test_letsencrypt import DEPLOY, HOOK, box, make_cert, needs_tools, run  # noqa: F401 — fixture
+from tests.test_letsencrypt import DEPLOY, box, installed_hook, make_cert, needs_tools, run  # noqa: F401 — fixture
 
 RECV = DEPLOY / "cert-receive.sh"
 
@@ -21,7 +21,7 @@ def pack(files: dict[str, bytes]) -> bytes:
 
 def setup(box):
     tmp, env, tls, lineage, state, _ = box
-    env = {**env, "HOOK": str(HOOK), "LIVE": (tmp / "recv").as_posix(), "WANT_NAME": "scada.laces.dk"}
+    env = {**env, "HOOK": str(installed_hook(tmp)), "LIVE": (tmp / "recv").as_posix(), "WANT_NAME": "scada.laces.dk"}
     env.pop("RENEWED_LINEAGE")
     good = pack({"fullchain.pem": (lineage / "fullchain.pem").read_bytes(), "privkey.pem": (lineage / "privkey.pem").read_bytes()})
     return tmp, env, tls, lineage, state, good

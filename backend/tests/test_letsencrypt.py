@@ -13,6 +13,15 @@ SH = shutil.which("sh")
 OPENSSL = shutil.which("openssl")
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 HOOK = DEPLOY / "cert-deploy.sh"
+
+
+def installed_hook(tmp: Path) -> Path:
+    """cert-deploy.sh som installationen lægger den (install -m 0755): kaldes direkte af apply-tls.sh og cert-receive.sh.
+    I git har scriptet ikke eksekveringsbit, så på Linux (CI) skal testen gøre som install.sh."""
+    dst = tmp / "cert-deploy.sh"
+    dst.write_bytes(HOOK.read_bytes())
+    dst.chmod(0o755)
+    return dst
 AUTH = DEPLOY / "desec-acme-hook.sh"
 LE = DEPLOY / "tls-letsencrypt.sh"
 needs_tools = pytest.mark.skipif(SH is None or OPENSSL is None, reason="sh/openssl findes ikke")
