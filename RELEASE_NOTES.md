@@ -2,6 +2,14 @@
 
 ---
 
+## v6.25.0 — 2026-11-30 — Sikker betjening
+
+- **Betjeningsdialogen viser live-værdien**, og kommandoen udføres kun, hvis PLC'en stadig står, som du så den. Er værdien ændret i mellemtiden (af PLC'en eller en anden operatør), afvises kommandoen med en besked, og intet skrives.
+- **Betjening spærres** ved tabt forbindelse og ved værdier med dårlig eller ukendt kvalitet; dialogen forklarer hvorfor. En puls (fx *nulstil fejl*) kræver kun forbindelse.
+- **Enter** sender kun fra et indtastningsfelt i dialogen. Står fokus på *Annullér*, annullerer Enter.
+- **Dobbeltklik** sender ikke længere to kommandoer: et symbol står som *sender …*, til PLC'en har svaret.
+- ***Kvittér alle*** kvitterer kun de alarmer, der vises. API: `POST /api/alarms/ack` kræver nu `"all": true` for at kvittere alle; `{"keys": null}` afvises (400). En browserfane, der var åben før opdateringen, skal genindlæses.
+
 ## v6.24.0 — 2026-11-29 — Sikkerhed: opdatering, klientens IP-adresse og login-låsning
 
 - **Opdateringer og vedligehold er hærdet**: root-hjælperne (OTA-opdatering, `scada-tool`, `scada-maint`) kan ikke længere narres via symlinks i SCADA'ens egen datamappe. Status og log for en opdatering ligger nu i `/var/lib/hypervisionplc-scada-update`. Ruller en opdatering tilbage til en ældre version, viser den ældre version ikke status for næste opdatering (den kører alligevel); det retter sig, når den nye version er installeret.

@@ -590,7 +590,7 @@ def test_alarm_raise_and_clear_reach_the_webhook_in_batches(api, mock_plc):
     mock_plc.state.hr[5] = 100                      # tilbage til normal → ophører
     _wait(lambda: any(e["event"] == "clear" for r in rec.requests for e in json.loads(r.content)["events"]))
     assert n.sent["webhook"] >= 2 and n.failing() == {}
-    ack = api.post("/api/alarms/ack", json={"keys": None})
+    ack = api.post("/api/alarms/ack", json={"all": True})
     assert ack.status_code == 200
     time.sleep(0.6)
     assert not any(e["event"] == "ack" for r in rec.requests for e in json.loads(r.content)["events"])     # kvittering giver ingen besked

@@ -213,7 +213,7 @@ def test_panel_role_has_operator_rights_and_scope_but_nothing_more(setup, mock_p
     assert {d["id"] for d in c.get("/api/drawings").json()} == {a}
     assert c.post("/api/tags/Motor_A/toggle").status_code == 200          # betjener som en operatør
     assert c.post("/api/tags/Motor_B/toggle").status_code == 403          # men kun i sine tegninger
-    assert c.post("/api/alarms/ack", json={"keys": None}).status_code == 200      # kan kvittere alarmer
+    assert c.post("/api/alarms/ack", json={"all": True}).status_code == 200      # kan kvittere alarmer
     # Ingen tekniker-/admin-rettigheder
     assert c.post("/api/tags", json={"name": "X", "source": "plc1:hr:9"}).status_code == 403
     assert c.get("/api/users").status_code == 403

@@ -23,6 +23,12 @@ class WriteBody(_Model):
     value: bool | int | float
 
 
+class ToggleBody(_Model):
+    # Den værdi klienten så, da operatøren bekræftede. Afviger PLC'ens værdi, afvises med 409 og intet skrives.
+    # Udeladt (ældre klienter): toggle udføres mod PLC'ens aktuelle værdi som før, og det logges.
+    expected: bool | int | float | None = None
+
+
 class PulseBody(_Model):
     ms: int = Field(default=500, ge=100, le=10_000)
 
@@ -42,8 +48,11 @@ async def write_tag(name: str, body: WriteBody, request: Request, user: CurrentU
 
 
 @router.post("/tags/{name}/toggle")
-async def toggle_tag(name: str, request: Request, user: CurrentUser = Depends(OPERATOR)) -> dict[str, Any]:
-    return await _svc(request).toggle(user, client_ip(request), name, allowed=_operable(request, user, "toggle"))
+async def toggle_tag(name: str, request: Request, body: ToggleBody | None = None,
+                     user: CurrentUser = Depends(OPERATOR)) -> dict[str, Any]:
+    expected = body.expected if body is not None else None
+    return await _svc(request).toggle(user, client_ip(request), name, allowed=_operable(request, user, "toggle"),
+                                      expected=expected)
 
 
 @router.post("/tags/{name}/pulse")

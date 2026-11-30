@@ -39,6 +39,8 @@ SYMBOL_TRIES = 10      # forkerte koder for symbolet i alt (alle brugere), før 
 # gennemprøves på ~2 døgn). Nulstilles ved rigtig kode, eller når en tekniker sætter/fjerner koden.
 PIN_LOCK_STEPS = (60.0, 300.0, 900.0, 3600.0)
 PIN_LOCK_S = PIN_LOCK_STEPS[0]
+# En sidst valgt position tæller som "den nuværende" for hurtige tryk så længe (mindst) så mange sekunder (BET-2)
+CHOSEN_FRESH_S = 5.0
 
 
 def _fmt_wait(seconds: float) -> str:
@@ -79,8 +81,10 @@ class SymbolOperateService:
                 raise ServiceError(409, f"'{element}' findes ikke i den aktive version af tegningen")
         return cfg
 
-    def _blocked(self, cfg: dict[str, Any]) -> None:
-        """Prototypens `blockedMsg`: fejl/låst-tag aktivt eller ukendt, eller komm.fejl på kommando-tags."""
+    def _blocked(self, cfg: dict[str, Any], quality: bool = True) -> None:
+        """Prototypens `blockedMsg`: fejl/låst-tag aktivt eller ukendt, eller komm.fejl på kommando-tags.
+        `quality=False` (trykknap/puls): kommando-tagsenes læsekvalitet kræves ikke — en puls som "nulstil fejl" skal kunne
+        gives, også når læsningen er dårlig. Fejl/låst-tagget og PLC'ens egen afvisning gælder stadig."""
         fault = cfg.get("fault")
         if fault:
             lv = self.cache.get(fault)
@@ -88,7 +92,7 @@ class SymbolOperateService:
                 raise ServiceError(409, f"Betjening er blokeret — {fault} (fejl/låst) er ukendt")
             if bool(lv.value):
                 raise ServiceError(409, f"Betjening er blokeret — {fault} er aktiv")
-        for s in cfg.get("signals", []):
+        for s in cfg.get("signals", []) if quality else []:
             if s.get("tag") and self.cache.get(s["tag"]).quality != "good":
                 raise ServiceError(503, f"Ingen forbindelse til {s['tag']} — intet er skrevet")
 
@@ -179,8 +183,36 @@ class SymbolOperateService:
             raise ServiceError(400, f"Positionen findes ikke (0–{len(cfg['positions']) - 1})")
         return write_plan(cfg, position, lambda t: self.cache.get(t).value if self.cache.get(t).quality == "good" else None)
 
+    def _check_expected(self, cfg: dict[str, Any], labels: list[str], key: tuple[str, str], st: Any, expected: int,
+                        position: int, actor: CurrentUser, detail: dict[str, Any]) -> None:
+        """Afvis (409), hvis `expected` hverken er den viste position eller en FRISK sidst valgt position. En forældet
+        `chosen` (PLC'en har selv flyttet sig siden) må ikke give et match — så kunne en bekræftelse gå mod en anden position
+        end den, operatøren så."""
+        shown = st.pos if st else None
+        in_range = 0 <= expected < len(labels)
+        detail["expected"] = labels[expected] if in_range else expected
+        ch = self.runtime.chosen.get(key)
+        chosen = ch["chosen"] if ch else None
+        fresh = bool(ch) and chosen is not None and (
+            (st is not None and st.state == "pending")
+            or time.time() - float(ch["chosen_at"]) < max(float(cfg.get("validate_s", 5)), CHOSEN_FRESH_S))
+        if expected == shown or (fresh and expected == chosen):
+            return
+        detail["actual"] = labels[shown] if shown is not None else None
+        now_txt = f'"{labels[shown]}"' if shown is not None else "ukendt"
+        seen_txt = f'"{labels[expected]}"' if in_range else str(expected)
+        log.warning("Symbol %s#%s: skift til %s afvist — operatøren regnede med %s, serveren har %s (bruger %s)",
+                    key[0], key[1], labels[position], seen_txt, now_txt, actor.username)
+        raise ServiceError(409, f"Positionen er ændret til {now_txt}, siden du åbnede dialogen (du så {seen_txt}) "
+                                "— tjek og prøv igen. Intet er skrevet")
+
     async def operate_position(self, actor: CurrentUser, ip: str, drawing_id: str, element: str, position: int,
-                               pin: str | None = None) -> dict[str, Any]:
+                               pin: str | None = None, expected: int | None = None) -> dict[str, Any]:
+        """`expected`: positionen klienten regnede med som den nuværende (BET-2). Accepteres, hvis den er symbolets viste
+        position ELLER den sidst valgte, når valget er friskt (så hurtige tryk, der tæller videre fra den bestilte position,
+        før PLC'en har meldt tilbage, stadig virker). Ellers 409 uden at skrive noget. Uden `expected` (ældre klient) ingen
+        kontrol, men logget. Kontrollen (og nøglelåsen) sker UNDER symbolets lås med tilstanden læst på ny, så et samtidigt
+        skift aldrig kan gå forbi en forældet forventning."""
         key = (drawing_id, element)
         detail: dict[str, Any] = {"to": position}
         try:
@@ -188,21 +220,33 @@ class SymbolOperateService:
             labels = [p["label"] for p in cfg["positions"]]
             if not 0 <= position < len(labels):
                 raise ServiceError(400, f"Positionen findes ikke (0–{len(labels) - 1})")
-            st = self.runtime.state(drawing_id, element)
-            shown = st.pos if st else None
-            detail.update(position=labels[position], **({"from": labels[shown]} if shown is not None else {}))
-            if needs_pin(cfg, shown, position):
-                locked = (cfg.get("lock") or {}).get("positions") or []
-                target_locked = position < len(locked) and locked[position]
-                label = f'"{labels[position]}"' if target_locked or shown is None else f'"{labels[shown]}"'
-                detail["pin"] = True
-                await asyncio.to_thread(self._check_pin, actor, ip, key, pin, label)   # scrypt i en tråd (G1)
-            self._blocked(cfg)
+            detail["position"] = labels[position]
             lock = self._lock(key)
         except ServiceError as exc:
             self._record(actor, ip, "symbol.operate", key, detail, exc)
             raise
         async with lock:
+            try:
+                st = self.runtime.state(drawing_id, element)       # læst under låsen: et skift lige gennemført er med
+                shown = st.pos if st else None
+                if shown is not None:
+                    detail["from"] = labels[shown]
+                if expected is not None:
+                    self._check_expected(cfg, labels, key, st, expected, position, actor, detail)
+                else:
+                    detail["expected_missing"] = True
+                    log.info("Symbol %s#%s: skift uden 'expected' (ældre klient eller ukendt position, bruger %s)",
+                             drawing_id, element, actor.username)
+                if needs_pin(cfg, shown, position):
+                    locked = (cfg.get("lock") or {}).get("positions") or []
+                    target_locked = position < len(locked) and locked[position]
+                    label = f'"{labels[position]}"' if target_locked or shown is None else f'"{labels[shown]}"'
+                    detail["pin"] = True
+                    await asyncio.to_thread(self._check_pin, actor, ip, key, pin, label)   # scrypt i en tråd (G1)
+                self._blocked(cfg)
+            except ServiceError as exc:
+                self._record(actor, ip, "symbol.operate", key, detail, exc)
+                raise
             plan = write_plan(cfg, position, lambda t: self.cache.get(t).value)
             done: list[dict[str, Any]] = []
             uncertain: list[str] = []   # intet svar (timeout): PLC'en kan have udført skrivningen
@@ -257,7 +301,7 @@ class SymbolOperateService:
         key = (drawing_id, element)
         try:
             cfg = self._config(drawing_id, element, "pulse")
-            self._blocked(cfg)
+            self._blocked(cfg, quality=False)
             lock = self._lock(key)
         except ServiceError as exc:
             self._record(actor, ip, "symbol.pulse", key, {}, exc)

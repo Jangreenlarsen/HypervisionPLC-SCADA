@@ -28,7 +28,7 @@ Hver værdi har en **kvalitet**. Er den ikke *god*, tones symbolet **ned** (kun 
 | **Dårlig** | PLC'en svarer, men tagget kan ikke læses: en ST-variabel findes ikke eller programmet er ikke kompileret, eller en ekstern enhed (RS485-slave, expansion board) svarer ikke | Ingen værdi — vises som **—** eller som tegnet |
 | **Ukendt** | Der er endnu ikke modtaget nogen værdi (lige efter opstart, eller der ventes på første svar) | Ingen værdi |
 
-Så længe kvaliteten ikke er god, gælder desuden: **alarmer for tagget fastholdes uændret** (en kommunikationsfejl udløser eller rydder ikke tagets alarmer), **betjening afvises** med *Ingen forbindelse … intet er skrevet*, og **Trends** får et hul i kurven. Teknikere kan se symbolet i hver tilstand i *Symboltest*.
+Så længe kvaliteten ikke er god, gælder desuden: **alarmer for tagget fastholdes uændret** (en kommunikationsfejl udløser eller rydder ikke tagets alarmer), **betjening afvises** med *Ingen forbindelse … intet er skrevet* (dog ikke trykknapper, se *Sikker betjening* under *Betjening*), og **Trends** får et hul i kurven. Teknikere kan se symbolet i hver tilstand i *Symboltest*.
 
 **Trendgrafer i tegningen:** tryk på en trendgraf for at se den i **stor udgave** (musemarkøren bliver et forstørrelsesglas). Vælg periode øverst (15 min … 7 dage); grafen opdateres af sig selv. **← Tilbage til tegningen**, Esc eller et klik uden for vinduet fører tilbage.
 
@@ -46,13 +46,17 @@ Elementer, der kan betjenes, reagerer på klik/tryk. Hvad der sker, afhænger af
 
 | Betjening | Sådan gør du |
 | --- | --- |
-| **Til/fra-knap** (start/stop, vippekontakt) | Klik. Tagget skifter, og du ser resultatet, når PLC'en har bekræftet |
+| **Til/fra-knap** (start/stop, vippekontakt) | Klik. Tagget skifter, og du ser resultatet, når PLC'en har bekræftet. Mens kommandoen afventer svar, er symbolet **dæmpet** (*sender …*), og yderligere klik på det ignoreres, så et dobbeltklik aldrig skifter to gange |
 | **Position** (omskifter Hånd/0/Auto, ventil Åben/Lukket) | Klik symbolet, vælg den ønskede **position** i dialogen |
 | **Trykknap** | Tryk. Tagget sættes Til en kort, fast tid og nulstilles igen af serveren — også hvis din browser lukker undervejs. Bibliotekets trykknap **lyser grønt i 1 sekund**, så du kan se, at den blev aktiveret. Det er kun en visning hos dig. Pulsen til PLC'en er stadig kort |
 | **Setpunkt** | Klik feltet, skriv den nye værdi, bekræft. Serveren afviser værdier uden for tagets min/max og viser præcis hvorfor |
 | **Gå til tegning** | Klik og du hopper til en anden tegning |
 
 Er symbolet sat til at kræve **bekræftelse**, får du en dialog, hvor du skal bekræfte. Er en position **låst med kode**, skal du indtaste den firecifrede kode. Efter en skrivning vises en lille besked (*toast*) med resultatet; trykker du **OK** forsvinder den.
+
+**Sikker betjening:** betjeningsdialogen viser værdien **live**, mens den er åben, så du ser, hvis den ændrer sig. Når du trykker **Bekræft** (eller klikker direkte på en til/fra-knap), sender SCADA med, hvilken tilstand du så, og serveren sammenligner med PLC'ens værdi lige før skiftet. Er værdien ændret imens (af PLC-programmet eller en anden operatør), afvises skiftet med *Værdien … er ændret til …, siden du åbnede dialogen — tjek og prøv igen*, og der skrives intet; det samme gælder positionsskift på symboler. Afvisningen står i audit-loggen med både det, du så, og det, PLC'en havde. Er forbindelsen til SCADA-serveren afbrudt, eller har værdien ikke *god* kvalitet (se *Datakvalitet*), er **Bekræft** deaktiveret, og dialogen forklarer hvorfor. **Trykknapper** (puls) kræver kun forbindelsen til serveren, ikke god kvalitet, så en puls som *nulstil fejl* kan gives, også når læsningen af tagget er dårlig. Forbindelsen regnes først som oprettet igen, når de første friske værdier er modtaget (mærket *Live*).
+
+**Tastatur:** **Enter** sender kun, når markøren står i dialogens indtastningsfelt. Står den på **Annullér** eller en anden knap, gør Enter det, knappen siger (Annullér annullerer). **Esc** annullerer.
 
 Et symbol kan vise tre tilstande efter en positionsændring: **bekræftet** (PLC'en har samme position), **afventer** (valideringstiden løber) og **afvigelse** (PLC'en viser noget andet — der kan komme en alarm).
 

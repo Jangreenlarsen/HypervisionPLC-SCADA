@@ -435,3 +435,64 @@ def test_written_value_is_shown_at_once_without_waiting_for_polling(api, mock_pl
     assert live("Motor") is (not before)                                  # straks — ingen polling imellem
     assert api.post("/api/tags/Setpunkt/write", json={"value": 42.5}).status_code == 200
     assert live("Setpunkt") == pytest.approx(42.5)
+
+
+# ---------------------------------------------------------------- BET-2: toggle mod den forventede tilstand
+
+def test_toggle_with_matching_expected_is_executed(api, mock_plc):
+    mock_plc.state.writes.clear()
+    r = api.post("/api/tags/Motor/toggle", json={"expected": False})
+    assert r.status_code == 200 and r.json()["from"] is False and mock_plc.state.coils[3] is True
+    entry = api.get("/api/audit?action=toggle").json()[0]
+    assert entry["result"] == "ok" and entry["detail"]["expected"] is False
+
+
+def test_toggle_with_wrong_expected_is_rejected_and_audited(api, mock_plc):
+    """Operatøren så 'fra', men PLC'en står nu 'til' (skiftet af programmet): bekræftelsen må ikke tænde/slukke blindt."""
+    mock_plc.state.coils[3] = True
+    mock_plc.state.writes.clear()
+    r = api.post("/api/tags/Motor/toggle", json={"expected": False})
+    assert r.status_code == 409, r.text
+    msg = r.json()["error"]
+    assert 'ændret til "til"' in msg and 'du så "fra"' in msg and "tjek og prøv igen" in msg
+    assert mock_plc.state.writes == [] and mock_plc.state.coils[3] is True       # intet skrevet
+    entry = api.get("/api/audit?action=toggle").json()[0]
+    assert entry["result"] == "error" and entry["detail"]["expected"] is False and entry["detail"]["actual"] is True
+
+
+def test_toggle_expected_compares_numbers_and_zero(api, mock_plc):
+    mock_plc.state.hr[5] = 0
+    assert api.post("/api/tags/Setpunkt/toggle", json={"expected": 5}).status_code == 409   # PLC'en har 0, ikke 5
+    assert mock_plc.state.hr[5] == 0
+    r = api.post("/api/tags/Setpunkt/toggle", json={"expected": 0})                          # 0 er en gyldig forventning
+    assert r.status_code == 200 and r.json()["from"] == 0 and mock_plc.state.hr[5] == 10
+
+
+def test_toggle_without_expected_works_as_before_and_is_logged(api, mock_plc, caplog):
+    """Ældre klienter: intet body, tomt body — samme adfærd som før, men det logges og auditeres."""
+    import logging
+    with caplog.at_level(logging.INFO, logger="app.services.operate"):
+        assert api.post("/api/tags/Motor/toggle").status_code == 200       # intet body
+        assert api.post("/api/tags/Motor/toggle", json={}).status_code == 200
+        assert api.post("/api/tags/Motor/toggle", json={"expected": None}).status_code == 200
+    assert mock_plc.state.coils[3] is True                                  # tre skift
+    assert "uden 'expected'" in caplog.text
+    assert api.get("/api/audit?action=toggle").json()[0]["detail"]["expected_missing"] is True
+
+
+def test_toggle_unknown_field_is_still_refused(api):
+    assert api.post("/api/tags/Motor/toggle", json={"forventet": True}).status_code == 422
+
+
+def test_toggle_with_expected_is_refused_when_value_quality_is_bad(api, mock_plc, monkeypatch):
+    """Dårlig/ukendt kvalitet: operatøren kan ikke have set en pålidelig værdi — intet skrives."""
+    from app.services.live_cache import LiveValue
+    cache = api.app.state.manager.cache
+    for quality in ("comm_error", "bad", "unknown"):
+        monkeypatch.setattr(cache, "get", lambda name, q=quality: LiveValue(value=False, quality=q))
+        mock_plc.state.writes.clear()
+        r = api.post("/api/tags/Motor/toggle", json={"expected": False})
+        assert r.status_code == 503 and quality in r.json()["error"] and "Intet er skrevet" in r.json()["error"]
+        assert mock_plc.state.writes == []
+        entry = api.get("/api/audit?action=toggle").json()[0]
+        assert entry["result"] == "error" and entry["detail"]["quality"] == quality

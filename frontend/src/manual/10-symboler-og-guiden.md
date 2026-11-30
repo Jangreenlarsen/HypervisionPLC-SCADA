@@ -313,7 +313,7 @@ Har symbolet **positioner**, vælger du i trin 5 (*Betjening*), hvordan operatø
 - **Dialog** (standard): et tryk åbner en boks, hvor positionen vælges.
 - **Interaktiv**: tryk på symbolets **venstre side** for at gå til forrige position og på **højre side** for næste — praktisk til en omskifter med mange positioner. Der er ingen dialog; musemarkøren bliver til en venstre/højre-pil over symbolet. I første/sidste position får operatøren besked om, at der ikke er flere (der gås ikke rundt).
 
-Bekræftelse og nøglelås gælder uændret: kræver positionen bekræftelse eller kode, åbnes dialogen med den valgte position, så den kan bekræftes eller låses op. Hurtige tryk, før PLC'en har svaret, tæller videre fra den position, der sidst blev bestilt. Kendes den viste position ikke endnu (ingen tilbagemelding), åbnes dialogen i stedet.
+Bekræftelse og nøglelås gælder uændret: kræver positionen bekræftelse eller kode, åbnes dialogen med den valgte position, så den kan bekræftes eller låses op. Hurtige tryk tæller videre fra den position, der sidst blev bestilt, til PLC'en har meldt tilbage (dog kun så længe symbolet stadig viser udgangspositionen — har PLC'en selv flyttet sig til en tredje position, eller er der gået nogle sekunder, regnes der fra den viste); hvert tryk sender den position, det regner fra, og serveren afviser skiftet, hvis symbolets position i mellemtiden er ændret af andre. Mens et skifts svar stadig afventes, er symbolet dæmpet (*sender …*), og yderligere tryk på det ignoreres. Kendes den viste position ikke endnu (ingen tilbagemelding), åbnes dialogen i stedet.
 
 ## Tilstandsmærket
 

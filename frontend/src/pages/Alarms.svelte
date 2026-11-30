@@ -45,8 +45,11 @@
   };
   live.subscribe([]);
 
-  async function ack(keys: string[] | null): Promise<void> {
+  // BET-4: der kvitteres altid de nøgler, operatøren kan se på listen — aldrig "alle" (serveren afviser keys: null uden all: true).
+  // En alarm, der opstod, efter listen blev vist, forbliver ukvitteret, til operatøren har set den.
+  async function ack(keys: string[]): Promise<void> {
     error = '';
+    if (!keys.length) return;
     try {
       await post('/api/alarms/ack', { keys });
     } catch (e) {
@@ -197,7 +200,7 @@
       {/if}
     </div>
     {#if tab === 'active' && canAck && unacked.length}
-      <button class="primary" onclick={() => ack(systemId ? unacked.map((a) => a.key) : null)}>Kvittér alle{systemId ? ` (${filterName})` : ''} ({unacked.length})</button>
+      <button class="primary" onclick={() => ack(unacked.map((a) => a.key))}>Kvittér alle{systemId ? ` (${filterName})` : ''} ({unacked.length})</button>
     {/if}
   </div>
 

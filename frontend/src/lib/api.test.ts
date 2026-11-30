@@ -18,6 +18,33 @@ describe('api()', () => {
     await expect(api('POST', '/api/tags', {})).rejects.toMatchObject({ status: 409, message: 'Tag findes allerede' });
   });
 
+  it('et kald med tidsgrænse afbrydes (AbortController) og giver en specifik besked', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      vi.stubGlobal('fetch', vi.fn((_p: string, init: RequestInit) => new Promise((_res, rej) => {
+        signal = init.signal as AbortSignal;
+        signal.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')));
+      })));
+      const pending = api('POST', '/api/tags/X/pulse', {}, 30_000);
+      const assertion = expect(pending).rejects.toMatchObject({ status: 0, message: expect.stringContaining('Intet svar fra SCADA-serveren inden for 30 s') });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(signal!.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(signal!.aborted).toBe(true);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uden tidsgrænse sendes intet signal', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await api('GET', '/api/x');
+    expect((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].signal).toBeUndefined();
+  });
+
   it('netværksfejl giver forståelig besked', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new TypeError('Failed to fetch');

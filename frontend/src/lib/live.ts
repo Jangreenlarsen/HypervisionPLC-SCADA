@@ -41,9 +41,9 @@ export class LiveClient {
     const ws = new WebSocket(`${proto}://${location.host}/ws/live`);
     this.ws = ws;
     ws.onopen = () => {
-      this.connected = true;
+      // Forbindelsen gælder først som oppe, når det første snapshot efter (gen)forbindelsen er kommet (BET-2): lige efter en
+      // genforbindelse er værdierne på skærmen stadig de gamle, og betjening må ikke frigives mod dem.
       this.retry = 1000;
-      this.onStatus(this.plcs, true);
       this.send();
     };
     ws.onmessage = (ev) => {
@@ -54,10 +54,15 @@ export class LiveClient {
         console.warn('Ugyldig besked fra /ws/live', ev.data);
         return;
       }
-      if (msg.type === 'snapshot' || msg.type === 'delta') this.onValues(msg.values);
-      else if (msg.type === 'plcs') {
+      if (msg.type === 'snapshot' || msg.type === 'delta') {
+        this.onValues(msg.values);
+        if (!this.connected && msg.type === 'snapshot') {
+          this.connected = true;
+          this.onStatus(this.plcs, true);
+        }
+      } else if (msg.type === 'plcs') {
         this.plcs = msg.plcs;
-        this.onStatus(this.plcs, true);
+        this.onStatus(this.plcs, this.connected);
       } else if (msg.type === 'alarms') this.onAlarms?.(msg.summary, msg.active);
       else if (msg.type === 'error') console.error('Live-fejl fra server:', msg.error);
     };
