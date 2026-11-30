@@ -48,7 +48,7 @@ Elementer, der kan betjenes, reagerer på klik/tryk. Hvad der sker, afhænger af
 | --- | --- |
 | **Til/fra-knap** (start/stop, vippekontakt) | Klik. Tagget skifter, og du ser resultatet, når PLC'en har bekræftet. Mens kommandoen afventer svar, er symbolet **dæmpet** (*sender …*), og yderligere klik på det ignoreres, så et dobbeltklik aldrig skifter to gange |
 | **Position** (omskifter Hånd/0/Auto, ventil Åben/Lukket) | Klik symbolet, vælg den ønskede **position** i dialogen |
-| **Trykknap** | Tryk. Tagget sættes Til en kort, fast tid og nulstilles igen af serveren — også hvis din browser lukker undervejs. Bibliotekets trykknap **lyser grønt i 1 sekund**, så du kan se, at den blev aktiveret. Det er kun en visning hos dig. Pulsen til PLC'en er stadig kort |
+| **Trykknap** | Tryk. Tagget sættes Til en kort, fast tid og nulstilles igen af serveren — også hvis din browser lukker undervejs. Stopper SCADA-serveren midt i en puls (nedbrud eller strømsvigt), skrives Fra igen, så snart serveren og PLC'en er oppe; indtil da står alarmen *ikke nulstillet*, og genopretningen står i **Log**. Bibliotekets trykknap **lyser grønt i 1 sekund**, så du kan se, at den blev aktiveret. Det er kun en visning hos dig. Pulsen til PLC'en er stadig kort |
 | **Setpunkt** | Klik feltet, skriv den nye værdi, bekræft. Serveren afviser værdier uden for tagets min/max og viser præcis hvorfor |
 | **Gå til tegning** | Klik og du hopper til en anden tegning |
 

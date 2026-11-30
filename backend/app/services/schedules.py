@@ -114,7 +114,8 @@ class ScheduleService:
         self.db = db
         self.operate = operate
         self.manager = manager
-        self._state: dict[int, dict[str, Any]] = {}  # id → {target, done, error, last_write, retry_at}
+        self._state: dict[int, dict[str, Any]] = {}  # id → {target, done, error, last_write, retry_at, last_seen, recheck}
+        self._loaded = False   # den gemte tilstand (schedule_state) læses ved første gennemløb
         self._wake = asyncio.Event()
         self.actor_prefix = "ugeprogram:"
         self.paused = False  # kun til tests: baggrundsløkken springer gennemløb over
@@ -169,6 +170,7 @@ class ScheduleService:
 
     def _changed(self, sid: int) -> None:
         self._state.pop(sid, None)  # beregnes og anvendes på ny ved næste gennemløb
+        self._forget(sid)           # også den gemte tilstand: et ændret program anvendes altid på ny
         self._wake.set()
 
     # ------------------------------------------------------------------ visning
@@ -192,43 +194,116 @@ class ScheduleService:
 
     # ------------------------------------------------------------------ afvikling
 
+    # Tilstanden gemmes (GEN-2, fund P-05/P-06): `target` = det mål, programmet sidst har etableret, `last_seen` = den værdi
+    # PLC'en sidst havde, mens målet var anvendt (også en manuel overstyring). Efter en SCADA-genstart eller tabt forbindelse
+    # sammenlignes PLC'ens værdi med `last_seen`: uændret → overstyringen står, intet skrives; ændret → PLC'en har mistet
+    # værdien (fx genstartet med standardværdien) → målet skrives igen. Der skrives aldrig, før PLC'en har en gyldig værdi.
+
+    def _load(self) -> None:
+        self._loaded = True
+        try:
+            saved = self.db.list_schedule_states()
+        except Exception:   # noqa: BLE001 — uden gemt tilstand opfører programmet sig som ved et nyt mål
+            log.exception("Ugeprogrammernes gemte tilstand kunne ikke læses")
+            return
+        for sid, row in saved.items():
+            self._state.setdefault(sid, {"target": row["target"], "done": True, "error": "",
+                                         "last_seen": row["last_seen"], "recheck": True})
+
+    def _persist(self, sid: int, st: dict[str, Any]) -> None:
+        try:
+            self.db.set_schedule_state(sid, float(st["target"]), None if st.get("last_seen") is None else float(st["last_seen"]))
+        except Exception:   # noqa: BLE001
+            log.exception("Ugeprogram %s: tilstanden kunne ikke gemmes", sid)
+
+    def _forget(self, sid: int) -> None:
+        try:
+            self.db.delete_schedule_state(sid)
+        except Exception:   # noqa: BLE001
+            log.exception("Ugeprogram %s: den gemte tilstand kunne ikke fjernes", sid)
+
+    def _suspended(self, tag: str) -> bool:
+        fn = getattr(self.manager, "suspended", None)
+        try:
+            return bool(fn and tag in fn())
+        except Exception:   # noqa: BLE001
+            return False
+
     async def tick(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
         dt = datetime.fromtimestamp(now, TZ)
+        if not self._loaded:
+            self._load()
         tags = self._tags()
         for s in self.db.list_schedules():
-            if not s["enabled"]:
-                self._state.pop(s["id"], None)
-                continue
-            target = desired(program_from(s), dt)
-            st = self._state.setdefault(s["id"], {})
-            if target is None:
-                st.update(target=None, done=True, error="")
-                continue
-            if st.get("target") != target:
-                st.update(target=target, done=False, error="", retry_at=0.0)
-            if st.get("done") or now < st.get("retry_at", 0.0):
-                continue
-            tag = tags.get(s["tag"])
-            if tag is None:
-                st.update(error=f"Tagget '{s['tag']}' findes ikke længere", retry_at=now + RETRY_S)
-                continue
-            is_bool = _is_bool_tag(tag)
-            live = self.manager.cache.get(s["tag"])
-            if live.quality == "good" and live.value is not None and (
-                    bool(live.value) == bool(target) if is_bool else math.isclose(float(live.value), target, abs_tol=1e-6)):
-                st.update(done=True, error="")  # PLC'en har allerede værdien — skriv ikke
-                continue
-            actor = CurrentUser(username=self.actor_prefix + s["name"], role="admin", must_change_password=False,
-                                token_hash="")
             try:
-                await self.operate.write(actor, "ugeprogram", s["tag"], bool(target) if is_bool else target,
-                                         action="schedule")
-                st.update(done=True, error="", last_write=now)
-                log.info("Ugeprogram %s: %s = %s", s["name"], s["tag"], target)
-            except ServiceError as exc:
-                st.update(error=exc.message, retry_at=now + RETRY_S)
-                log.warning("Ugeprogram %s kunne ikke skrive %s: %s", s["name"], s["tag"], exc.message)
+                await self._tick_one(s, now, dt, tags)
+            except Exception:   # noqa: BLE001 — ét program med fejl (fx en ikke-numerisk værdi) må ikke stoppe de andre
+                log.exception("Ugeprogram %s: gennemløb fejlede", s.get("name"))
+
+    async def _tick_one(self, s: dict[str, Any], now: float, dt: datetime, tags: dict[str, dict[str, Any]]) -> None:
+        sid = s["id"]
+        if not s["enabled"]:
+            if self._state.pop(sid, None) is not None:
+                self._forget(sid)
+            return
+        target = desired(program_from(s), dt)
+        st = self._state.setdefault(sid, {})
+        if target is None:
+            st.update(target=None, done=True, error="")
+            return
+        if st.get("target") != target:
+            st.update(target=target, done=False, error="", retry_at=0.0, last_seen=None, recheck=False)
+        tag = tags.get(s["tag"])
+        is_bool = _is_bool_tag(tag) if tag is not None else False
+        live = self.manager.cache.get(s["tag"])
+        good = live.quality == "good" and live.value is not None
+        seen = (1.0 if live.value else 0.0) if good and is_bool else (float(live.value) if good else None)
+
+        def same(a: float | None, b: float | None) -> bool:
+            if a is None or b is None:
+                return False
+            return bool(a) == bool(b) if is_bool else math.isclose(a, b, abs_tol=1e-6)
+
+        if st.get("done"):
+            if not good:
+                st["recheck"] = True        # forbindelsen er tabt: sammenlign, når der igen er en gyldig værdi
+                return
+            if st.pop("recheck", False) and st.get("last_seen") is not None \
+                    and not same(seen, st["last_seen"]) and not same(seen, target):
+                log.warning("Ugeprogram %s: %s er %s efter genstart/genoprettet forbindelse (før %s) — PLC'en har mistet "
+                            "værdien; %s skrives igen", s["name"], s["tag"], seen, st["last_seen"], target)
+                st.update(done=False, retry_at=0.0)
+            else:
+                if not same(seen, st.get("last_seen")):
+                    st["last_seen"] = seen   # også en manuel overstyring huskes, så den overlever en genstart
+                    self._persist(sid, st)
+                return
+        if now < st.get("retry_at", 0.0):
+            return
+        if tag is None:
+            st.update(error=f"Tagget '{s['tag']}' findes ikke længere", retry_at=now + RETRY_S)
+            return
+        if not good and not self._suspended(s["tag"]):
+            # Skriv aldrig blindt: uden en gyldig værdi ved vi ikke, om PLC'en allerede har målet (eller en overstyring)
+            st["error"] = f"Venter på en gyldig værdi fra PLC'en ({live.error or live.quality})"
+            return
+        if same(seen, target):
+            st.update(done=True, error="", last_seen=seen)  # PLC'en har allerede værdien — skriv ikke
+            self._persist(sid, st)
+            return
+        actor = CurrentUser(username=self.actor_prefix + s["name"], role="admin", must_change_password=False,
+                            token_hash="")
+        try:
+            await self.operate.write(actor, "ugeprogram", s["tag"], bool(target) if is_bool else target,
+                                     action="schedule")
+            st.update(done=True, error="", last_write=now, last_seen=float(target), recheck=False)
+            if self._state.get(sid) is st:   # programmet er ikke redigeret, mens vi skrev (ellers er tilstanden forældet)
+                self._persist(sid, st)
+            log.info("Ugeprogram %s: %s = %s", s["name"], s["tag"], target)
+        except ServiceError as exc:
+            st.update(error=exc.message, retry_at=now + RETRY_S)
+            log.warning("Ugeprogram %s kunne ikke skrive %s: %s", s["name"], s["tag"], exc.message)
 
     async def run(self) -> None:
         while True:

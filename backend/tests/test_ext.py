@@ -226,7 +226,7 @@ async def test_sse_ext_events_update_external_tags():
     ev = lambda **kw: {"src": "rtu", "slave": 90, "type": "hr", "addr": 0, "value": 0, "status": "ok", **kw}
     rt._on_sse_ext(ev(value=234))
     assert cache.get("Temp").value == pytest.approx(23.4)
-    assert cache.get("Dobbelt").value == (234 << 16) + 5          # 32-bit tag over adresse 0-1 følger med
+    assert cache.get("Dobbelt").value == (100 << 16) + 5          # 32-bit tag: kun den samlede læsning (DAT-2, P-01)
     assert cache.get("HR0").value == 0                             # PLC'ens egen HR 0 er uberørt
     rt._on_sse_ext(ev(value=0, status="pending"))                  # pending beholder sidste kendte værdi
     assert cache.get("Temp").value == pytest.approx(23.4)

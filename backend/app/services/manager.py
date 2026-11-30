@@ -60,11 +60,11 @@ class PlcManager:
             self._not_started.pop(key, None)
             return
         if not plc["enabled"]:
-            self._not_started[key] = "PLC'en er deaktiveret"
+            self._not_running(key, "PLC'en er deaktiveret")
             return
         password = self.secrets.get_plc_password(key)
         if password is None:
-            self._not_started[key] = "Ingen adgangskode sat for PLC-brugeren"
+            self._not_running(key, "Ingen adgangskode sat for PLC-brugeren")
             self._attention.add(key)   # aktiv PLC, der aldrig kommer i gang, før en tekniker sætter en adgangskode
             return
         if not self.settings.start_runtimes:
@@ -88,6 +88,16 @@ class PlcManager:
         runtime.start()
         log.info("Startede runtime for PLC %s (%s)", key, plc["base_url"])
 
+    def _not_running(self, key: str, message: str) -> None:
+        """PLC'en pollas ikke: dens tags må ikke blive stående som *good* med de sidste værdier (DAT-1, fund P-03) —
+        Overview, integrations-API'et, alarmer, trend-keepalive og energi ville ellers bruge frosne tal som var de live."""
+        self._not_started[key] = message
+        names = [row["name"] for row in self.db.list_tags(plc=key)]
+        if names:
+            now = time.time()
+            self.cache.update({n: LiveValue(quality="unknown", ts=now, error=message) for n in names})
+            log.info("PLC %s pollas ikke (%s) — %d tags markeret ukendte", key, message, len(names))
+
     # Tags kun deaktiverede tegninger bruger (v1.6.0): sættes af main.py til `drawing_activity.suspended_tags`
     suspended_tags: Any = None
 
@@ -101,6 +111,10 @@ class PlcManager:
             now = time.time()
             self.cache.update({n: LiveValue(quality="unknown", ts=now, error="Pollas ikke — kun deaktiverede tegninger bruger tagget")
                                for n in suspended})
+
+    def suspended(self) -> set[str]:
+        """Tags der ikke pollas (kun deaktiverede tegninger bruger dem) — ugeprogrammet må skrive dem uden en live-værdi."""
+        return self._suspended()
 
     def _suspended(self) -> set[str]:
         if self.suspended_tags is None:

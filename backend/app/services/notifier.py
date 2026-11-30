@@ -11,7 +11,6 @@ Må ikke tale med PLC'er — kun udgående til en ekstern adresse (webhook) og e
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import smtplib
@@ -101,13 +100,7 @@ class NotificationService:
         if self._cache is not None:
             return copy.deepcopy(self._cache)
         cfg = copy.deepcopy(DEFAULTS)
-        try:
-            raw = json.loads(sysconfig._settings_path(self.data_dir).read_text(encoding="utf-8")).get(SECTION)
-        except FileNotFoundError:
-            raw = None
-        except (OSError, ValueError, AttributeError) as exc:
-            log.warning("Notifikationsopsætningen kunne ikke læses (standardværdier bruges, notifikationer er slået fra): %s", exc)
-            raw = None
+        raw = sysconfig.read_settings(self.data_dir).get(SECTION)
         if isinstance(raw, dict):
             for k in ("enabled", "on_clear"):
                 if isinstance(raw.get(k), bool):

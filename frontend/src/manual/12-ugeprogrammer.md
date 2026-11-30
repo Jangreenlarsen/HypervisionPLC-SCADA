@@ -25,6 +25,8 @@ Tryk **Vis forhåndsvisning** for at se ugen som en oversigt, og hvad værdien e
 
 Programmet skriver **ved hvert skift** (når en periode starter eller slutter) — og **kun hvis værdien ikke allerede er sat**. Derfor holder en manuel ændring, du selv laver fra Overview, helt til næste skift. Kan PLC'en ikke nås, prøver programmet igen lidt senere, og fejlen vises ved programmet (*Kunne ikke skrive … prøver igen om lidt*). Skrivningerne står i **Log**.
 
+**Efter en genstart:** programmet skriver aldrig blindt. Det venter, til PLC'en har en gyldig værdi (status *Venter på en gyldig værdi fra PLC'en*), og skriver kun, hvis der er brug for det. SCADA husker, hvilket mål programmet sidst har sat, og hvilken værdi PLC'en sidst havde. Står PLC'en med **samme værdi** efter en genstart af SCADA eller en afbrudt forbindelse, røres den ikke — så en manuel ændring, du har lavet fra SCADA, holder. Har værdien **ændret sig** imens (og er den ikke målet), skrives målet igen: det er typisk en PLC, der er genstartet med sin standardværdi, men det gælder også en ændring på PLC'ens eget panel eller fra PLC-programmet i den tid. En PLC-genstart opdages kun, når forbindelsen faktisk blev afbrudt; ellers rettes værdien ved næste skift. Er et skift sket, mens SCADA var stoppet, anvendes det nye mål.
+
 Et ugeprogram kan **slås fra** og **redigeres** uden at slettes. Et tag, der bruges af et ugeprogram, kan ikke slettes.
 
 ## Eksempel: komfort på hverdage

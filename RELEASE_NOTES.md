@@ -2,6 +2,14 @@
 
 ---
 
+## v6.26.0 — 2026-11-30 — Robust drift efter fejl og genstart
+
+- **En deaktiveret PLC viser ikke længere gamle værdier som live.** Dens tags står som *ukendt* med årsagen, og trends og energi registrerer ikke imens.
+- **32-bit-værdier (fx energimålere) kan ikke længere vise et halvt nyt tal**, når PLC'en sender ændringer løbende. Det gav falske alarmer og forkerte energital.
+- **Indstillingerne slettes ikke længere ved en læsefejl.** En ødelagt indstillingsfil gemmes til fejlsøgning, og en sikkerhedskopi bruges. Filerne skrives, så et strømsvigt aldrig efterlader en tom fil.
+- **En puls, der var i gang, da serveren stoppede, nulstilles efter genstart.** Indtil da står alarmen *ikke nulstillet*. Genopretningen står i **Log** under *Pulser*.
+- **Ugeprogrammet skriver ikke blindt ved opstart.** Det venter på en gyldig værdi, en manuel ændring holder over en genstart af SCADA, og har PLC'en mistet værdien efter en afbrudt forbindelse, skrives målet igen.
+
 ## v6.25.0 — 2026-11-30 — Sikker betjening
 
 - **Betjeningsdialogen viser live-værdien**, og kommandoen udføres kun, hvis PLC'en stadig står, som du så den. Er værdien ændret i mellemtiden (af PLC'en eller en anden operatør), afvises kommandoen med en besked, og intet skrives.

@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 22   # 22: drawings.parent_id — tegningshierarki, ISA-101 (v6.22.0, additiv); 21: tags.alarm_consequence/alarm_action/alarm_response_min (v6.20.0, additiv); 20: alarm_shelf — udsatte alarme (v6.19.0, additiv); 19: tags.alarm_priority (v6.18.0, additiv); 18: sim_scenarios (v6.5.0, additiv); 17: connection_groups (v6.1.0, additiv); 14: tags.priority (FEATURE_TAG_PRIORITET); 15: signal_paths (v4.2.0, additiv); 16: signalvej som objekt (v5.0.0)
+SCHEMA_VERSION = 23   # 23: pulse_pending + schedule_state — puls og ugeprogram overlever genstart (v6.26.0, additiv); 22: drawings.parent_id — tegningshierarki, ISA-101 (v6.22.0, additiv); 21: tags.alarm_consequence/alarm_action/alarm_response_min (v6.20.0, additiv); 20: alarm_shelf — udsatte alarme (v6.19.0, additiv); 19: tags.alarm_priority (v6.18.0, additiv); 18: sim_scenarios (v6.5.0, additiv); 17: connection_groups (v6.1.0, additiv); 14: tags.priority (FEATURE_TAG_PRIORITET); 15: signal_paths (v4.2.0, additiv); 16: signalvej som objekt (v5.0.0)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -131,6 +131,21 @@ CREATE TABLE IF NOT EXISTS alarm_shelf (
     shelved_at  REAL NOT NULL,
     until_ts    REAL NOT NULL,
     reason      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pulse_pending (
+    tag         TEXT PRIMARY KEY,
+    plc         TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    rest        TEXT NOT NULL,
+    started_at  REAL NOT NULL,
+    session     TEXT NOT NULL,
+    stuck       TEXT
+);
+CREATE TABLE IF NOT EXISTS schedule_state (
+    schedule_id INTEGER PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
+    target      REAL NOT NULL,
+    last_seen   REAL,
+    updated_at  REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS alarm_events (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1621,7 +1636,45 @@ class Database:
                        json.dumps(s["exceptions"]), time.time(), sid))
 
     def delete_schedule(self, sid: int) -> bool:
+        self._execute("DELETE FROM schedule_state WHERE schedule_id = ?", (sid,))
         return self._execute("DELETE FROM schedules WHERE id = ?", (sid,)) > 0
+
+    # --- ugeprogrammets anvendte tilstand (GEN-2): overlever en SCADA-genstart, så den ikke skriver blindt ved start
+    def list_schedule_states(self) -> dict[int, dict[str, Any]]:
+        return {r["schedule_id"]: r for r in self._query("SELECT * FROM schedule_state")}
+
+    def set_schedule_state(self, sid: int, target: float, last_seen: float | None) -> None:
+        self._execute(
+            "INSERT INTO schedule_state(schedule_id, target, last_seen, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(schedule_id) DO UPDATE SET target = excluded.target, last_seen = excluded.last_seen, "
+            "updated_at = excluded.updated_at", (sid, target, last_seen, time.time()))
+
+    def delete_schedule_state(self, sid: int) -> None:
+        self._execute("DELETE FROM schedule_state WHERE schedule_id = ?", (sid,))
+
+    # --- igangværende puls og "ikke nulstillet" (GEN-1): hvileværdien skrives igen efter en genstart midt i en puls
+    def list_pulse_pending(self) -> list[dict[str, Any]]:
+        return self._query("SELECT * FROM pulse_pending ORDER BY started_at")
+
+    def set_pulse_pending(self, tag: str, plc: str, source: str, rest: str, started_at: float, session: str) -> None:
+        # En eksisterende post beholder sin session: en post fra før en genstart forbliver genopretningens ansvar, også efter
+        # en ny puls i denne proces (den nye pulses hvileværdi er den samme, og kilden opdateres)
+        self._execute("INSERT INTO pulse_pending(tag, plc, source, rest, started_at, session, stuck) VALUES (?, ?, ?, ?, ?, ?, NULL) "
+                      "ON CONFLICT(tag) DO UPDATE SET "
+                      # kilde og hvileværdi fra før genstarten bevares, til genopretningen har afgjort den gamle post
+                      "source = CASE WHEN session = excluded.session THEN excluded.source ELSE source END, "
+                      "rest = CASE WHEN session = excluded.session THEN excluded.rest ELSE rest END",
+                      (tag, plc, source, rest, started_at, session))
+
+    def adopt_pulse_pending(self, tag: str, session: str, stuck: str) -> None:
+        """Genopretning opgivet: posten overtages af denne proces (prøves ikke igen før næste genstart), alarmen står."""
+        self._execute("UPDATE pulse_pending SET session = ?, stuck = ? WHERE tag = ?", (session, stuck, tag))
+
+    def set_pulse_stuck(self, tag: str, message: str) -> None:
+        self._execute("UPDATE pulse_pending SET stuck = ? WHERE tag = ?", (message, tag))
+
+    def delete_pulse_pending(self, tag: str) -> None:
+        self._execute("DELETE FROM pulse_pending WHERE tag = ?", (tag,))
 
     def list_energy_tags(self) -> list[dict[str, Any]]:
         return self._query("SELECT * FROM tags WHERE energy IS NOT NULL ORDER BY name")

@@ -51,7 +51,7 @@ def chain(c, n):
 # --------------------------------------------------------------------------- rene regler
 
 def test_schema_version_and_column(tmp_path):
-    assert SCHEMA_VERSION == 22
+    assert SCHEMA_VERSION >= 22   # 23: pulse_pending/schedule_state (v6.26.0)
     db = Database(tmp_path / "x.db")
     assert "parent_id" in {r[1] for r in db._conn.execute("PRAGMA table_info(drawings)")}
 

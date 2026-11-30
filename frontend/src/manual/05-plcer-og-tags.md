@@ -17,7 +17,7 @@ Siden **PLC'er** lister de HypervisionPLC-enheder, SCADA'en henter data fra. Try
 | **Adresse** | PLC'ens adresse, fx `http://10.1.1.30` |
 | **Bruger** og **Adgangskode** | PLC'ens API-bruger. Adgangskoden gemmes kun på serveren og vises **aldrig** igen — du kan kun sætte en ny |
 
-Statusen (*ok*, *ikke tilgængelig*) vises ud for hver PLC. SCADA'en bruger PLC'ens **REST-API** og **SSE** (en push-strøm med ændringer), så værdier opdateres hurtigt uden at belaste PLC'en.
+Statusen (*ok*, *ikke tilgængelig*) vises ud for hver PLC. Er en PLC **deaktiveret** (eller mangler den adgangskode), pollas den ikke, og alle dens tags vises som *ukendt* med årsagen — de sidste værdier bliver aldrig stående, som var de live. Trends og energi registrerer ikke imens. SCADA'en bruger PLC'ens **REST-API** og **SSE** (en push-strøm med ændringer), så værdier opdateres hurtigt uden at belaste PLC'en.
 
 **Eksterne registre** (RS485-slaver og expansion boards) kommer også via SSE, når PLC'ens firmware understøtter det (FEAT-447): en ny værdi i PLC'ens Modbus-cache vises straks. SCADA'en spørger desuden PLC'en hvert 2. sekund, så PLC'en også læser de registre, ST-programmerne ikke selv læser. Under **PLC'er** står der *eksterne registre via SSE: RS485 N, expansion boards M* — antallet af modtagne ændringer fra hver slags.
 

@@ -401,7 +401,7 @@ def test_a_broken_settings_file_is_logged_and_notifications_stay_off(env, caplog
     (tmp / "config").mkdir(exist_ok=True)
     (tmp / "config" / "settings.json").write_text("{ikke json", encoding="utf-8")
     assert svc.config()["enabled"] is False
-    assert "kunne ikke læses" in caplog.text
+    assert "kan ikke læses" in caplog.text
 
 
 async def test_default_client_does_not_use_proxy_or_netrc_from_the_environment(tmp_path):
