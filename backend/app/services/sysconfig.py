@@ -15,10 +15,11 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
-from .. import clientip
+from .. import clientip, safeio
 from .errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -131,15 +132,7 @@ def _settings_path(data_dir: Path) -> Path:
 
 def load_overrides(data_dir: Path) -> dict[str, float]:
     """De gemte overstyringer (kun kendte, gyldige felter — en ødelagt fil ignoreres med en advarsel)."""
-    path = _settings_path(data_dir)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
-        log.warning("Konfigurationsfilen %s kunne ikke læses (ignoreres): %s", path, exc)
-        return {}
-    trends = raw.get("trends") if isinstance(raw, dict) else None
+    trends = read_settings(data_dir).get("trends")
     out: dict[str, float] = {}
     for key, (lo, hi, _label) in TREND_LIMITS.items():
         v = trends.get(key) if isinstance(trends, dict) else None
@@ -162,11 +155,8 @@ def apply_overrides(settings: Any) -> dict[str, float]:
 # ---------------------------------------------------------------- betroede proxyer (klientens IP, SIK-3)
 def load_trusted_proxies(data_dir: Path) -> str:
     """Den gemte liste ('' = ingen gemt → miljøvariablen/standarden gælder). En ugyldig gemt liste ignoreres med en advarsel."""
-    try:
-        raw = json.loads(_settings_path(data_dir).read_text(encoding="utf-8"))
-        v = raw.get("proxy", {}).get("trusted") if isinstance(raw, dict) else None
-    except (OSError, ValueError, AttributeError):
-        return ""
+    proxy = read_settings(data_dir).get("proxy")
+    v = proxy.get("trusted") if isinstance(proxy, dict) else None
     if not isinstance(v, str) or not v.strip():
         return ""
     try:
@@ -209,21 +199,81 @@ def save_trend_settings(data_dir: Path, values: dict[str, float]) -> None:
     save_section(data_dir, "trends", values)
 
 
+def _bak_path(data_dir: Path) -> Path:
+    return _settings_path(data_dir).with_name("settings.json.bak")
+
+
+def _parse(path: Path) -> dict[str, Any]:
+    """Læs og fortolk én fil. FileNotFoundError slipper igennem; anden læse-/formatfejl → ValueError med årsagen."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{type(exc).__name__}: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ValueError("indholdet er ikke et JSON-objekt")
+    return doc
+
+
+def read_settings(data_dir: Path) -> dict[str, Any]:
+    """Hele indstillingsfilen til LÆSNING (DRI-6). Er den ødelagt, bruges sikkerhedskopien `.bak`; ellers {} med en advarsel.
+    Kaster aldrig — læsere skal falde tilbage på standarder."""
+    path = _settings_path(data_dir)
+    try:
+        return _parse(path)
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:
+        try:
+            doc = _parse(_bak_path(data_dir))
+            log.error("Indstillingsfilen %s kan ikke læses (%s) — bruger sikkerhedskopien %s", path, exc, _bak_path(data_dir).name)
+            return doc
+        except (FileNotFoundError, ValueError):
+            log.error("Indstillingsfilen %s kan ikke læses (%s), og der er ingen brugbar sikkerhedskopi — standarder bruges", path, exc)
+            return {}
+
+
+def _quarantine(path: Path) -> str:
+    """Gem den ødelagte fil til fejlsøgning (aldrig overskrevet), og returnér navnet."""
+    name = f"settings.json.corrupt-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}"
+    try:
+        shutil.copy2(path, path.with_name(name))
+    except OSError as exc:
+        log.warning("Den ødelagte indstillingsfil kunne ikke kopieres til %s: %s", name, exc)
+    return name
+
+
 def save_section(data_dir: Path, section: str, values: dict[str, Any]) -> None:
-    """Skriv ét afsnit i filen; resten bevares. Atomisk (midlertidig fil + omdøbning), så en strømafbrydelse ikke giver en halv fil."""
+    """Skriv ét afsnit i filen; resten bevares (DRI-6, fund D-10).
+
+    * Kan filen ikke læses, skrives der IKKE ud fra en tom fil (det slettede før alle andre afsnit): den ødelagte fil gemmes som
+      `settings.json.corrupt-<tid>`, og sikkerhedskopien `.bak` bruges som grundlag. Er den også ubrugelig, afvises gemningen (500).
+    * Før hver skrivning gemmes den nuværende, gyldige fil som `.bak`.
+    * Atomisk og holdbar (fsync af fil og mappe), så en strømafbrydelse aldrig giver en tom eller halv fil."""
     path = _settings_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _write_lock:
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(doc, dict):
-                doc = {}
-        except (OSError, ValueError):
-            doc = {}
+            doc = _parse(path)
+            current_ok = True
+        except FileNotFoundError:
+            doc, current_ok = {}, False
+        except ValueError as exc:
+            current_ok = False
+            kept = _quarantine(path)
+            try:
+                doc = _parse(_bak_path(data_dir))
+            except (FileNotFoundError, ValueError):
+                log.error("Indstillingsfilen %s kan ikke læses (%s); gemt som %s — ingen brugbar sikkerhedskopi, intet skrevet",
+                          path, exc, kept)
+                raise ServiceError(500, f"Indstillingsfilen kan ikke læses ({exc}). Den er gemt som {kept} — "
+                                        "intet er ændret; ret eller fjern filen, før du gemmer igen") from None
+            log.error("Indstillingsfilen %s kan ikke læses (%s); gemt som %s — skriver ud fra sikkerhedskopien", path, exc, kept)
+        if current_ok:
+            safeio.write_text_durable(_bak_path(data_dir), json.dumps(doc, indent=2))
         doc[section] = values   # de øvrige afsnit i filen bevares
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        safeio.write_text_durable(path, json.dumps(doc, indent=2))
 
 
 # ---------------------------------------------------------------- placering af trend-databasen
@@ -235,12 +285,9 @@ TREND_DB_NAME = "trends.db"
 
 def load_trend_dir(data_dir: Path) -> str:
     """Den gemte placering ('' = datamappen)."""
-    try:
-        raw = json.loads(_settings_path(data_dir).read_text(encoding="utf-8"))
-        v = raw.get("storage", {}).get("trend_dir") if isinstance(raw, dict) else None
-        return v if isinstance(v, str) else ""
-    except (OSError, ValueError, AttributeError):
-        return ""
+    storage = read_settings(data_dir).get("storage")
+    v = storage.get("trend_dir") if isinstance(storage, dict) else None
+    return v if isinstance(v, str) else ""
 
 
 def _writable(directory: Path) -> bool:

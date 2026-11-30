@@ -14,10 +14,12 @@ Regler:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import struct
 import time
+import uuid
 from typing import Any
 
 from ..plc.client import ext_base
@@ -33,6 +35,9 @@ log = logging.getLogger(__name__)
 
 # Hvileværdien efter en puls (SLUK) skrives med genforsøg i så lang tid, før udgangen meldes som ikke nulstillet
 REST_RETRY_S = 10.0
+# Genopretning efter genstart (GEN-1): så ofte prøves hvileværdien igen for en puls, der var i gang, da SCADA stoppede
+RECOVER_RETRY_S = 30.0
+RECOVER_ACTOR = "system:puls-genopretning"
 
 INT_RANGES = {"uint": (0, 65535), "int": (-32768, 32767), "dint": (-2**31, 2**31 - 1), "dword": (0, 2**32 - 1)}
 
@@ -90,6 +95,134 @@ class OperateService:
         # Tags hvis hvileværdi efter en puls IKKE kunne skrives (udgangen kan stå tændt) → (plc, besked). Giver en alarm,
         # indtil tagget skrives med succes igen.
         self.stuck: dict[str, tuple[str, str]] = {}
+        # GEN-1, fund P-02: en igangværende puls og "ikke nulstillet" gemmes i databasen (`pulse_pending`). Poster fra en
+        # TIDLIGERE proces (anden `session`) er pulser, der blev afbrudt af et nedbrud/en genstart: hvileværdien skrives, så
+        # snart PLC'en kan nås. Et sessions-id i stedet for uret: en Pi uden RTC kan starte med et ur, der går bagud.
+        self._session = uuid.uuid4().hex
+        self._recover_failed: set[str] = set()   # tags hvis første mislykkede genopretning allerede står i audit-loggen
+        try:
+            for row in self.db.list_pulse_pending():
+                self.stuck[row["tag"]] = (row["plc"], row["stuck"] or (
+                    f"{row['tag']}: SCADA stoppede midt i en puls — hvileværdien skrives igen, når PLC'en kan nås"))
+        except Exception:   # noqa: BLE001 — opstarten må ikke stoppe; pulser virker da som før (kun i hukommelsen)
+            log.exception("Igangværende pulser kunne ikke læses fra databasen")
+
+    # ------------------------------------------------------------- igangværende puls (GEN-1)
+    def _pending(self, tag_name: str, source: TagSource, rest_raw: Any) -> None:
+        """Notér pulsen FØR TÆND skrives. En fejl her stopper ikke pulsen (sikringen i hukommelsen gælder stadig)."""
+        try:
+            self.db.set_pulse_pending(tag_name, source.plc, str(source), json.dumps(rest_raw), time.time(), self._session)
+        except Exception:   # noqa: BLE001
+            log.exception("Puls på %s kunne ikke noteres i databasen — genopretning efter genstart er ikke mulig", tag_name)
+
+    def _pending_done(self, tag_name: str) -> None:
+        try:
+            self.db.delete_pulse_pending(tag_name)
+        except Exception:   # noqa: BLE001
+            log.exception("Puls på %s kunne ikke fjernes fra databasen", tag_name)
+
+    def _pending_stuck(self, tag_name: str, message: str) -> None:
+        try:
+            self.db.set_pulse_stuck(tag_name, message)
+        except Exception:   # noqa: BLE001
+            log.exception("'Ikke nulstillet' for %s kunne ikke gemmes i databasen", tag_name)
+
+    def _written(self, tag_name: str) -> None:
+        """Tagget er skrevet og bekræftet (under tag-låsen): en evt. "ikke nulstillet" og en gemt puls er forældede — ellers
+        kunne genopretningen senere skrive hvileværdien oven i det, operatøren lige har sat (reviewer 2026-11-30)."""
+        self.stuck.pop(tag_name, None)
+        self._recover_failed.discard(tag_name)
+        self._pending_done(tag_name)
+
+    def _clear_unstarted(self, tag_name: str) -> None:
+        """TÆND blev afvist (ikke udført): posten fjernes — men aldrig en "ikke nulstillet" fra en tidligere puls."""
+        if tag_name not in self.stuck:
+            self._pending_done(tag_name)
+
+    async def _rest_after_cancel(self, runtime: Any, source: TagSource, tag_name: str, rest_raw: Any) -> None:
+        """TÆND blev afbrudt undervejs (udfaldet er ukendt): skriv hvileværdien skærmet mod afbrydelsen."""
+        try:
+            await asyncio.shield(self._write_rest(runtime, source, tag_name, rest_raw))
+        except (PlcError, ServiceError, asyncio.CancelledError) as exc:
+            log.error("Puls på %s blev afbrudt, og hvileværdien kunne ikke bekræftes: %s", tag_name, exc)
+
+    async def recover_pending(self) -> None:
+        """Baggrundsopgave: skriv hvileværdien for pulser, der var i gang, da SCADA stoppede. Prøves hvert RECOVER_RETRY_S,
+        til alle er skrevet eller opgivet. Audit: første fejl, succes og opgivelse (ikke hvert forsøg)."""
+        actor = CurrentUser(username=RECOVER_ACTOR, role="admin", must_change_password=False, token_hash="")
+        while True:
+            try:
+                rows = [r for r in self.db.list_pulse_pending() if r["session"] != self._session]
+            except Exception:   # noqa: BLE001 — fx "database is locked": prøv igen, opgiv ikke
+                log.exception("Igangværende pulser kunne ikke læses fra databasen — prøver igen")
+                await asyncio.sleep(RECOVER_RETRY_S)
+                continue
+            if not rows:
+                return
+            for row in rows:
+                try:
+                    await self._recover_one(actor, row)
+                except Exception:   # noqa: BLE001 — én fejl må ikke stoppe genopretningen af de andre
+                    log.exception("Genopretning af afbrudt puls på %s fejlede", row["tag"])
+            await asyncio.sleep(RECOVER_RETRY_S)
+
+    def _abandon(self, actor: CurrentUser, name: str, plc: str, detail: dict[str, Any], why: str, keep_alarm: bool) -> None:
+        """Genopretning opgives (audit + log). `keep_alarm`: alarmen står (posten flyttes til denne session, så den ikke
+        prøves igen før næste genstart); ellers fjernes posten."""
+        message = f"{name}: hvileværdien efter en afbrudt puls skrives ikke automatisk ({why}) — kontrollér udgangen"
+        log.error(message)
+        self._log(actor, "", "pulse_recover_abandoned", name, detail, error=ServiceError(409, message))
+        self._recover_failed.discard(name)
+        if keep_alarm:
+            self.stuck[name] = (plc, message)
+            try:
+                self.db.adopt_pulse_pending(name, self._session, message)
+            except Exception:   # noqa: BLE001
+                log.exception("Afbrudt puls på %s kunne ikke markeres som opgivet", name)
+        else:
+            self.stuck.pop(name, None)
+            self._pending_done(name)
+
+    async def _recover_one(self, actor: CurrentUser, row: dict[str, Any]) -> None:
+        name = row["tag"]
+        detail: dict[str, Any] = {"source": row["source"], "rest": row["rest"], "started_at": row["started_at"]}
+        tag = self.db.get_tag(name)
+        if tag is None:
+            self._abandon(actor, name, row["plc"], detail, "tagget er slettet", keep_alarm=False)
+            return
+        if not tag["writable"]:
+            self._abandon(actor, name, row["plc"], detail, "tagget er ikke længere skrivbart", keep_alarm=True)
+            return
+        if tag["source"] != row["source"]:
+            # Adressen/datatypen er ændret siden pulsen: hvileværdien hører til den gamle adresse — skriv aldrig et andet sted
+            self._abandon(actor, name, row["plc"], detail, f"tagets kilde er ændret til {tag['source']}", keep_alarm=True)
+            return
+        try:
+            source = parse_source(tag["source"])
+            rest_raw = json.loads(row["rest"])
+        except Exception as exc:   # noqa: BLE001
+            self._abandon(actor, name, row["plc"], detail, f"posten kan ikke læses: {exc}", keep_alarm=True)
+            return
+        runtime = self.manager.runtimes.get(source.plc)
+        if runtime is None:
+            return   # PLC'en kører ikke (endnu): prøves igen; alarmen står imens
+        async with self._locks.setdefault(name, asyncio.Lock()):
+            current = [r for r in self.db.list_pulse_pending() if r["tag"] == name]
+            if not current or current[0]["session"] == self._session:
+                return   # skrevet/afløst i mellemtiden (fx skrevet af en operatør efter opstarten)
+            try:
+                await self._write_rest(runtime, source, name, rest_raw)
+            except (PlcError, ServiceError) as exc:
+                log.error("Afbrudt puls på %s: hvileværdien kunne stadig ikke skrives (%s) — prøves igen", name, exc.message)
+                if name not in self._recover_failed:
+                    self._recover_failed.add(name)
+                    self._log(actor, "", "pulse_recover", name, detail,
+                              error=ServiceError(502, f"{exc.message} — prøves igen hvert {RECOVER_RETRY_S:g}. sekund"))
+                return
+        self._recover_failed.discard(name)
+        log.warning("Afbrudt puls på %s: hvileværdien er skrevet efter genstart", name)
+        self._log(actor, "", "pulse_recover", name, detail)
+        runtime.poke()
 
     def _prepare(self, tag_name: str, allowed: set[str] | None = None) -> tuple[dict[str, Any], TagSource, Any]:
         if allowed is not None and tag_name not in allowed:
@@ -150,6 +283,7 @@ class OperateService:
                     if attempts > 1:
                         log.warning("Hvileværdien for %s blev skrevet efter %d forsøg", tag_name, attempts)
                     self.stuck.pop(tag_name, None)
+                    self._pending_done(tag_name)
                     return
                 last = PlcUnreachable(f"slaven bekræftede ikke skrivningen ({result})")
             except PlcError as exc:
@@ -161,6 +295,7 @@ class OperateService:
         assert last is not None
         message = f"{tag_name} kunne ikke sættes tilbage til hvileværdien efter en puls ({attempts} forsøg): {last.message}"
         self.stuck[tag_name] = (source.plc, message)
+        self._pending_stuck(tag_name, message)
         log.error("%s — udgangen kan stå tændt", message)
         raise last
 
@@ -323,7 +458,8 @@ class OperateService:
                     detail.update(raw=raw, written=actual)
                 try:
                     confirmed = await self._write_raw(runtime, source, raw)
-                    self.stuck.pop(tag_name, None)   # skrevet med succes: en evt. "ikke nulstillet"-alarm er forældet
+                    if confirmed == "ok":
+                        self._written(tag_name)
                     via = self._via.pop(str(source), None)
                     readback = await self._readback(runtime, source, tag)
                     if via:   # variablen får værdien fra registret ved næste ST-cyklus — giv den et øjeblik
@@ -370,8 +506,8 @@ class OperateService:
         raw, actual = to_raw(value, source, tag["scale"], tag["offset"])
         async with self._locks.setdefault(tag_name, asyncio.Lock()):
             try:
-                await self._write_raw(runtime, source, raw)
-                self.stuck.pop(tag_name, None)
+                if await self._write_raw(runtime, source, raw) == "ok":
+                    self._written(tag_name)
             except PlcError as exc:
                 raise _plc_error(exc, f"Skrivning til {tag_name} fejlede") from exc
             try:   # én tilbagelæsning, så symbolet skifter med det samme (v4.4.2) — fejler den, gør pollingen det
@@ -391,12 +527,20 @@ class OperateService:
         rest_raw, _ = to_raw(rest, source, tag["scale"], tag["offset"])
         async with self._locks.setdefault(tag_name, asyncio.Lock()):
             first_error: PlcError | None = None
+            self._pending(tag_name, source, rest_raw)
             try:
                 await self._write_raw(runtime, source, raw)
             except PlcUnreachable as exc:
                 first_error = exc
             except PlcError as exc:
+                self._clear_unstarted(tag_name)
                 raise _plc_error(exc, f"Puls på {tag_name} kunne ikke startes") from exc
+            except ServiceError:
+                self._clear_unstarted(tag_name)   # afvist før/uden skrivning (fx en ST-binding der ikke kan skrives)
+                raise
+            except asyncio.CancelledError:
+                await self._rest_after_cancel(runtime, source, tag_name, rest_raw)
+                raise
             try:
                 if first_error is None:
                     await asyncio.sleep(ms / 1000)
@@ -429,6 +573,7 @@ class OperateService:
             on_raw: Any = True if source.kind == "coil" else 1
             off_raw: Any = False if source.kind == "coil" else 0
             async with self._locks.setdefault(tag_name, asyncio.Lock()):
+                self._pending(tag_name, source, off_raw)
                 try:
                     await self._write_raw(runtime, source, on_raw)
                 except PlcUnreachable as exc:
@@ -444,7 +589,14 @@ class OperateService:
                                           "skyld)") from exc
                 except PlcError as exc:
                     # PLC'en svarede og afviste: TÆND er ikke udført, så der er intet at nulstille
+                    self._clear_unstarted(tag_name)
                     raise _plc_error(exc, "Puls kunne ikke startes") from exc
+                except ServiceError:
+                    self._clear_unstarted(tag_name)   # afvist før/uden skrivning (fx en ST-binding der ikke kan skrives)
+                    raise
+                except asyncio.CancelledError:
+                    await self._rest_after_cancel(runtime, source, tag_name, off_raw)
+                    raise
                 try:
                     await asyncio.sleep(ms / 1000)
                 finally:

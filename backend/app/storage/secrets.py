@@ -8,9 +8,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 import threading
 from pathlib import Path
+
+from .. import safeio
 
 
 class SecretStore:
@@ -30,11 +31,8 @@ class SecretStore:
         return data if isinstance(data, dict) else {}
 
     def _save(self, data: dict[str, dict[str, str]]) -> None:
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        if os.name == "posix":
-            os.chmod(tmp, 0o600)
-        os.replace(tmp, self._path)
+        # Atomisk og holdbar (fsync), 0600 sat før omdøbningen — aldrig en halv eller tom secrets-fil efter strømsvigt (DRI-6)
+        safeio.write_text_durable(self._path, json.dumps(data, indent=2), mode=0o600)
 
     # Scrape-token til /metrics: kun SHA-256-kontrolsummen gemmes (tokenet er langt og tilfældigt, så en hurtig hash er nok),
     # og værdien kan aldrig læses tilbage.

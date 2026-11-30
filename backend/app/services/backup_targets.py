@@ -537,10 +537,7 @@ class BackupScheduler:
     # ------------------------------------------------------------ konfiguration
 
     def _section(self, name: str) -> Any:
-        try:
-            return json.loads(sysconfig._settings_path(self.data_dir).read_text(encoding="utf-8")).get(name)
-        except (OSError, ValueError):
-            return None
+        return sysconfig.read_settings(self.data_dir).get(name)
 
     def schedule(self) -> dict[str, Any]:
         raw = self._section(SECTION)
@@ -800,7 +797,11 @@ class BackupScheduler:
             except Exception as exc:  # noqa: BLE001
                 local_error = (local_error + "; " if local_error else "") + f"Historik: {exc}"
                 log.exception("Automatisk backup af trend-historik fejlede")
-        sysconfig.save_section(self.data_dir, STATE_SECTION, {"last_run": time.time()})
+        try:   # en ulæselig indstillingsfil må ikke stoppe afsendelsen af en backup, der allerede er lavet
+            sysconfig.save_section(self.data_dir, STATE_SECTION, {"last_run": time.time()})
+        except Exception as exc:  # noqa: BLE001
+            local_error = (local_error + "; " if local_error else "") + f"Tidspunkt for kørslen ikke gemt: {exc}"
+            log.error("Tidspunktet for den automatiske backup kunne ikke gemmes: %s", exc)
         jobs = []
         for t in self.targets():
             if not t["enabled"]:

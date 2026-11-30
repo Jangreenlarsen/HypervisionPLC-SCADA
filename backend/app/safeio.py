@@ -59,6 +59,44 @@ def read_nofollow(path: Path | str, limit: int = 1024 * 1024) -> bytes:
             os.close(fd)
 
 
+def write_text_durable(path: Path | str, text: str, mode: int | None = None) -> None:
+    """Atomisk og holdbar tekstfil (DRI-6): midlertidig fil → fsync → omdøbning → fsync af mappen.
+
+    Efter en strømafbrydelse findes enten den gamle eller den nye fil — aldrig en tom eller halv (ext4 uden fsync kan give 0 bytes).
+    Den midlertidige fil fjernes ved fejl. `mode` sættes på filbeskrivelsen før omdøbningen (fx 0o600 for hemmeligheder)."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    if mode is None:                    # behold den eksisterende fils rettigheder (ellers 0644)
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            mode = 0o644
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _NOFOLLOW | _BINARY, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+            f.flush()
+            if hasattr(os, "fchmod"):
+                os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    if os.name == "posix":
+        try:
+            dfd = os.open(path.parent, os.O_RDONLY | _DIRECTORY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass                        # omdøbningen er sket; kun holdbarheden af selve mappeposten er usikker
+
+
 @contextmanager
 def drop_privileges(ref: Path | str) -> Iterator[None]:
     """Kør blokken med EFFEKTIVT bruger- og gruppe-id lig ejeren af `ref` (datamappen = tjenestens bruger), når vi er root. SQLite

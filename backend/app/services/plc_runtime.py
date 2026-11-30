@@ -114,6 +114,10 @@ class PlcRuntime:
         self._ext_last = 0.0
         # (gruppe, adresse) → (værdi, status, fejltekst); status ok | pending | error
         self._ext_raw: dict[tuple[tuple, int], tuple[Any, str, str]] = {}
+        # Ord, der indgår i et tag over flere ord (32-bit): SSE sender ét ord ad gangen, så de opdateres KUN af den samlede
+        # læsning — ellers kunne et nyt og et gammelt ord blandes til et falsk tal (DAT-2, fund P-01)
+        self._multi_reg: dict[str, set[int]] = {}
+        self._multi_ext: set[tuple[tuple, int]] = set()
         self._tasks: list[asyncio.Task[None]] = []
         self._partial: dict[str, dict[str, Any]] = {}   # kald der fejler lige nu (vedvarer, til netop det kald lykkes igen)
         self._cool: dict[str, tuple[float, PlcError]] = {}      # kald → (spørg ikke før, sidste fejl)
@@ -163,8 +167,16 @@ class PlcRuntime:
         programs: set[int] = set()
         need_globals = False
         ext_units: dict[tuple[tuple, bool], set[tuple[int, int]]] = {}
+        multi_reg: dict[str, set[int]] = {}
+        multi_ext: set[tuple[tuple, int]] = set()
         for tag in self._tags:
             src = tag.source
+            if (src.is_external or src.is_register) and src.words > 1:
+                span = range(src.addr, src.addr + src.words)  # type: ignore[arg-type]
+                if src.is_external:
+                    multi_ext.update((src.ext_group, a) for a in span)
+                else:
+                    multi_reg.setdefault(src.kind, set()).update(span)
             if src.is_external:
                 ext_units.setdefault((src.ext_group, tag.priority == "high"), set()).add(src.unit())
             elif src.is_register:
@@ -175,6 +187,8 @@ class PlcRuntime:
                 programs.add(src.program)  # type: ignore[arg-type]
             elif src.kind == "global":
                 need_globals = True
+        self._multi_reg = multi_reg
+        self._multi_ext = multi_ext
         self._units = units
         self._plan = plan_reads(units)
         self._last_full = 0.0
@@ -447,23 +461,35 @@ class PlcRuntime:
         if data["status"] == "pending":
             if old is not None and old[1] == "ok":
                 return  # behold sidste kendte værdi, til slaven har svaret igen
-            self._ext_raw[key] = (None, "pending", "")
+            entry: tuple[Any, str, str] = (None, "pending", "")
         elif data["status"] == "error":
-            self._ext_raw[key] = (None, "error", "")
+            entry = (None, "error", "")
         else:
-            self._ext_raw[key] = (data["value"], "ok", "")
-        now = time.time()
-        self.cache.update({t.name: self._ext_value(t, now) for t in affected})
+            entry = (data["value"], "ok", "")
+        single = [t for t in affected if t.source.words == 1]
+        if key in self._multi_ext:
+            # Ordet hører (også) til et tag over flere ord: rør ikke den rå værdi, den samlede læsning opdaterer den (DAT-2).
+            # Tags på netop dette ene ord får stadig den nye værdi.
+            override = {key: entry}
+        else:
+            self._ext_raw[key] = entry
+            override = None
+        if single:
+            now = time.time()
+            self.cache.update({t.name: self._ext_value(t, now, override) for t in single})
 
     async def _on_sse_register(self, kind: str, addr: int, value: int) -> None:
-        self._raw[kind][addr] = value
+        # Et ord i et 32-bit-tag gemmes ikke fra SSE — kun den samlede læsning skriver det (DAT-2, fund P-01)
+        override = {addr: value} if addr in self._multi_reg.get(kind, ()) else None
+        if override is None:
+            self._raw[kind][addr] = value
         # Kun PLC'ens egne registre — eksterne værdier kommer som `ext` (ovenfor), og et eksternt tag med samme
         # type/adresse (fx plc1:mbx:1:D:1:coil:0 vs. plc1:coil:0) må ikke overskrives (v0.25.1)
         affected = [t for t in self._tags if t.source.is_register and t.source.kind == kind
                     and t.source.addr == addr and t.source.words == 1]
         if affected:
             now = time.time()
-            self.cache.update({t.name: self._register_value(t, now) for t in affected})
+            self.cache.update({t.name: self._register_value(t, now, override) for t in affected})
 
     # ------------------------------------------------------------- afkodning
 
@@ -487,9 +513,9 @@ class PlcRuntime:
                 changes[tag.name] = _variable_value(tag, now, {"variables": globals_ or [], "compiled": True}, "GLOBAL_VAR")
         self.cache.update(changes)
 
-    def _register_value(self, tag: RuntimeTag, now: float) -> LiveValue:
+    def _register_value(self, tag: RuntimeTag, now: float, override: dict[int, int] | None = None) -> LiveValue:
         src = tag.source
-        raw = self._raw[src.kind]
+        raw = override if override is not None else self._raw[src.kind]
         words = [raw.get(a) for a in range(src.addr, src.addr + src.words)]  # type: ignore[arg-type]
         if any(w is None for w in words):
             return LiveValue(quality="unknown", ts=now, error="Ingen værdi læst endnu")
@@ -497,9 +523,11 @@ class PlcRuntime:
         return LiveValue(value=apply_scaling(value, tag.scale, tag.offset), quality="good", ts=now)
 
 
-    def _ext_value(self, tag: RuntimeTag, now: float) -> LiveValue:
+    def _ext_value(self, tag: RuntimeTag, now: float,
+                   override: dict[tuple[tuple, int], tuple[Any, str, str]] | None = None) -> LiveValue:
         src = tag.source
-        entries = [self._ext_raw.get((src.ext_group, a)) for a in range(src.addr, src.addr + src.words)]  # type: ignore[arg-type]
+        raw = override if override is not None else self._ext_raw
+        entries = [raw.get((src.ext_group, a)) for a in range(src.addr, src.addr + src.words)]  # type: ignore[arg-type]
         if any(e is None for e in entries):
             return LiveValue(quality="unknown", ts=now, error="Ingen værdi læst endnu")
         for value, state, message in entries:  # type: ignore[misc]

@@ -255,6 +255,9 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
                                                   on_changed=app.state.symbol_runtime.reload)
         schedule_task = (asyncio.create_task(app.state.schedule_service.run(), name="schedules")
                          if settings.start_runtimes else None)
+        # Pulser, der var i gang, da SCADA stoppede: hvileværdien skrives, så snart PLC'en kan nås (GEN-1)
+        pulse_task = (asyncio.create_task(app.state.operate_service.recover_pending(), name="pulse-recover")
+                      if settings.start_runtimes else None)
         # Backup: én tidsplan (lokal backup + eksterne destinationer: SFTP/SCP/FTP(S)/HTTPS/SMB/NFS)
         app.state.backup_scheduler = BackupScheduler(settings.data_dir, secrets, app.state.backup_service,
                                                      default_hours=settings.backup_hours, state_dir=settings.net_state_dir)
@@ -283,6 +286,8 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
             symbol_task.cancel()
             if schedule_task is not None:
                 schedule_task.cancel()
+            if pulse_task is not None:
+                pulse_task.cancel()
             trend_task.cancel()
             try:
                 await trend_task  # så de sidste samples bliver gemt

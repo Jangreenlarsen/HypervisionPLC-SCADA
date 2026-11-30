@@ -1,6 +1,7 @@
 """Flytning af trend-databasen (System › Konfiguration): relocate, validering og opstart med manglende disk."""
 
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -110,6 +111,48 @@ def test_gem_afsnit_bevarer_de_andre(tmp_path):
     sysconfig.save_section(tmp_path, "storage", {"trend_dir": "/mnt/x"})
     doc = json.loads((tmp_path / "config" / "settings.json").read_text(encoding="utf-8"))
     assert doc["trends"]["flush_s"] == 30.0 and doc["storage"]["trend_dir"] == "/mnt/x"
+
+
+def test_gem_afsnit_ved_odelagt_fil_bruger_bak_og_gemmer_kopien(tmp_path):
+    """DRI-6 / D-10: en ulæselig fil må aldrig erstattes af ét enkelt afsnit — de andre afsnit hentes fra .bak."""
+    cfg = tmp_path / "config"
+    sysconfig.save_section(tmp_path, "backup", {"every_h": 6})
+    sysconfig.save_section(tmp_path, "proxy", {"trusted": "10.0.0.1"})      # .bak = {"backup": …}
+    assert json.loads((cfg / "settings.json.bak").read_text(encoding="utf-8")) == {"backup": {"every_h": 6}}
+    (cfg / "settings.json").write_text("{halv fil", encoding="utf-8")
+    assert sysconfig.read_settings(tmp_path) == {"backup": {"every_h": 6}}  # læsere falder tilbage på .bak
+    sysconfig.save_section(tmp_path, "storage", {"trend_dir": ""})
+    doc = json.loads((cfg / "settings.json").read_text(encoding="utf-8"))
+    assert doc == {"backup": {"every_h": 6}, "storage": {"trend_dir": ""}}
+    corrupt = list(cfg.glob("settings.json.corrupt-*"))
+    assert len(corrupt) == 1 and corrupt[0].read_text(encoding="utf-8") == "{halv fil"
+    assert not list(cfg.glob(".*.tmp"))
+
+
+def test_gem_afsnit_afviser_uden_brugbar_bak(tmp_path):
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    (cfg / "settings.json").write_text("[1, 2]", encoding="utf-8")            # gyldig JSON, men ikke et objekt
+    with pytest.raises(ServiceError) as ei:
+        sysconfig.save_section(tmp_path, "storage", {"trend_dir": ""})
+    assert ei.value.status == 500 and "settings.json.corrupt-" in ei.value.message
+    assert (cfg / "settings.json").read_text(encoding="utf-8") == "[1, 2]"     # intet overskrevet
+    assert sysconfig.read_settings(tmp_path) == {}
+    assert sysconfig.load_overrides(tmp_path) == {}
+
+
+def test_holdbar_skrivning_beholder_rettigheder_og_rydder_op(tmp_path, monkeypatch):
+    from app import safeio
+    p = tmp_path / "f.json"
+    safeio.write_text_durable(p, "a", mode=0o600)
+    safeio.write_text_durable(p, "b")
+    assert p.read_text(encoding="utf-8") == "b"
+    if os.name == "posix":
+        assert (p.stat().st_mode & 0o777) == 0o600
+    monkeypatch.setattr(safeio.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("disk fuld")))
+    with pytest.raises(OSError):
+        safeio.write_text_durable(p, "c")
+    assert p.read_text(encoding="utf-8") == "b" and [x.name for x in tmp_path.iterdir()] == ["f.json"]
 
 
 def test_api_flytning_kun_admin_og_afviser_ugyldig_sti(tmp_path):
