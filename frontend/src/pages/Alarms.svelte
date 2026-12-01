@@ -201,7 +201,7 @@
       <span class="badge conn {stale ? 'error' : connected ? 'connected' : 'unknown'}" role={stale ? 'alert' : undefined}
             title={stale ? 'Forbindelsen til SCADA-serveren er afbrudt — listen opdateres ikke. Forsøger igen …'
               : connected ? 'Listen opdateres live' : 'Forbinder til SCADA-serveren …'}>
-        {stale ? `Forældet siden ${new Date(staleSince ?? 0).toLocaleTimeString('da-DK')}` : connected ? 'Live' : 'Forbinder …'}</span>
+        {stale ? `Forældet ${new Date(staleSince ?? 0).toLocaleTimeString('da-DK')}` : connected ? 'Live' : 'Forbinder …'}</span>
       {#if assist.available && assist.canAsk}
         <button title="Hjælperen opsummerer alarmerne fra de seneste 24 timer: hvad skete der, hvad gentog sig, og hvad bør undersøges"
                 onclick={() => askAssist({ question: 'Opsummér alarmerne fra det seneste døgn: hvad skete der, hvad gentog sig, og hvad bør jeg undersøge?', label: 'Døgnets alarmer', summary: true })}>Opsummér døgnet</button>
@@ -321,8 +321,8 @@
 <style>
   .nowrap { white-space: nowrap; }
   /* UI-1: fast bredde, så "Live" ↔ "Forældet siden hh:mm:ss" ikke flytter knapperne ved siden af */
-  .conn { display: inline-block; width: 11rem; text-align: center; }
-  .conn.error { font-weight: 700; border-width: 2px; }
+  .conn { display: inline-block; width: 8.5rem; text-align: center; }
+  .conn.error { font-weight: 700; box-shadow: 0 0 0 1px var(--alarm); }   /* ikke border-width: højden må ikke ændre sig */
   .table-wrap.stale { filter: grayscale(1); opacity: .55; }
   /* Faste kolonnebredder: skiftende tekster (prioritet, type, tilstand) må ikke flytte kolonnerne */
   table.fixed { table-layout: fixed; width: 100%; min-width: 62rem; }

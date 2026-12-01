@@ -6,7 +6,7 @@
 
 - **Mistes forbindelsen til SCADA-serveren, bliver tegningen grå**, og over den står *data forældet siden hh:mm:ss*. Det gælder også driftpanelet. Før stod kun et lille mærke, og værdierne lignede live-værdier.
 - **Også en forbindelse, der dør stille** (netværket falder ud bag en proxy, uden at forbindelsen lukkes), opdages nu inden for ca. 15 sekunder; browseren forbinder selv igen.
-- **Alarmer** viser *Live* eller *Forældet siden …*, og listen bliver grå, når den ikke opdateres.
+- **Alarmer** viser *Live* eller *Forældet hh:mm:ss*, og listen bliver grå, når den ikke opdateres.
 
 ## v6.28.2 — 2026-12-01 — Ugeprogrammer følger et rigtigt ur
 
