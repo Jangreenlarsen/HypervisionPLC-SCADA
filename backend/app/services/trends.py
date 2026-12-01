@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 from ..storage.trends_db import TrendDatabase
+from .clock import WAITING_STATES, Clock
 from .live_cache import LiveValue
 from .manager import PlcManager
 from ..aio import wait_for
@@ -34,6 +35,7 @@ def _number(value: Any) -> float | None:
 
 # Højst så mange ventende målinger i hukommelsen, mens databasen ikke tager imod (ca. 8 tags × 3 timer)
 MAX_BUFFER_ROWS = 100_000
+PURGE_EVERY_S = 3600.0   # timevis oprydning af gammel historik
 
 
 class TrendRecorder:
@@ -49,7 +51,11 @@ class TrendRecorder:
         self._pending: dict[str, tuple[float, float | None]] = {}
         self._buffer: list[tuple[str, float, float | None]] = []
         self._config: dict[str, tuple[float, bool]] = {}  # navn → (interval, er til/fra)
-        self._last_purge = 0.0
+        self._last_purge: float | None = None   # monotont ur: et ur, der springer, må ikke udsætte/fremskynde oprydningen
+        self.clock = Clock()   # TID-1: der ryddes ikke op efter et ur, der ikke er til at stole på (fremme = al historik væk)
+        # (nyeste måling fra før opstart, monoton tid ved opstart): uden NTP rykker oprydningen højst så meget frem, som tiden
+        # faktisk er gået — et ur, der står langt fremme, sletter ikke historikken (reviewer TID-1)
+        self._ref: tuple[float, float] | None = None
         self._started = time.time()
         self.rows_written = 0   # rækker skrevet til disken siden start (skrivemåling)
         self.flushes = 0        # antal skrivninger med mindst én række
@@ -144,11 +150,22 @@ class TrendRecorder:
         return len(rows)
 
     def purge_due(self, now: float) -> bool:
-        return now - self._last_purge >= 3600
+        return self._last_purge is None or time.monotonic() - self._last_purge >= PURGE_EVERY_S
 
     def purge(self, now: float) -> None:
         """Slet historik ældre end opbevaringstiden (energi-tags længere). Må køre i en tråd."""
-        self._last_purge = now
+        state = self.clock.state()
+        if state in WAITING_STATES:
+            # Prøv igen om et minut (ikke først om en time): uret bliver typisk synkroniseret kort efter opstart
+            self._last_purge = time.monotonic() - PURGE_EVERY_S + 60
+            return
+        self._last_purge = time.monotonic()
+        if state == "unsynced" and self._ref is not None:
+            capped = self._ref[0] + (time.monotonic() - self._ref[1]) + PURGE_EVERY_S
+            if capped < now:
+                log.warning("Trend: uret er ikke synkroniseret og står %.0f s længere fremme end historikken tilsiger — "
+                            "der ryddes op efter historikkens tid", now - capped)
+                now = capped
         energy_cut = now - max(self.energy_days, self.retention_days) * 86400
         keep = {t["name"]: energy_cut for t in self.manager.db.list_energy_tags()}
         removed = self.tdb.purge_before(now - self.retention_days * 86400, keep)
@@ -158,6 +175,11 @@ class TrendRecorder:
     async def run(self) -> None:
         queue = self.manager.cache.subscribe(maxsize=2000)
         self._refresh_config()
+        try:
+            newest = await asyncio.to_thread(self.tdb.newest_ts)
+            self._ref = None if newest is None else (newest, time.monotonic())
+        except Exception:   # noqa: BLE001 — uden reference ryddes der op efter uret (som før)
+            log.exception("Trend: nyeste måling kunne ikke læses")
         next_flush = time.monotonic() + self.flush_s
         try:
             while True:
@@ -181,6 +203,6 @@ class TrendRecorder:
         finally:
             self.manager.cache.unsubscribe(queue)
             try:
-                self.flush()  # gem det sidste ved nedlukning
+                self.flush(purge=False)  # gem det sidste ved nedlukning (ingen oprydning på event-loopet her)
             except Exception:
                 log.exception("Trend: kunne ikke gemme ved nedlukning")

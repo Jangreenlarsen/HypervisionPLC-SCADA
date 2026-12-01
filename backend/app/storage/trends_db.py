@@ -293,6 +293,18 @@ class TrendDatabase:
                 "GROUP BY s.tag_id").fetchall()
         return {r[0]: {"samples": r[1], "oldest": r[2], "newest": r[3]} for r in rows}
 
+    def newest_ts(self) -> float | None:
+        """Tidspunktet for den nyeste måling (pr. tag via primærnøglen — ingen fuld scanning)."""
+        with self._lock:
+            ids = [r[0] for r in self._conn.execute("SELECT id FROM trend_tags").fetchall()]
+        newest: float | None = None
+        for tid in ids:
+            with self._lock:
+                ts = self._conn.execute("SELECT MAX(ts) FROM samples WHERE tag_id = ?", (tid,)).fetchone()[0]
+            if ts is not None and (newest is None or ts > newest):
+                newest = float(ts)
+        return newest
+
     def purge_before(self, cutoff: float, keep: dict[str, float] | None = None) -> int:
         """Slet værdier ældre end `cutoff` — undtagen tags i `keep` ({navn: egen cutoff}, fx energi-tags)."""
         # Pr. tag (kodeanalyse 26.10.2026, F2): `ts < ?` alene kan ikke bruge primærnøglen (tag_id, ts) og scannede hele

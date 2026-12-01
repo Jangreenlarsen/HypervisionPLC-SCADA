@@ -12,10 +12,16 @@ import uvicorn
 from mock_plc.app import MockPlcState, create_mock_plc, default_state
 
 import app.services.auth as _auth
+import app.services.clock as _clock
 
 # Lav scrypt-omkostning i tests (QA-2): hver oprettelse/login koster ellers ~50 ms CPU. Hashen gemmer selv n/r/p, så
 # verifikationen er uændret; produktionens værdi står i app/services/auth.py og testes ikke her.
 _auth._SCRYPT = {"n": 2**10, "r": 8, "p": 1}
+
+
+# Testmaskinens NTP-tilstand (fx en CI-container uden tidsserver) må ikke få ugeprogrammer og trend-oprydning til at vente
+# (TID-1). Testene af selve urvagten sætter kilden eksplicit.
+_clock.sync_source = lambda: None
 
 
 @pytest.fixture

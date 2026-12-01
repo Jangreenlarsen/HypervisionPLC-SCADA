@@ -1,6 +1,8 @@
 [Unit]
 Description=HypervisionPLC SCADA
-After=network-online.target
+# time-sync.target: uden Wants= ingen forsinkelse. NB: slår nogen systemd-time-wait-sync til, venter tjenesten på et anlæg
+# uden tidsserver uden tidsgrænse — lad være (SCADA venter selv højst 5 min på uret, clock.py)
+After=network-online.target time-sync.target
 Wants=network-online.target
 
 [Service]

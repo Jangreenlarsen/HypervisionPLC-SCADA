@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.28.2 build 0470] — 2026-12-01 — Tid (TID-1): ugeprogrammer og trend-oprydning venter på et pålideligt ur
+
+Fund D-08, P-17, D-15. Ny `app/services/clock.py` (`Clock`: invalid/waiting/unsynced/synced/unknown, gulv = version.json's ændringstid, 5 min frist); `app/services/schedules.py` (venter på uret, `clock_wait` i status, genforsøg på monotont ur), `app/services/trends.py` (oprydning venter, interval på monotont ur; uden NTP rykker oprydningen højst frem med den forløbne tid, ingen oprydning ved nedlukning), `app/storage/trends_db.py` (`newest_ts`), `app/services/health.py` (fejl ved ur før installationen), `deploy/install.sh` (systemd-timesyncd + NTP til, kun når den installeres her; `version.json` kopieres med ændringstid), `deploy/hypervisionplc-scada.service` (`After=time-sync.target`). Tests: ny `tests/test_clock.py`; `tests/conftest.py` (testmaskinens NTP styrer ikke testene). Manual: `12-ugeprogrammer.md`.
+
 ## [6.28.1 build 0469] — 2026-12-01 — Skrivninger (bølge 3b): ubekræftet skrivning med tilbagelæsning, audit som forsøg før PLC-kaldet
 
 BET-5 og BET-6 fra analysen 2026-11-29 (fund P-10, P-14). `app/services/operate.py` (`_write_error`, `UNCERTAIN_STATUS` 504, tilbagelæsning ved intet svar, fejlet tilbagelæsning efter bekræftet skrivning = bemærkning, audit-forsøg i `write`/`pulse`), `app/services/symbol_operate.py` (forsøg, `uncertain` på 504), `app/services/audit.py` (`begin`, `finish`, `close_interrupted`, `ATTEMPT`/`UNCERTAIN`), `app/storage/db.py` (`insert_audit` returnerer id, `update_audit`, `close_audit_attempts`), `app/main.py` (afslut forsøg ved opstart), `frontend/src/pages/Audit.svelte` + `frontend/src/app.css` (`.badge.warn`, forklaring på resultaterne). Tests: ny `tests/test_write_outcome.py`; `tests/test_operate.py`, `tests/test_symbol_operate.py` (504/uncertain), `tests/test_restart_safety.py` (stub). Robuste tests (fejlede release-kørslen af v6.28.0): `tests/test_data_quality.py` (forældet-grænse uden tidsafhængighed), `tests/test_connection_groups.py` (kapløb med symbol-runtimens løkke). Manual: `02-drift.md`.

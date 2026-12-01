@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, List
 
 from .auth import CurrentUser
+from .clock import WAITING_STATES, Clock
 from .errors import ServiceError
 from .schedule_engine import DAY_NAMES, TZ, changes, desired, parse_hhmm, program_from, week_segments
 from .tagsource import TagSourceError, parse_source
@@ -120,6 +121,8 @@ class ScheduleService:
         self._wake = asyncio.Event()
         self.actor_prefix = "ugeprogram:"
         self.paused = False  # kun til tests: baggrundsløkken springer gennemløb over
+        self.clock = Clock()    # TID-1: intet skrives efter et ur, der ikke er til at stole på
+        self.clock_wait = ""    # forklaring på programmerne, mens der ventes på uret
 
     def _tags(self) -> dict[str, dict[str, Any]]:
         return {t["name"]: t for t in self.db.list_tags()}
@@ -190,7 +193,8 @@ class ScheduleService:
     def _public(self, s: dict[str, Any], now: datetime) -> dict[str, Any]:
         st = self._state.get(s["id"], {})
         return {**s, **self._timeline(s, now),
-                "status": {"target": st.get("target"), "applied": st.get("done", False), "error": st.get("error", ""),
+                "status": {"target": st.get("target"), "applied": st.get("done", False),
+                           "error": st.get("error", "") or (self.clock_wait if s.get("enabled") else ""),
                            "last_write": st.get("last_write")}}
 
     # ------------------------------------------------------------------ afvikling
@@ -230,19 +234,29 @@ class ScheduleService:
         except Exception:   # noqa: BLE001
             return False
 
-    async def tick(self, now: float | None = None) -> None:
+    async def tick(self, now: float | None = None, mono: float | None = None) -> None:
+        """`now` = vægur (programmet), `mono` = monotont ur (udsættelser: et ur, der springer, må ikke forlænge dem).
+        Tests giver kun `now`; så bruges den også som monoton tid."""
+        if mono is None:
+            mono = time.monotonic() if now is None else now
         now = time.time() if now is None else now
+        clock = await asyncio.to_thread(self.clock.state)
+        if clock in WAITING_STATES:
+            self.clock_wait = Clock.waiting_text(clock)
+            return
+        self.clock_wait = ""
         dt = datetime.fromtimestamp(now, TZ)
         if not self._loaded:
             self._load()
         tags = self._tags()
         for s in self.db.list_schedules():
             try:
-                await self._tick_one(s, now, dt, tags)
+                await self._tick_one(s, now, mono, dt, tags)
             except Exception:   # noqa: BLE001 — ét program med fejl (fx en ikke-numerisk værdi) må ikke stoppe de andre
                 log.exception("Ugeprogram %s: gennemløb fejlede", s.get("name"))
 
-    async def _tick_one(self, s: dict[str, Any], now: float, dt: datetime, tags: dict[str, dict[str, Any]]) -> None:
+    async def _tick_one(self, s: dict[str, Any], now: float, mono: float, dt: datetime,
+                        tags: dict[str, dict[str, Any]]) -> None:
         sid = s["id"]
         if not s["enabled"]:
             if self._state.pop(sid, None) is not None:
@@ -280,10 +294,10 @@ class ScheduleService:
                     st["last_seen"] = seen   # også en manuel overstyring huskes, så den overlever en genstart
                     self._persist(sid, st)
                 return
-        if now < st.get("retry_at", 0.0):
+        if mono < st.get("retry_at", 0.0):
             return
         if tag is None:
-            st.update(error=f"Tagget '{s['tag']}' findes ikke længere", retry_at=now + RETRY_S)
+            st.update(error=f"Tagget '{s['tag']}' findes ikke længere", retry_at=mono + RETRY_S)
             return
         if not good and not self._suspended(s["tag"]):
             # Skriv aldrig blindt: uden en gyldig værdi ved vi ikke, om PLC'en allerede har målet (eller en overstyring)
@@ -303,7 +317,7 @@ class ScheduleService:
                 self._persist(sid, st)
             log.info("Ugeprogram %s: %s = %s", s["name"], s["tag"], target)
         except ServiceError as exc:
-            st.update(error=exc.message, retry_at=now + RETRY_S)
+            st.update(error=exc.message, retry_at=mono + RETRY_S)
             log.warning("Ugeprogram %s kunne ikke skrive %s: %s", s["name"], s["tag"], exc.message)
 
     async def run(self) -> None:
