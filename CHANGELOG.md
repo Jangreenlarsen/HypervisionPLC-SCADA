@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.29.0 build 0473] — 2026-12-01 — Manualbilleder med forbindelsesmærket (UI-1)
+
+`frontend/public/manual/overview.png`, `frontend/public/manual/alarmer.png` taget mod demoen på b0472.
+
 ## [6.29.0 build 0472] — 2026-12-01 — UI-1 efterjustering: intet flytter sig ved tabt forbindelse
 
 Set på manualbilledet ved 1180 px: Alarmer-badgen (11rem) skubbede *Kvittér alle* ned på en ny linje, og `.badge.error` arvede fejlboksens margin (`.error`), så rækken (og Overview-tegningen) flyttede 1-2 px ved tabt forbindelse. `frontend/src/app.css` (`.badge { margin: 0 }`), `frontend/src/pages/Alarms.svelte` (*Forældet hh:mm:ss*, 8.5rem, rød ramme som box-shadow). Målt mod demoens data: samme placering live og frosset på Overview (1600 px) og Alarmer (1180 px). Manual: `03-alarmer.md`.
