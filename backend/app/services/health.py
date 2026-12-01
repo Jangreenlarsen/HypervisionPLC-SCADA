@@ -189,7 +189,11 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
             problems.append(_problem("error", "host", f"CPU'en er meget varm ({temp:.0f} °C)", "temp"))
         elif temp >= TEMP_WARN_C:
             problems.append(_problem("warn", "host", f"CPU'en er varm ({temp:.0f} °C)", "temp"))
-    if host.get("time_sync") is False:
+    from .clock import install_floor   # (clock importerer health)
+    if host.get("time_sync") is not True and time.time() < install_floor():
+        problems.append(_problem("error", "host", "Serverens ur står før installationen og er med sikkerhed forkert — ugeprogrammer "
+                                                  "og trend-oprydning venter. Tjek netværk og tidsserver (NTP).", "time"))
+    elif host.get("time_sync") is False:
         problems.append(_problem("warn", "host", "Uret er ikke synkroniseret med en tidsserver (NTP) — tidspunkter i alarmer, trends og "
                                                  "audit kan være forkerte. Tjek netværk og tidsserver (System › Konfiguration).", "time"))
     thr = host.get("throttled")

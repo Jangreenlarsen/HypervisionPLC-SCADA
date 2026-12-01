@@ -2,6 +2,11 @@
 
 ---
 
+## v6.28.2 — 2026-12-01 — Ugeprogrammer følger et rigtigt ur
+
+- **Efter en opstart venter ugeprogrammer og oprydningen af gammel trendhistorik**, til serverens ur er synkroniseret med en tidsserver (højst 5 minutter). Står uret med sikkerhed forkert (før installationen, fx en Raspberry Pi uden net), skrives intet, og Status viser en fejl. Før kunne et program skrive efter et forkert ur. Har anlægget ingen tidsserver, kører programmerne efter de 5 minutter på serverens eget ur — går det forkert (fx en Raspberry Pi uden batteri-ur), skriver de efter det forkerte ur, så sørg for en tidsserver eller et batteri-ur.
+- **Installationen sætter tidssynkronisering op** (systemd-timesyncd), hvis maskinen ikke allerede har en tidstjeneste.
+
 ## v6.28.1 — 2026-12-01 — Ærlige beskeder ved skrivning
 
 - **Svarer PLC'en ikke på en skrivning**, læser SCADA værdien tilbage: viser den den nye værdi, er skrivningen gennemført (med en bemærkning); ellers får du *ikke bekræftet — kontrollér værdien* med den værdi, PLC'en viser. Før blev det meldt som en fejl, selv om skrivningen kunne være udført.

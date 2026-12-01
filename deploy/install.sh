@@ -53,6 +53,22 @@ if [ "$UPDATE" -eq 1 ] && ! dpkg -s libgomp1 >/dev/null 2>&1; then
     apt-get install -y -qq libgomp1 >/dev/null 2>&1 || echo "BEMÆRK: libgomp1 mangler — LLM-hjælperen kræver 'sudo apt install libgomp1'" >&2
 fi
 
+echo "== Tidssynkronisering (NTP)"
+# Ugeprogrammer og trend-oprydning venter på et synkroniseret ur (TID-1): en Pi uden RTC starter med et forkert ur.
+# Har maskinen sin egen tidstjeneste (chrony/ntpsec), bruges den; ellers systemd-timesyncd. Uden net (OTA) fejler det ikke.
+# NTP slås kun til, når timesyncd installeres her: en admin, der bevidst har slået NTP fra (isoleret anlæg, ur sat i hånden),
+# får det ikke slået til igen ved hver OTA.
+pkg_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
+if pkg_installed chrony || pkg_installed ntpsec || pkg_installed ntp || pkg_installed openntpd; then
+    echo "(egen tidstjeneste fundet — bruges)"
+elif ! pkg_installed systemd-timesyncd; then
+    if apt-get install -y -qq -o Acquire::http::Timeout=10 systemd-timesyncd >/dev/null 2>&1; then
+        timedatectl set-ntp true >/dev/null 2>&1 || true
+    else
+        echo "BEMÆRK: systemd-timesyncd mangler — installér den ('sudo apt install systemd-timesyncd'), så uret holdes korrekt" >&2
+    fi
+fi
+
 echo "== Bruger og mapper"
 id scada >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin scada
 install -d -o scada -g scada -m 0750 "$DATA"
@@ -84,7 +100,8 @@ scada_write() { as_scada sh -c 'rm -f -- "$1" && cat > "$1"' sh "$1"; }
 echo "== Kode"
 rm -rf "$APP.new"
 mkdir -p "$APP.new"
-cp -r "$SRC/backend" "$SRC/version.json" "$SRC/LICENSE" "$APP.new/"
+cp -r "$SRC/backend" "$SRC/LICENSE" "$APP.new/"
+cp -p "$SRC/version.json" "$APP.new/"   # -p: ændringstiden er urvagtens gulv (clock.py) — byggetid, ikke serverens ur nu
 [ -d "$SRC/frontend/dist" ] && mkdir -p "$APP.new/frontend" && cp -r "$SRC/frontend/dist" "$APP.new/frontend/"
 # Manualens markdown: hjælperens viden (services/assist_knowledge.py) — selve manualen i UI'et ligger i dist
 [ -d "$SRC/frontend/src/manual" ] && mkdir -p "$APP.new/frontend" && cp -r "$SRC/frontend/src/manual" "$APP.new/frontend/"
