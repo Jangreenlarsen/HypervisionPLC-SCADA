@@ -37,7 +37,11 @@
   const filterName = $derived(systemId === NO_SYSTEM ? 'uden system' : system?.name ?? '');
   const sysNames = (a: { key: string; kind?: string; tag?: string }) => systemsOf(systems, a).map((s) => s.name).join(', ') || '—';
 
-  const live = new LiveClient(() => {});
+  // UI-1: alarmlisten kommer via live-forbindelsen — er den tabt, er listen forældet og skal se sådan ud
+  let connected = $state(false);
+  let staleSince = $state<number | null>(null);
+  const live = new LiveClient(() => {}, (_p, c) => { connected = c; staleSince = live.staleSince; });
+  const stale = $derived(!connected && staleSince !== null);
   live.onAlarms = (s, a) => {
     summary = s;
     active = a;
@@ -194,6 +198,10 @@
           </select>
         </label>
       {/if}
+      <span class="badge conn {stale ? 'error' : connected ? 'connected' : 'unknown'}" role={stale ? 'alert' : undefined}
+            title={stale ? 'Forbindelsen til SCADA-serveren er afbrudt — listen opdateres ikke. Forsøger igen …'
+              : connected ? 'Listen opdateres live' : 'Forbinder til SCADA-serveren …'}>
+        {stale ? `Forældet siden ${new Date(staleSince ?? 0).toLocaleTimeString('da-DK')}` : connected ? 'Live' : 'Forbinder …'}</span>
       {#if assist.available && assist.canAsk}
         <button title="Hjælperen opsummerer alarmerne fra de seneste 24 timer: hvad skete der, hvad gentog sig, og hvad bør undersøges"
                 onclick={() => askAssist({ question: 'Opsummér alarmerne fra det seneste døgn: hvad skete der, hvad gentog sig, og hvad bør jeg undersøge?', label: 'Døgnets alarmer', summary: true })}>Opsummér døgnet</button>
@@ -205,7 +213,7 @@
   </div>
 
   {#if tab === 'active'}
-    <div class="table-wrap">
+    <div class="table-wrap" class:stale>
       <table class="fixed t-active">
         <colgroup><col class="c-tid" /><col class="c-prio" /><col class="c-type" /><col class="c-sys" /><col /><col class="c-state" /><col class="c-act" /></colgroup>
         <thead><tr><th>Tid</th><th>Prioritet</th><th>Type</th><th>System</th><th>Alarm</th><th>Tilstand</th><th></th></tr></thead>
@@ -312,6 +320,10 @@
 
 <style>
   .nowrap { white-space: nowrap; }
+  /* UI-1: fast bredde, så "Live" ↔ "Forældet siden hh:mm:ss" ikke flytter knapperne ved siden af */
+  .conn { display: inline-block; width: 11rem; text-align: center; }
+  .conn.error { font-weight: 700; border-width: 2px; }
+  .table-wrap.stale { filter: grayscale(1); opacity: .55; }
   /* Faste kolonnebredder: skiftende tekster (prioritet, type, tilstand) må ikke flytte kolonnerne */
   table.fixed { table-layout: fixed; width: 100%; min-width: 62rem; }
   table.fixed.t-active { min-width: 70rem; }

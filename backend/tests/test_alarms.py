@@ -395,3 +395,19 @@ def test_partial_alarm_cleared_when_plc_disabled(api, mock_plc, monkeypatch):
     _wait(lambda: _active(api).get("plc:plc1:partial"))
     assert api.patch("/api/plcs/plc1", json={"enabled": False}).status_code == 200
     _wait(lambda: "plc:plc1:partial" not in _active(api) or _active(api)["plc:plc1:partial"]["state"] == "rtn_unack")
+
+
+def test_websocket_sends_heartbeat(api, monkeypatch):
+    # UI-1: serveren sender et livstegn, så klientens vagt kan opdage en halvåben forbindelse
+    import app.api.live_ws as live_ws
+    monkeypatch.setattr(live_ws, "HEARTBEAT_S", 0.2)
+    cookie = {"cookie": f"scada_session={api.cookies.get('scada_session')}"}
+    with api.websocket_connect("/ws/live", headers=cookie) as ws:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            msg = ws.receive_json()
+            if msg["type"] == "ping":
+                assert isinstance(msg["ts"], float)
+                break
+        else:
+            raise AssertionError("intet livstegn")

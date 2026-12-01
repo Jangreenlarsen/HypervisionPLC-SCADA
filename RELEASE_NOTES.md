@@ -2,6 +2,12 @@
 
 ---
 
+## v6.29.0 — 2026-12-01 — Tabt forbindelse kan ikke overses
+
+- **Mistes forbindelsen til SCADA-serveren, bliver tegningen grå**, og over den står *data forældet siden hh:mm:ss*. Det gælder også driftpanelet. Før stod kun et lille mærke, og værdierne lignede live-værdier.
+- **Også en forbindelse, der dør stille** (netværket falder ud bag en proxy, uden at forbindelsen lukkes), opdages nu inden for ca. 15 sekunder; browseren forbinder selv igen.
+- **Alarmer** viser *Live* eller *Forældet siden …*, og listen bliver grå, når den ikke opdateres.
+
 ## v6.28.2 — 2026-12-01 — Ugeprogrammer følger et rigtigt ur
 
 - **Efter en opstart venter ugeprogrammer og oprydningen af gammel trendhistorik**, til serverens ur er synkroniseret med en tidsserver (højst 5 minutter). Står uret med sikkerhed forkert (før installationen, fx en Raspberry Pi uden net), skrives intet, og Status viser en fejl. Før kunne et program skrive efter et forkert ur. Har anlægget ingen tidsserver, kører programmerne efter de 5 minutter på serverens eget ur — går det forkert (fx en Raspberry Pi uden batteri-ur), skriver de efter det forkerte ur, så sørg for en tidsserver eller et batteri-ur.
