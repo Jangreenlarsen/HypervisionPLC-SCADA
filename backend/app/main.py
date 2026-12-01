@@ -142,6 +142,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         app.state.plc_service = PlcService(manager)
         app.state.tag_service = TagService(manager)
         app.state.audit_service = AuditService(db)
+        app.state.audit_service.close_interrupted()   # skriveforsøg uden udfald fra før genstarten (BET-6)
         app.state.operate_service = OperateService(manager, app.state.audit_service)
         drawing_files = DrawingFiles(settings.data_dir / "drawings")
         app.state.drawing_service = DrawingService(db, drawing_files, manager.cache)

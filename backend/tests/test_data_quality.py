@@ -237,12 +237,13 @@ async def test_old_external_value_from_plc_cache_is_not_good():
 
 @pytest.mark.anyio
 async def test_pending_after_ok_ages_out():
-    rt = _ext_rt(ext_stale_s=0.1)
+    rt = _ext_rt()
     await _ext_poll(rt)
     rt.client.answer = [(None, "pending", None)]
     await _ext_poll(rt)
     assert rt.cache.get("X").quality == "good"          # kort pending: sidste værdi gælder stadig
-    await asyncio.sleep(0.15)
+    for k in rt._ext_at:                                # tiden går (uden at testen afhænger af maskinens hastighed)
+        rt._ext_at[k] -= rt.ext_stale_s + 1
     await _ext_poll(rt)
     v = rt.cache.get("X")
     assert v.quality == "comm_error" and v.value == 7   # men ikke i det uendelige

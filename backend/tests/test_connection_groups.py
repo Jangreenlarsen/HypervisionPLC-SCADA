@@ -1,5 +1,6 @@
 """Forbindelsesgrupper og flow i symbolets opsætning (v6.1.0): API, regler, bindinger til Overview, runtime → live-værdier, backup."""
 
+import time
 from tests.drawing_api import api  # noqa: F401 — fixture
 from tests.test_flow_calc import IN, OUT, pipe, svg, sym
 
@@ -135,7 +136,14 @@ def test_the_runtime_publishes_the_flow(api):
     from app.services.live_cache import LiveValue
     api.app.state.cache.update({"Ekstra": LiveValue(value=True, quality="good", ts=0)})
     rt.reload()
-    rt.evaluate()
+    # Runtimens egen løkke beregner også flowet (i en tråd) og kan udgive et resultat fra før "Ekstra" blev sat lige
+    # efter vores beregning — vent derfor på, at værdien står, i stedet for at læse den én gang
+    deadline = time.monotonic() + 5
+    while True:
+        rt.evaluate()
+        if api.app.state.cache.get(f"flow:{d}:r1").value == 120 or time.monotonic() > deadline:
+            break
+        time.sleep(0.05)
     assert api.app.state.cache.get(f"flow:{d}:r1").value == 120
     assert api.get("/api/health").status_code == 200
 
