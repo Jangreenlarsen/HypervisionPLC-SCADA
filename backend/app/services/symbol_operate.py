@@ -24,10 +24,10 @@ import threading
 import time
 from typing import Any
 
-from .audit import AuditService
+from .audit import UNCERTAIN, AuditService
 from .auth import CurrentUser, verify_password
 from .errors import ServiceError
-from .operate import OperateService
+from .operate import UNCERTAIN_STATUS, OperateService
 from .symbol_runtime import SymbolRuntime
 from .symbols import needs_pin, write_plan
 
@@ -103,9 +103,15 @@ class SymbolOperateService:
         return lock
 
     def _record(self, actor: CurrentUser, ip: str, action: str, key: tuple[str, str], detail: dict[str, Any],
-                error: ServiceError | None = None) -> None:
-        self.audit.record(actor.username, ip, action, f"{key[0]}#{key[1]}", detail,
-                          "error" if error else "ok", error.message if error else "")
+                error: ServiceError | None = None, attempt: int | None = None, result: str | None = None) -> None:
+        """Audit. `attempt`: posten skrevet før første PLC-kald (BET-6) får udfaldet. Ukendt udfald (504) → uncertain."""
+        if result is None:
+            result = (UNCERTAIN if error.status == UNCERTAIN_STATUS else "error") if error else "ok"
+        message = error.message if error else ""
+        if attempt is not None:
+            self.audit.finish(attempt, actor.username, ip, action, f"{key[0]}#{key[1]}", detail, result, message)
+        else:
+            self.audit.record(actor.username, ip, action, f"{key[0]}#{key[1]}", detail, result, message)
 
     # ------------------------------------------------------------- nøglelås
 
@@ -250,12 +256,15 @@ class SymbolOperateService:
             plan = write_plan(cfg, position, lambda t: self.cache.get(t).value)
             done: list[dict[str, Any]] = []
             uncertain: list[str] = []   # intet svar (timeout): PLC'en kan have udført skrivningen
+            detail["plan"] = [w["tag"] for w in plan]
+            attempt = self.audit.begin(actor.username, ip, "symbol.operate", f"{key[0]}#{key[1]}",
+                                       detail) if plan else None
             try:
                 for w in (x for x in plan if not x["pulse"]):
                     try:
                         written = await self.operate.write_value(w["tag"], w["value"])
                     except ServiceError as exc:
-                        if exc.status == 503:
+                        if exc.status == UNCERTAIN_STATUS:
                             uncertain.append(w["tag"])
                         raise
                     done.append({"tag": w["tag"], "value": written})
@@ -268,14 +277,19 @@ class SymbolOperateService:
                         self._background.add(t)
                         t.add_done_callback(self._background.discard)
                     results = await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
-                    for w, res in zip(pulses, results):
+                    first: ServiceError | None = None
+                    for w, res in zip(pulses, results):   # hver puls for sig: en fejl i én skjuler ikke de andres udfald
                         if isinstance(res, ServiceError):
-                            if res.status == 503:
+                            if res.status == UNCERTAIN_STATUS:
                                 uncertain.append(w["tag"])
-                            raise res
-                        if isinstance(res, BaseException):
-                            raise ServiceError(502, f"Puls på {w['tag']}: {res}")
-                        done.append({"tag": w["tag"], "value": w["value"], "pulse_ms": w["ms"], "rest": w["rest"]})
+                            first = first or res
+                        elif isinstance(res, BaseException):
+                            uncertain.append(w["tag"])   # uventet fejl under pulsen: udfaldet er ukendt
+                            first = first or ServiceError(UNCERTAIN_STATUS, f"Puls på {w['tag']}: {res}")
+                        else:
+                            done.append({"tag": w["tag"], "value": w["value"], "pulse_ms": w["ms"], "rest": w["rest"]})
+                    if first is not None:
+                        raise first
             except ServiceError as exc:
                 missing = [w["tag"] for w in plan if w["tag"] not in {d["tag"] for d in done} | set(uncertain)]
                 detail.update(writes=done, uncertain=uncertain, not_written=missing)
@@ -283,14 +297,24 @@ class SymbolOperateService:
                        + (f"usikkert (intet svar fra PLC'en): {', '.join(uncertain)}; " if uncertain else "")
                        + f"ikke skrevet: {', '.join(missing) or 'intet'}. Kontrollér symbolet.")
                 err = ServiceError(exc.status, msg, {"writes": done, "uncertain": uncertain, "not_written": missing})
-                self._record(actor, ip, "symbol.operate", key, detail, err)
+                self._record(actor, ip, "symbol.operate", key, detail, err, attempt=attempt,
+                             result=UNCERTAIN if uncertain else "error")
                 log.warning("Symbol %s#%s: skift til %s stoppet efter %d skrivning(er): %s", drawing_id, element,
                             labels[position], len(done), exc.message)
                 raise err from exc
+            except asyncio.CancelledError:
+                detail.update(writes=done, uncertain=uncertain)
+                self._record(actor, ip, "symbol.operate", key, detail, attempt=attempt, result=UNCERTAIN)
+                raise
+            except Exception as exc:   # forsøget må aldrig stå åbent til næste opstart
+                detail.update(writes=done, uncertain=uncertain, internal_error=str(exc))
+                self._record(actor, ip, "symbol.operate", key, detail, attempt=attempt, result=UNCERTAIN)
+                raise
+            detail["writes"] = done
+            # Udfaldet registreres FØR runtimens tilstand opdateres: fejler det, er skrivningerne stadig korrekt sporet
+            self._record(actor, ip, "symbol.operate", key, detail, attempt=attempt)
             self.runtime.set_chosen(key, position, actor.username)
             self.runtime.evaluate(flow=False)     # (flowet beregnes af runtimens løkke, i en tråd)
-        detail["writes"] = done
-        self._record(actor, ip, "symbol.operate", key, detail)
         log.info("Symbol %s#%s: %s valgt af %s (%d skrivning(er))", drawing_id, element, labels[position],
                  actor.username, len(done))
         st = self.runtime.state(drawing_id, element)

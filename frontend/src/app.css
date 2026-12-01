@@ -107,6 +107,9 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
 }
 .badge.good, .badge.ok, .badge.connected { border-color: var(--ok); color: var(--ok); }
 .badge.comm_error, .badge.error, .badge.bad { border-color: var(--alarm); color: var(--alarm); }
+.badge.warn { border-color: var(--warn); color: var(--warn); }
+/* Usikkert udfald (audit): kræver handling — skal skille sig ud fra en bemærkning */
+.badge.uncertain { border: 2px solid var(--warn); color: var(--warn); font-weight: 700; }
 /* Skrivbare tags har egen farve i alle tag-lister, så de kan skelnes fra skrivebeskyttede. */
 .tag-writable { color: var(--writable); font-weight: 600; }
 .badge.writable { border-color: var(--writable); color: var(--writable); }

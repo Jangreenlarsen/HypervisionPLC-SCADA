@@ -2,6 +2,11 @@
 
 ---
 
+## v6.28.1 — 2026-12-01 — Ærlige beskeder ved skrivning
+
+- **Svarer PLC'en ikke på en skrivning**, læser SCADA værdien tilbage: viser den den nye værdi, er skrivningen gennemført (med en bemærkning); ellers får du *ikke bekræftet — kontrollér værdien* med den værdi, PLC'en viser. Før blev det meldt som en fejl, selv om skrivningen kunne være udført.
+- **Audit-loggen** viser hver skrivning, før den sendes, og udfaldet bagefter — også *uncertain*, når udfaldet ikke kendes (intet svar, afbrudt, eller serveren stoppede midt i den).
+
 ## v6.28.0 — 2026-12-01 — Pålidelige PLC-værdier
 
 - **En PLC, der går ned, opdages på få sekunder** (før op til ca. 75 s, hvor de gamle værdier så ud som gode).

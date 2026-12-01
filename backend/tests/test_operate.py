@@ -157,12 +157,12 @@ def test_pulse_resets_output_when_on_write_times_out(api_short_timeout, mock_plc
     mock_plc.state.writes.clear()
     mock_plc.state.slow_writes, mock_plc.state.slow_write_s = 1, 1.5
     r = api.post("/api/tags/Motor/pulse", json={"ms": 200})
-    assert r.status_code == 503
+    assert r.status_code == 504   # ubekræftet: TÆND kan være udført (BET-5)
     assert "sat til fra for en sikkerheds skyld" in r.json()["error"]
     assert mock_plc.state.writes == [("coil", 3, True), ("coil", 3, False)]
     assert mock_plc.state.coils[3] is False                       # udgangen er IKKE efterladt tændt
     entry = api.get("/api/audit?action=pulse").json()[0]
-    assert entry["result"] == "error"
+    assert entry["result"] == "uncertain"
 
 
 def test_pulse_rejected_by_plc_sends_no_reset(api, mock_plc):

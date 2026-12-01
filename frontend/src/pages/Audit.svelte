@@ -4,8 +4,15 @@
 
   interface Entry {
     id: number; ts: number; username: string; ip: string; action: string; target: string;
-    detail: Record<string, unknown>; result: 'ok' | 'warning' | 'error'; message: string;
+    detail: Record<string, unknown>; result: 'ok' | 'warning' | 'error' | 'uncertain' | 'attempt'; message: string;
   }
+
+  // Forklaring på resultaterne (BET-5/BET-6): 'uncertain' = PLC'en svarede ikke, skrivningen kan være udført
+  const RESULT_TEXT: Record<string, string> = {
+    ok: 'Udført', warning: 'Udført med en bemærkning', error: 'Fejlet — se beskeden (ved en symbolbetjening står det, der nåede at blive skrevet)',
+    uncertain: "Usikkert: PLC'en svarede ikke — skrivningen kan være udført; kontrollér værdien",
+    attempt: "Sendt til PLC'en — udfaldet afventes",
+  };
 
   const FILTERS = [
     { id: '', label: 'Alt' },
@@ -73,7 +80,8 @@
             <td class="mono">{e.target}</td>
             <td class="small">{summary(e)}</td>
             <td>
-              <span class="badge {e.result === 'ok' ? 'ok' : e.result === 'error' ? 'error' : 'unknown'}">{e.result}</span>
+              <span class="badge {e.result === 'ok' ? 'ok' : e.result === 'error' ? 'error' : e.result === 'uncertain' ? 'uncertain' : e.result === 'warning' ? 'warn' : 'unknown'}"
+                    title={RESULT_TEXT[e.result] ?? ''}>{e.result}</span>
               {#if e.message}<div class="small">{e.message}</div>{/if}
             </td>
           </tr>

@@ -24,7 +24,7 @@ from typing import Any
 
 from ..plc.client import ext_base
 from ..plc.errors import PlcApiError, PlcAuthError, PlcError, PlcForbidden, PlcRateLimited, PlcUnreachable
-from .audit import AuditService
+from .audit import UNCERTAIN, AuditService
 from .auth import CurrentUser
 from .errors import ServiceError
 from .live_cache import LiveValue
@@ -53,6 +53,28 @@ def _plc_error(exc: PlcError, what: str) -> ServiceError:
     if isinstance(exc, PlcApiError):
         return ServiceError(409, f"{what}: PLC'en afviste — {exc.message}")
     return ServiceError(502, f"{what}: {exc.message}")
+
+
+def _write_error(exc: PlcError, what: str) -> ServiceError:
+    """Fejl ved en skrivning. Intet svar, efter at kaldet er sendt (timeout), er IKKE "intet er skrevet": PLC'en kan have
+    udført det, kun svaret gik tabt → 504, ubekræftet (BET-5, fund P-10). Kunne forbindelsen slet ikke oprettes, er intet
+    sendt → som `_plc_error` (503)."""
+    if isinstance(exc, PlcUnreachable) and not exc.connect:
+        return ServiceError(504, f"{what}: intet svar fra PLC'en — skrivningen kan være udført, kontrollér værdien "
+                                 f"({exc.message})")
+    return _plc_error(exc, what)
+
+
+UNCERTAIN_STATUS = 504   # en ServiceError med denne status er en skrivning med ukendt udfald (audit: uncertain)
+INTERRUPTED = "Afbrudt, før udfaldet var kendt — skrivningen kan være udført; kontrollér værdien"
+INTERNAL = "Intern fejl, efter at skrivningen var sendt — den kan være udført; kontrollér værdien"
+
+
+def _rest_error(exc: PlcError, what: str) -> ServiceError:
+    """Hvileværdien efter en puls kunne ikke skrives. TÆND er (eller kan være) sendt, så udgangen kan stå tændt —
+    uanset HVORFOR hvileværdien fejlede, er udfaldet ukendt, aldrig "intet udført" (reviewer bølge 3b)."""
+    return ServiceError(UNCERTAIN_STATUS, f"{what} ({exc.message})")
+
 
 
 def to_raw(value: Any, source: TagSource, scale: float, offset: float) -> tuple[int | float | bool, Any]:
@@ -380,10 +402,17 @@ class OperateService:
         return math.isclose(float(a), float(b), rel_tol=1e-4, abs_tol=1e-6)
 
     def _log(self, actor: CurrentUser, ip: str, action: str, tag: str, detail: dict[str, Any],
-             error: ServiceError | None = None, warning: str = "") -> None:
-        self.audit.record(actor.username, ip, action, tag, detail,
-                          "error" if error else ("warning" if warning else "ok"),
-                          error.message if error else warning)
+             error: ServiceError | None = None, warning: str = "", attempt: int | None = None,
+             result: str | None = None) -> None:
+        """Audit. `attempt`: posten fra `audit.begin` (skrevet før PLC-kaldet, BET-6) får udfaldet; ellers en ny post.
+        En fejl med status 504 er en skrivning med ukendt udfald → `uncertain`."""
+        if result is None:
+            result = (UNCERTAIN if error.status == UNCERTAIN_STATUS else "error") if error else ("warning" if warning else "ok")
+        message = error.message if error else warning
+        if attempt is not None:
+            self.audit.finish(attempt, actor.username, ip, action, tag, detail, result, message)
+        else:
+            self.audit.record(actor.username, ip, action, tag, detail, result, message)
 
     @staticmethod
     def _check_limits(tag: dict[str, Any], source: TagSource, value: Any) -> None:
@@ -414,6 +443,7 @@ class OperateService:
         Uden `expected` (ældre klient) udføres toggle som før, og det logges. Med `expected` afvises også, når cachens
         værdi ikke er frisk (kvalitet ≠ good): operatøren kan da ikke have set en pålidelig værdi."""
         detail: dict[str, Any] = {"requested": "toggle" if toggle else value}
+        attempt: int | None = None
         try:
             tag, source, runtime = self._prepare(tag_name, allowed)
             if toggle and expected is not None:
@@ -459,41 +489,89 @@ class OperateService:
                     self._check_limits(tag, source, value)
                     raw, actual = to_raw(value, source, tag["scale"], tag["offset"])
                     detail.update(raw=raw, written=actual)
+                attempt = self.audit.begin(actor.username, ip, action, tag_name, detail)   # spor FØR PLC-kaldet (BET-6)
                 try:
-                    confirmed = await self._write_raw(runtime, source, raw)
+                    try:
+                        confirmed = await self._write_raw(runtime, source, raw)
+                    except PlcUnreachable as exc:
+                        if exc.connect:
+                            raise   # forbindelsen kunne ikke oprettes: intet er sendt
+                        # Kaldet er sendt, men svaret udeblev: PLC'en kan have udført det — tilbagelæsningen afgør (BET-5)
+                        confirmed = "no_answer"
+                        detail["write_result"] = f"intet svar: {exc.message}"
+                        log.warning("Skrivning af %s=%s: intet svar fra PLC'en (%s) — læser tilbage (bruger %s)",
+                                    tag_name, actual, exc.message, actor.username)
                     if confirmed == "ok":
                         self._written(tag_name)
                     via = self._via.pop(str(source), None)
-                    readback = await self._readback(runtime, source, tag)
-                    if via:   # variablen får værdien fra registret ved næste ST-cyklus — giv den et øjeblik
-                        detail["via_register"] = via
-                        for _ in range(6):
-                            if readback is not None and self._same(readback, actual):
-                                break
-                            await asyncio.sleep(0.25)
-                            readback = await self._readback(runtime, source, tag)
+                    try:
+                        readback = await self._readback(runtime, source, tag)
+                        if via:   # variablen får værdien fra registret ved næste ST-cyklus — giv den et øjeblik
+                            detail["via_register"] = via
+                            for _ in range(6):
+                                if readback is not None and self._same(readback, actual):
+                                    break
+                                await asyncio.sleep(0.25)
+                                readback = await self._readback(runtime, source, tag)
+                    except PlcError as exc:
+                        # Skrivningen er sendt: en fejlet tilbagelæsning gør den ikke til "fejlet" — udfaldet afgøres nedenfor
+                        readback = None
+                        detail["readback_error"] = exc.message
                 except PlcError as exc:
-                    raise _plc_error(exc, "Skrivning fejlede") from exc
+                    raise _write_error(exc, "Skrivning fejlede") from exc
+                if confirmed != "ok" and readback is not None and self._same(readback, actual):
+                    self._written(tag_name)   # tilbagelæsningen bekræfter værdien: en ventende puls-nulstilling er forældet
                 self._show(tag_name, readback)
             runtime.poke()
         except ServiceError as exc:
-            self._log(actor, ip, action, tag_name, detail, error=exc)
+            self._log(actor, ip, action, tag_name, detail, error=exc, attempt=attempt)
             raise
+        except asyncio.CancelledError:
+            if attempt is not None:
+                self._log(actor, ip, action, tag_name, detail, warning=INTERRUPTED, attempt=attempt, result=UNCERTAIN)
+            raise
+        except Exception:
+            if attempt is not None:   # forsøget må aldrig stå åbent til næste opstart (og få en forkert forklaring)
+                self._log(actor, ip, action, tag_name, detail, warning=INTERNAL, attempt=attempt, result=UNCERTAIN)
+            raise
+        try:
+            return self._write_outcome(actor, ip, action, tag_name, source, detail, confirmed, readback, actual,
+                                       toggle, attempt)
+        except ServiceError:
+            raise
+        except Exception:
+            self._log(actor, ip, action, tag_name, detail, warning=INTERNAL, attempt=attempt, result=UNCERTAIN)
+            raise
+
+    def _write_outcome(self, actor: CurrentUser, ip: str, action: str, tag_name: str, source: TagSource,
+                       detail: dict[str, Any], confirmed: str, readback: Any, actual: Any, toggle: bool,
+                       attempt: int | None) -> dict[str, Any]:
+        """Udfaldet af en sendt skrivning ud fra PLC'ens/slavens svar og tilbagelæsningen (BET-5)."""
         detail["readback"] = readback
-        if confirmed != "ok":
+        if confirmed not in ("ok", "no_answer"):
             detail["slave_result"] = confirmed  # ikke bekræftet af slaven — tilbagelæsningen afgør
         warning = ""
         if readback is None and confirmed != "ok":
-            err = ServiceError(502, f"Skrivningen til {source.device} blev ikke bekræftet og værdien kunne ikke læses "
-                                    "tilbage — kontrollér værdien")
-            self._log(actor, ip, action, tag_name, detail, error=err)
+            err = ServiceError(UNCERTAIN_STATUS, f"Skrivningen af '{tag_name}' blev ikke bekræftet, og værdien kunne ikke "
+                                                 "læses tilbage — den kan være udført; kontrollér værdien")
+            self._log(actor, ip, action, tag_name, detail, error=err, attempt=attempt)
+            raise err
+        if confirmed != "ok" and readback is not None and not self._same(readback, actual):
+            # Gælder både intet svar fra PLC'en og en ekstern slave, der ikke bekræftede (timeout/queued)
+            who = "PLC'en" if confirmed == "no_answer" else source.device
+            err = ServiceError(UNCERTAIN_STATUS, f"Intet svar fra {who} på skrivningen af {self._fmt_state(actual)} til "
+                                                 f"'{tag_name}', og PLC'en viser nu {self._fmt_state(readback)} — "
+                                                 "skrivningen er ikke bekræftet; kontrollér værdien")
+            self._log(actor, ip, action, tag_name, detail, error=err, attempt=attempt)
             raise err
         if readback is None:
             warning = f"Skrevet og bekræftet af {source.device}, men værdien kunne ikke læses tilbage endnu"
+        elif confirmed == "no_answer":
+            warning = "PLC'en svarede ikke på skrivningen, men tilbagelæsningen viser den nye værdi"
         elif not self._same(readback, actual):
             warning = (f"PLC'en viser {readback} efter skrivning af {actual} — værdien er sandsynligvis "
                        "overskrevet af PLC'ens eget program (fx en ST-binding)")
-        self._log(actor, ip, action, tag_name, detail, warning=warning)
+        self._log(actor, ip, action, tag_name, detail, warning=warning, attempt=attempt)
         result = {"tag": tag_name, "written": actual, "readback": readback, "matches": not warning, "warning": warning}
         if toggle:
             result["from"] = detail["old"]  # værdien PLC'en havde lige før skiftet (læst under låsen)
@@ -509,10 +587,14 @@ class OperateService:
         raw, actual = to_raw(value, source, tag["scale"], tag["offset"])
         async with self._locks.setdefault(tag_name, asyncio.Lock()):
             try:
-                if await self._write_raw(runtime, source, raw) == "ok":
-                    self._written(tag_name)
+                confirmed = await self._write_raw(runtime, source, raw)
             except PlcError as exc:
-                raise _plc_error(exc, f"Skrivning til {tag_name} fejlede") from exc
+                raise _write_error(exc, f"Skrivning til {tag_name} fejlede") from exc
+            if confirmed != "ok":
+                # Slaven bekræftede ikke (timeout/queued): skrivningen kan være udført — ikke "skrevet" (reviewer 3b)
+                raise ServiceError(UNCERTAIN_STATUS, f"Skrivning til {tag_name}: {source.device} bekræftede ikke "
+                                                     f"({confirmed}) — den kan være udført; kontrollér værdien")
+            self._written(tag_name)
             try:   # én tilbagelæsning, så symbolet skifter med det samme (v4.4.2) — fejler den, gør pollingen det
                 self._show(tag_name, await self._readback(runtime, source, tag))
             except PlcError:
@@ -547,13 +629,19 @@ class OperateService:
             try:
                 if first_error is None:
                     await asyncio.sleep(ms / 1000)
-            finally:
+            except asyncio.CancelledError:
+                # Afbrudt under pulsen: nulstil, men lad annulleringen gå videre (en fejl her må ikke sluge den)
                 try:
                     await self._write_rest(runtime, source, tag_name, rest_raw)
                 except PlcError as exc:
-                    raise _plc_error(exc, f"ADVARSEL: {tag_name} blev ikke sat tilbage til hvileværdien") from exc
+                    log.error("Puls på %s afbrudt, og hvileværdien kunne ikke skrives: %s", tag_name, exc.message)
+                raise
+            try:
+                await self._write_rest(runtime, source, tag_name, rest_raw)
+            except PlcError as exc:
+                raise _rest_error(exc, f"ADVARSEL: {tag_name} blev ikke sat tilbage til hvileværdien") from exc
             if first_error is not None:
-                raise _plc_error(first_error, f"Puls på {tag_name} kunne ikke bekræftes (hvileværdien er skrevet)")
+                raise _write_error(first_error, f"Puls på {tag_name} kunne ikke bekræftes (hvileværdien er skrevet)")
         runtime.poke()
 
     async def toggle(self, actor: CurrentUser, ip: str, tag_name: str, allowed: set[str] | None = None,
@@ -569,6 +657,7 @@ class OperateService:
         if not 100 <= ms <= 10_000:
             raise ServiceError(400, "Pulslængde skal være 100-10000 ms")
         detail: dict[str, Any] = {"ms": ms}
+        attempt: int | None = None
         try:
             tag, source, runtime = self._prepare(tag_name, allowed)
             if source.datatype == "real":
@@ -577,6 +666,7 @@ class OperateService:
             off_raw: Any = False if source.kind == "coil" else 0
             async with self._locks.setdefault(tag_name, asyncio.Lock()):
                 self._pending(tag_name, source, off_raw)
+                attempt = self.audit.begin(actor.username, ip, "pulse", tag_name, detail)   # spor FØR PLC-kaldet (BET-6)
                 try:
                     await self._write_raw(runtime, source, on_raw)
                 except PlcUnreachable as exc:
@@ -586,10 +676,10 @@ class OperateService:
                     try:
                         await self._write_rest(runtime, source, tag_name, off_raw)
                     except PlcError as off_exc:
-                        raise _plc_error(off_exc, "ADVARSEL: pulsen kunne ikke bekræftes, og udgangen kunne ikke "
-                                                  "sættes til fra — kontrollér udgangen") from off_exc
-                    raise _plc_error(exc, "Puls kunne ikke bekræftes (udgangen er sat til fra for en sikkerheds "
-                                          "skyld)") from exc
+                        raise _rest_error(off_exc, "ADVARSEL: pulsen kunne ikke bekræftes, og udgangen kunne ikke "
+                                                   "sættes til fra — kontrollér udgangen") from off_exc
+                    raise _write_error(exc, "Puls kunne ikke bekræftes (udgangen er sat til fra for en sikkerheds "
+                                            "skyld)") from exc
                 except PlcError as exc:
                     # PLC'en svarede og afviste: TÆND er ikke udført, så der er intet at nulstille
                     self._clear_unstarted(tag_name)
@@ -600,17 +690,30 @@ class OperateService:
                 except asyncio.CancelledError:
                     await self._rest_after_cancel(runtime, source, tag_name, off_raw)
                     raise
+                # Nulstil ALTID — også hvis requesten afbrydes undervejs — og prøv igen ved fejl (F4)
                 try:
                     await asyncio.sleep(ms / 1000)
-                finally:
-                    # Nulstil ALTID — også hvis requesten afbrydes undervejs — og prøv igen ved fejl (F4).
-                    try:
+                except asyncio.CancelledError:
+                    try:   # en fejl her må ikke sluge annulleringen (pulsen står da som "ikke nulstillet")
                         await self._write_rest(runtime, source, tag_name, off_raw)
                     except PlcError as exc:
-                        raise _plc_error(exc, "ADVARSEL: pulsen blev sat men IKKE nulstillet") from exc
+                        log.error("Puls på %s afbrudt, og udgangen kunne ikke nulstilles: %s", tag_name, exc.message)
+                    raise
+                try:
+                    await self._write_rest(runtime, source, tag_name, off_raw)
+                except PlcError as exc:
+                    raise _rest_error(exc, "ADVARSEL: pulsen blev sat men IKKE nulstillet") from exc
             runtime.poke()
         except ServiceError as exc:
-            self._log(actor, ip, "pulse", tag_name, detail, error=exc)
+            self._log(actor, ip, "pulse", tag_name, detail, error=exc, attempt=attempt)
             raise
-        self._log(actor, ip, "pulse", tag_name, detail)
+        except asyncio.CancelledError:
+            if attempt is not None:
+                self._log(actor, ip, "pulse", tag_name, detail, warning=INTERRUPTED, attempt=attempt, result=UNCERTAIN)
+            raise
+        except Exception:
+            if attempt is not None:
+                self._log(actor, ip, "pulse", tag_name, detail, warning=INTERNAL, attempt=attempt, result=UNCERTAIN)
+            raise
+        self._log(actor, ip, "pulse", tag_name, detail, attempt=attempt)
         return {"tag": tag_name, "ms": ms}

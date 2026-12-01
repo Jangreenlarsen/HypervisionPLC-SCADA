@@ -238,6 +238,9 @@ def test_register_pulse_writes_value_then_rest(api, mock_plc):
     assert r.status_code == 200, r.text
     hr = [(a, v) for k, a, v in mock_plc.state.writes if k == "hr"]
     assert hr == [(30, 2), (33, 13), (33, 0)]                # sæt Mode, puls 13 → hvile 0
+    rows = api.get("/api/audit?action=symbol.operate").json()
+    assert len(rows) == 1 and rows[0]["result"] == "ok"      # ét spor: forsøget (BET-6) har fået sit udfald
+    assert rows[0]["detail"]["plan"] == ["Mode", "Kommando"]
 
 
 PULSE_CFG = dec_bin(display="local", signals=[{"id": "S1", "tag": "Mode"},
@@ -254,7 +257,7 @@ def test_register_pulse_writes_rest_even_when_value_times_out(tmp_path, mock_plc
         mock_plc.state.writes.clear()
         mock_plc.state.slow_writes, mock_plc.state.slow_write_s = 1, 1.0
         r = _op(c, 1)
-        assert r.status_code == 503 and "hvileværdien er skrevet" in r.json()["error"]
+        assert r.status_code == 504 and "hvileværdien er skrevet" in r.json()["error"]
         assert [(a, v) for k, a, v in mock_plc.state.writes if k == "hr"] == [(33, 12), (33, 0)]
         assert mock_plc.state.hr[33] == 0
 
@@ -265,8 +268,10 @@ def test_timeout_on_set_write_stops_plan_before_pulse(tmp_path, mock_plc):
         mock_plc.state.writes.clear()
         mock_plc.state.slow_writes, mock_plc.state.slow_write_s = 1, 1.0   # Mode svarer for sent
         r = _op(c, 1)
-        assert r.status_code == 503 and r.json()["not_written"] == ["Kommando"] and r.json()["uncertain"] == ["Mode"]
+        assert r.status_code == 504 and r.json()["not_written"] == ["Kommando"] and r.json()["uncertain"] == ["Mode"]
         assert "usikkert (intet svar fra PLC'en): Mode" in r.json()["error"]
+        rows = c.get("/api/audit?action=symbol.operate").json()
+        assert len(rows) == 1 and rows[0]["result"] == "uncertain"
         assert [(a, v) for k, a, v in mock_plc.state.writes if k == "hr"] == [(30, 1)]
 
 

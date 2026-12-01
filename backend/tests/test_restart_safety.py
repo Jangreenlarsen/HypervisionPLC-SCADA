@@ -128,6 +128,12 @@ class _Audit:
     def record(self, user, ip, action, tag, detail, result, message):
         self.rows.append((user, action, tag, result))
 
+    def begin(self, user, ip, action, tag, detail):
+        return None   # intet forsøg gemt → `finish` skriver en almindelig post
+
+    def finish(self, audit_id, user, ip, action, tag, detail, result, message=""):
+        self.record(user, ip, action, tag, detail, result, message)
+
 
 def _pulse_db(tmp_path):
     db = Database(tmp_path / "scada.db")
