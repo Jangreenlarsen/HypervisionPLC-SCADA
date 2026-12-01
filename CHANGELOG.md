@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.30.0 build 0476] — 2026-12-02 — CI: OTA-testens strømsvigt dræber hjælperen helt; platformtjekket tåler sh -e
+
+`.github/ci/ota-test.sh` (`kill_everything`: hjælper, install.sh og børn dræbes og ventes væk — en overlevende hjælper skrev status efter recover.sh), `.github/workflows/ci.yml` (Debian 12-tjekket: `|| rc=$?` under `sh -e`). Ingen ændring i det installerede.
+
 ## [6.30.0 build 0475] — 2026-12-02 — Pakken bygges som ét pax-arkiv (hjulenes navne er over 100 tegn)
 
 CI-pakkejobbet fejlede: `tar -r` beholder git archive's ustar-format, der ikke kan rumme hjulnavne over 100 tegn. `deploy/make-package.sh` pakker nu git archive, `frontend/dist` og `wheels/` ud i en mappe og laver ét samlet arkiv med `--format=pax` (ejer 0/0). LF, kørselsrettigheder og commit-tid bevares.

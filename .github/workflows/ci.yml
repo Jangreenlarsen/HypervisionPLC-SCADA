@@ -212,7 +212,7 @@ jobs:
           set -u
           tar -xf scada-*.tar -C /tmp
           expect_refusal() {
-            sh /tmp/scada/deploy/install.sh "$@" > /tmp/out.txt 2>&1; rc=$?
+            rc=0; sh /tmp/scada/deploy/install.sh "$@" > /tmp/out.txt 2>&1 || rc=$?   # sh -e: afvisningen må ikke stoppe testen
             cat /tmp/out.txt
             [ "$rc" -eq 3 ] || { echo "::error::forventede exit 3, fik $rc ($*)"; exit 1; }
             grep -q "Intet er ændret" /tmp/out.txt || { echo "::error::ingen klar besked"; exit 1; }

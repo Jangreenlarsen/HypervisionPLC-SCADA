@@ -109,6 +109,21 @@ variant() {
     fi
     (cd "$d" && tar -cf "$2" scada)
 }
+# "Strømsvigt": ALT dræbes — hjælperen ($HP), install.sh og deres børn (også hvis setsid har givet en anden procesgruppe end $HP),
+# og vi venter, til de er væk: en overlevende hjælper ville skrive status efter recover.sh og ødelægge testen
+kill_everything() {
+    kill -9 -- "-$HP" 2>/dev/null || true
+    kill -9 "$HP" 2>/dev/null || true
+    k=0
+    while pgrep -f "$HELPER" >/dev/null 2>&1 || pgrep -f 'deploy/install.sh' >/dev/null 2>&1; do
+        k=$((k + 1)); [ "$k" -lt 100 ] || die "hjælperen kunne ikke dræbes"
+        pkill -9 -f "$HELPER" 2>/dev/null || true; pkill -9 -f 'deploy/install.sh' 2>/dev/null || true
+        sleep 0.1
+    done
+    pkill -9 -f 'bin/python -m app' 2>/dev/null || true
+    rm -f /run/systemctl-stub/hypervisionplc-scada.pid
+    sleep 1
+}
 # Kør hjælperen i baggrunden og dræb ALT (som et strømsvigt), så snart symlinket peger på $1 — før .ok
 kill_after_switch() {
     setsid sh -c "NEW_TIMEOUT=120 exec $HELPER" > "$T/helper-kill.log" 2>&1 &
@@ -119,10 +134,7 @@ kill_after_switch() {
         i=$((i + 1)); [ "$i" -lt 6000 ] || die "symlinket blev aldrig skiftet til $1"
         sleep 0.1
     done
-    kill -9 -- "-$HP" 2>/dev/null || true
-    pkill -9 -f 'bin/python -m app' 2>/dev/null || true
-    rm -f /run/systemctl-stub/hypervisionplc-scada.pid
-    sleep 1
+    kill_everything
     [ ! -f "$REL/$1/.ok" ] || die "$1 nåede at blive godkendt — testen ramte ikke vinduet"
     [ -f "$W/update.state" ] || die "forventede update.state efter afbrydelsen"
 }
@@ -274,10 +286,7 @@ while [ "$(cur)" != "$F" ]; do
     i=$((i + 1)); [ "$i" -lt 6000 ] || die "symlinket blev aldrig skiftet til $F"
     sleep 0.1
 done
-kill -9 -- "-$HP" 2>/dev/null || true
-pkill -9 -f 'bin/python -m app' 2>/dev/null || true
-rm -f /run/systemctl-stub/hypervisionplc-scada.pid
-sleep 1
+kill_everything
 [ ! -f "$REL/$F/.ok" ] || die "$F nåede at blive godkendt — testen ramte ikke vinduet"
 [ -f "$W/update.state" ] && [ "$(state)" = applying ] || die "forventede en afbrudt opdatering (update.state, applying)"
 sql "UPDATE meta SET value = '998' WHERE key = 'schema_version'" >/dev/null      # som om $F nåede at migrere …
@@ -294,7 +303,7 @@ echo "OK: recover.sh skiftede til $C"
 step "7. recover.sh igen: intet at gøre"
 S1=$(sha256sum "$W/status.json")
 "$RECOVER" | tee "$T/recover2.txt"
-grep -q 'intet at gøre' "$T/recover2.txt" && [ "$(cur)" = "$C" ] && [ "$S1" = "$(sha256sum "$W/status.json")" ] || die "recover.sh ændrede noget, da alt var i orden"
+grep -q 'intet at gøre' "$T/recover2.txt" && [ "$(cur)" = "$C" ] && [ "$S1" = "$(sha256sum "$W/status.json")" ] || { cat "$W/status.json"; cat "$T/helper-f.log" 2>/dev/null | tail -20; die "recover.sh ændrede noget, da alt var i orden"; }
 
 step "8. Brudt symlink → recover.sh vælger den nyeste godkendte version"
 systemctl stop hypervisionplc-scada
