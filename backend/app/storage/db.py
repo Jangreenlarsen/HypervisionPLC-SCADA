@@ -335,6 +335,18 @@ _WRITE = re.compile(r'^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE
                     re.I)
 
 
+def quick_check(path: Path) -> str:
+    """`PRAGMA quick_check` på databasefilen med en egen læseforbindelse (DRI-1) — blokerer ikke tjenestens forbindelse (WAL: læsere
+    venter ikke på skrivere). → "ok", eller SQLites beskrivelse af skaden (højst de første 5 linjer). Kaster sqlite3.Error/OSError."""
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    try:
+        rows = con.execute("PRAGMA quick_check(5)").fetchall()
+    finally:
+        con.close()
+    msgs = [str(r[0]) for r in rows]
+    return "ok" if msgs == ["ok"] else "; ".join(msgs) or "intet svar"
+
+
 class Database:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -389,6 +401,7 @@ class Database:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
 
     # ---------------------------------------------------------------- hjælp
 

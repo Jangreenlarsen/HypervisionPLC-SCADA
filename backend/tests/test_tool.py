@@ -157,7 +157,8 @@ def test_backup_create_and_restore_round_trip(env, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("age,helper,state", [(30, False, "applying"), (200, False, "stalled"), (200, True, "applying"),
-                                              (200, None, "applying"), (25 * 60, True, "stalled")])
+                                              (200, None, "applying"), (25 * 60, True, "applying"),
+                                              (55 * 60, True, "applying"), (55 * 60, None, "stalled"), (25 * 60, None, "applying")])
 def test_a_stuck_update_is_noticed_after_two_minutes_when_the_helper_is_not_running(tmp_path, age, helper, state):
     svc = UpdateService(tmp_path, backups=None, current=lambda: {"version": "5.0.0", "build": "0100"})
     (svc.dir / "status.json").write_text(json.dumps({"state": "applying", "message": "x", "ts": time.time() - age}), encoding="utf-8")
@@ -166,30 +167,11 @@ def test_a_stuck_update_is_noticed_after_two_minutes_when_the_helper_is_not_runn
     assert st["state"] == state and st["busy"] == (state == "applying")
 
 
-def test_rollback_restores_the_previous_version_and_refuses_while_the_helper_runs(env, monkeypatch, capsys):
-    app = env / "app"
-    (app / "backend").mkdir()
-    (app / "backend" / "ny.py").write_text("ny", encoding="utf-8")
-    prev = env / "app.prev"
-    (prev / "backend").mkdir(parents=True)
-    (prev / "backend" / "gammel.py").write_text("gammel", encoding="utf-8")
-    (prev / "version.json").write_text('{"version": "4.0.0", "build": "0001"}', encoding="utf-8")
-    monkeypatch.setattr(tool, "run", lambda cmd, timeout=30: (0, ""))
-    monkeypatch.setattr(tool, "wait_health", lambda port, seconds, want=None: True)
-    monkeypatch.setattr(tool, "is_running", lambda unit: True)
-    assert tool.main(["--yes", "update", "rollback"]) == 1                     # opdateringstjenesten kører: rør intet
-    assert (app / "backend" / "ny.py").exists()
-    monkeypatch.setattr(tool, "is_running", lambda unit: False)
-    assert tool.main(["--yes", "update", "rollback"]) == 0
-    assert (app / "backend" / "gammel.py").exists() and not (app / "backend" / "ny.py").exists()
-    assert "4.0.0" in (app / "version.json").read_text(encoding="utf-8")
-    assert not (app / "backend.new").exists()
-
-
-def test_rollback_without_a_previous_version_changes_nothing(env, capsys):
+def test_rollback_of_a_plain_program_directory_changes_nothing(env, capsys):
+    # en installation fra før release-mapperne (DRI-1): ingen forrige version at skifte til — se også test_tool_releases.py
     (env / "app" / "backend").mkdir()
     assert tool.main(["--yes", "update", "rollback"]) == 1
-    assert (env / "app" / "backend").is_dir()
+    assert (env / "app" / "backend").is_dir() and "ikke et symlink" in capsys.readouterr().out
 
 
 def test_restore_aborts_and_leaves_the_database_alone_if_the_service_cannot_be_stopped(env, monkeypatch, capsys):
@@ -247,3 +229,20 @@ def test_a_stalled_update_does_not_block_and_its_old_request_is_dropped(tmp_path
     (svc.dir / "enabled").write_text("", encoding="utf-8")
     svc._require_idle()                                    # kaster ikke
     assert not (svc.dir / "apply.request").exists()
+
+
+def test_a_failed_status_says_so_when_the_new_version_is_installed_anyway(tmp_path):
+    # den forrige versions hjælper meldte "failed", men den nye version er installeret og kører (DRI-1)
+    svc = UpdateService(tmp_path, backups=None, current=lambda: {"version": "6.30.0", "build": "0474"})
+    svc.helper_running = lambda: False
+    (svc.dir / "status.json").write_text(json.dumps({"state": "failed", "message": "Den nye version svarede ikke", "to": "6.30.0 build 0474",
+                                                     "from": "6.29.0 build 0473", "ts": time.time()}), encoding="utf-8")
+    st = svc.status()
+    assert st["state"] == "failed" and st["last"]["installed"] is True and "kører nu" in st["last"]["message"]
+    (svc.dir / "status.json").write_text(json.dumps({"state": "failed", "message": "x", "to": "6.31.0 build 0480", "ts": time.time()}),
+                                         encoding="utf-8")
+    assert "installed" not in svc.status()["last"]
+    # fra == til (fx recover.sh's "kontrollér serveren" om den aktuelle version, eller en geninstallation): ingen "kører nu"-besked
+    (svc.dir / "status.json").write_text(json.dumps({"state": "failed", "message": "x", "from": "6.30.0 build 0474", "to": "6.30.0 build 0474",
+                                                     "ts": time.time()}), encoding="utf-8")
+    assert "installed" not in svc.status()["last"]

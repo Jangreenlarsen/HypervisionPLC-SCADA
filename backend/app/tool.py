@@ -6,7 +6,7 @@ Køres på maskinen som root via `scada-tool` (deploy/scada-tool.sh) — virker 
     scada-tool check                           diagnose: hvorfor starter serveren ikke?
     scada-tool logs [-n N] [-f] [--fejl] [--tjeneste scada|update|nginx|llm]
     scada-tool start | stop | restart
-    scada-tool update status | reset | apply FIL.tar | rollback
+    scada-tool update status | reset | apply FIL.tar | rollback     (rollback: symlinket tilbage til den forrige version, DRI-1)
     scada-tool backup list | create | restore FIL.db
     scada-tool user list | reset NAVN
     scada-tool config
@@ -37,10 +37,19 @@ from typing import Any, Sequence
 from .safeio import SafeDir, UnsafePath, drop_privileges, read_nofollow, refuse_symlinks
 
 APP = Path(os.environ.get("SCADA_APP_DIR") or "/opt/hypervisionplc-scada")      # (ikke det generiske "APP": det kan arves fra miljøet)
+# Release-mapperne (DRI-1): APP er et symlink til REL/<version>-b<build>; REL/previous peger på den forrige version
+REL = Path(os.environ.get("SCADA_RELEASES_DIR") or "/opt/hypervisionplc-scada-releases")
+RELEASE_NAME = re.compile(r"^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(\.[0-9]{1,4})?-b[0-9]{1,6}(\.r[0-9]{1,2})?$")
+# Opdateringshjælperens tilstand (deploy/apply-update.sh) i den root-ejede mappe: efter en vellykket opdatering
+LAST_STATE, LAST_DB = "last-update.state", "last-update-db.sqlite"
+UPDATE_STATE = "update.state"          # en opdatering i gang/afbrudt (genoprettes af deploy/recover.sh)
+STATE_FIELDS = {"FROM_REL": RELEASE_NAME, "PREV_REL": RELEASE_NAME, "DB_COPY": re.compile(r"^[01]$"),
+                "DB_SCHEMA": re.compile(r"^[0-9]{1,6}$"), "TS": re.compile(r"^[0-9]{1,12}$")}
+NO_DATABASE = 10           # exit-kode for "der er ingen database" (db-snapshot/db-schema) — hjælperen fortsætter uden kopi
 ENVFILE = Path(os.environ.get("ENVFILE", "/etc/hypervisionplc-scada.env"))
 UNITS = {"scada": "hypervisionplc-scada", "update": "hypervisionplc-scada-update", "nginx": "nginx", "llm": "hypervisionplc-scada-llm"}
 SECRET = re.compile(r"PASS|PWD|SECRET|TOKEN|KEY|PIN|CREDENTIAL|AUTH|COOKIE", re.I)
-UPDATE_WAIT_S = 420
+UPDATE_WAIT_S = 50 * 60    # som hjælperens værste forløb: TimeoutStartSec=45min (bygning, 240 s health, tilbagerulning) + margen
 ASSUME_YES = False
 
 
@@ -199,6 +208,7 @@ def cmd_status(_: argparse.Namespace) -> int:
     st = _update_status(s)
     if st:
         say(f"Seneste opdatering:    {st.get('state')} — {st.get('message')} ({st.get('from')} → {st.get('to')})")
+    say_releases()
     for label, path in (("Disk (data)", s.data_dir), ("Disk (/)", Path("/"))):
         try:
             u = shutil.disk_usage(path)
@@ -352,6 +362,7 @@ def cmd_update_status(_: argparse.Namespace) -> int:
     say(f"Anmodning venter: {'ja' if (d / 'apply.request').exists() else 'nej'}")
     ua = is_running(UNITS["update"])
     say(f"Opdateringstjenesten: {'kører' if ua else 'kører ikke' if ua is False else 'ukendt'}")
+    say_releases()
     log = _update_log(s)
     if log:
         say("\nupdate.log (seneste 20 linjer):\n" + "\n".join("  " + ln for ln in log))
@@ -511,53 +522,296 @@ def cmd_update_apply(a: argparse.Namespace) -> int:
     say("Tiden gik, før opdateringen blev færdig — tjek 'scada-tool update status'.")
     return 1
 
-def cmd_update_rollback(_: argparse.Namespace) -> int:
-    """Gendan forrige version (<app>.prev, som opdateringen lagde) og start tjenesten."""
+# ------------------------------------------------------------------------------------------------- release-mapper (DRI-1)
+
+def link_name(link: Path) -> str | None:
+    """Release-navnet, et symlink peger på — kun et gyldigt navn på en rigtig mappe i REL (aldrig et symlink videre), ellers None."""
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return None
+    name = Path(target.replace("\\", "/")).name
+    if not RELEASE_NAME.fullmatch(name) or (REL / name).is_symlink() or not (REL / name).is_dir():
+        return None
+    return name
+
+
+def releases() -> list[dict[str, Any]]:
+    """Versionerne i REL: navn, version, godkendt (.ok, med tidspunkt), aktuel/forrige."""
+    cur, prev = link_name(APP), link_name(REL / "previous")
+    out: list[dict[str, Any]] = []
+    try:
+        entries = sorted(REL.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return out
+    for p in entries:
+        if not RELEASE_NAME.fullmatch(p.name) or p.is_symlink() or not p.is_dir():
+            continue
+        ok = p / ".ok"
+        try:
+            ok_ts: float | None = ok.stat().st_mtime
+        except OSError:
+            ok_ts = None
+        out.append({"name": p.name, "version": version_of(p), "ok": ok_ts is not None, "ok_ts": ok_ts,
+                    "current": p.name == cur, "previous": p.name == prev})
+    return out
+
+
+def say_releases() -> None:
+    rels = releases()
+    if not rels:
+        if APP.is_dir() and not APP.is_symlink():
+            say("Versioner på disken:  (almindelig programmappe — release-mapper oprettes ved næste opdatering)")
+        return
+    say("Versioner på disken:")
+    for r in rels:
+        mark = "aktuel" if r["current"] else "forrige" if r["previous"] else ""
+        good = (f"godkendt {time.strftime('%Y-%m-%d %H:%M', time.localtime(r['ok_ts']))}" if r["ok"] else "IKKE godkendt (.ok mangler)")
+        say(f"  {r['name']:<20} {mark:<8} {good}")
+
+
+def switch_link(link: Path, target: str) -> None:
+    """Peg `link` på `target` atomisk: et nyt symlink ved siden af, derefter rename oven på det gamle (som `ln -sfn` + `mv -T`)."""
+    tmp = link.with_name(link.name + ".lnk")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    os.symlink(target, tmp, target_is_directory=True)
+    try:
+        os.replace(tmp, link)
+    except PermissionError:
+        if os.name != "nt":
+            raise
+        os.rmdir(link) if link.is_dir() and not link.is_symlink() else os.unlink(link)    # (Windows/udvikling: ikke atomisk)
+        os.replace(tmp, link)
+    getattr(os, "sync", lambda: None)()
+
+
+def read_state(path: Path) -> dict[str, str]:
+    """Opdateringshjælperens tilstandsfil (KEY=værdi, root-ejet) — kun kendte felter med gyldigt format."""
+    try:
+        text = read_nofollow(path).decode("utf-8", errors="replace")
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, val = line.partition("=")
+        rx = STATE_FIELDS.get(key)
+        if sep and rx is not None and rx.fullmatch(val):
+            out[key] = val
+    return out
+
+
+def release_schema(rel_dir: Path) -> int | None:
+    """SCHEMA_VERSION i en versions kode (backend/app/storage/db.py) — det skema, versionen kender."""
+    try:
+        m = re.search(r"^SCHEMA_VERSION\s*=\s*([0-9]{1,6})\b", (rel_dir / "backend" / "app" / "storage" / "db.py").read_text(encoding="utf-8"), re.M)
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
+
+
+def _schema_of(path: Path) -> int | None:
+    """schema_version i en SQLite-fil (kun læsning). None: filen findes ikke, eller værdien kan ikke læses."""
+    if not path.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+        try:
+            row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        finally:
+            con.close()
+        return int(row[0]) if row else None
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+
+
+def db_schema(s: Any) -> int | None:
+    """schema_version i den rigtige database — åbnet som tjenestens bruger (SIK-2)."""
+    with drop_privileges(s.data_dir):
+        refuse_symlinks(*(Path(str(s.db_path) + ext) for ext in ("", "-wal", "-shm", "-journal")))
+        return _schema_of(s.db_path)
+
+
+def snapshot_db(s: Any, dest: Path) -> int | None:
+    """Konsistent kopi af scada.db (sqlite3.backup) til `dest` i root-hjælperens egen mappe — til tilbagerulning, hvis en ny version
+    hæver skemaet. SQLite kører som tjenestens bruger i en privat arbejdsmappe (som _backup_db); først den færdige kopi skrives som
+    root til dest (tmp, fsync, rename, 0600). Kopien får journal_mode=DELETE: én fil uden -wal. → kopiens schema_version, None: ingen database."""
+    if not s.db_path.is_file():
+        return None
+    with drop_privileges(s.data_dir):
+        refuse_symlinks(*(Path(str(s.db_path) + ext) for ext in ("", "-wal", "-shm", "-journal")))
+        work = tempfile.mkdtemp(prefix="scada-tool-", dir=_scratch_dir())
+    try:
+        with drop_privileges(s.data_dir):
+            tmp = Path(work) / "snapshot.db"
+            src = sqlite3.connect(f"file:{s.db_path}?mode=ro", uri=True, timeout=30)
+            dst = sqlite3.connect(tmp)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+            finally:
+                dst.close()
+                src.close()
+            schema = _schema_of(tmp)          # af den private kopi, som tjenestens bruger — før den kopieres videre
+            f = tmp.open("rb")
+        part = dest.with_name(dest.name + ".part")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(part)
+        with f:
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as out:
+                shutil.copyfileobj(f, out, 1024 * 1024)
+                out.flush()
+                os.fsync(out.fileno())
+        os.replace(part, dest)
+    finally:
+        with drop_privileges(s.data_dir):
+            shutil.rmtree(work, ignore_errors=True)
+    return schema
+
+
+def restore_db_copy(s: Any, src: Path, keep_kind: str) -> str | None:
+    """Erstat scada.db med kopien `src` (tjenesten skal være stoppet): kopien lægges privat i datamappen og kontrolleres (quick_check)
+    som tjenestens bruger, den nuværende database gemmes i backups (`keep_kind`), derefter byttes. → None, eller fejlteksten (databasen urørt)."""
+    try:
+        with _open_backup_source(s, src) as f:
+            tmp_name = _stage_db_copy(s, f)
+    except ValueError:
+        return "kopien er beskadiget (quick_check)"
+    except (OSError, sqlite3.Error) as exc:
+        return f"kopien kan ikke åbnes: {exc}"
+    try:
+        say(f"Den nuværende database er gemt som {_backup_db(s, keep_kind).name}")
+    except (OSError, sqlite3.Error) as exc:
+        say(f"ADVARSEL: den nuværende database kunne ikke gemmes først ({exc}) — gendanner alligevel")
+    try:
+        _swap_db(s, tmp_name)
+    except OSError as exc:
+        _drop_restore_copy(s, tmp_name)
+        return f"udskiftningen fejlede: {exc}"
+    fix_owner(s)
+    return None
+
+
+def cmd_update_db_snapshot(a: argparse.Namespace) -> int:
+    """(Til opdateringshjælperen) Kopi af databasen før skiftet til en ny version. Udskriver `schema_version=N`."""
     s = settings()
-    prev = Path(str(APP) + ".prev")
-    if not (prev / "backend").is_dir() or not (prev / "version.json").is_file():
-        say(f"Der er ingen forrige version at gå tilbage til ({prev}/backend findes ikke).")
+    try:
+        schema = snapshot_db(s, Path(a.dest))
+    except (OSError, sqlite3.Error) as exc:
+        say(f"Kopien af databasen fejlede: {exc}")
         return 1
-    if not (APP / "version.json").is_file() or APP.resolve() in (Path("/"), Path("/opt")):
-        say(f"{APP} ser ikke ud som en installation — afbrudt.")
+    if schema is None:
+        if not s.db_path.is_file():
+            say("Ingen database endnu.")
+            return NO_DATABASE
+        say("Kopien af databasen har ingen schema_version.")
+        return 1
+    say(f"schema_version={schema}")
+    return 0
+
+
+def cmd_update_db_schema(_: argparse.Namespace) -> int:
+    """(Til opdateringshjælperen) Databasens schema_version nu. Udskriver `schema_version=N`."""
+    s = settings()
+    schema = db_schema(s)
+    if schema is None:
+        say("Databasens schema_version kan ikke læses (eller der er ingen database).")
+        return NO_DATABASE
+    say(f"schema_version={schema}")
+    return 0
+
+
+def cmd_update_db_restore(a: argparse.Namespace) -> int:
+    """(Til opdateringshjælperen/genopretningen) Gendan databasekopien fra før opdateringen. Tjenesten skal være stoppet."""
+    s = settings()
+    if is_active(UNITS["scada"]):
+        say("SCADA-tjenesten kører — databasen kan kun gendannes, når den er stoppet.")
+        return 1
+    err = restore_db_copy(s, Path(a.file), "before-rollback")
+    if err:
+        say(f"Databasen er ikke gendannet: {err}")
+        return 1
+    audit(f"update db-restore fra {Path(a.file).name}")
+    say("Databasen er gendannet fra kopien fra før opdateringen.")
+    return 0
+
+
+def cmd_update_rollback(_: argparse.Namespace) -> int:
+    """Gå tilbage til den forrige version: symlinket skiftes til REL/previous (koden OG dens Python-biblioteker). Har den nuværende
+    version hævet databasens skema, gendannes kopien fra før opdateringen (samme regel som opdateringshjælperen)."""
+    s = settings()
+    if not APP.is_symlink():
+        say(f"{APP} er ikke et symlink til en release-mappe (installationen er fra før v6.30.0) — der er ingen forrige version at skifte til.")
+        return 1
+    cur, prev = link_name(APP), link_name(REL / "previous")
+    if prev is None or prev == cur:
+        say("Der er ingen forrige version at gå tilbage til (se 'scada-tool status').")
+        return 1
+    pdir = REL / prev
+    if not (pdir / "backend").is_dir() or not (pdir / "version.json").is_file() or not (pdir / "venv").is_dir():
+        say(f"Den forrige version ({prev}) er ufuldstændig — afbrudt, intet er ændret.")
         return 1
     if is_running(UNITS["update"]):
         say("Opdateringstjenesten kører lige nu — vent til den er færdig.")
         return 1
-    say(f"Installeret: {version_of()}   Forrige: {version_of(prev)}")
-    if not confirm("Gå tilbage til den forrige version?"):
+    if (s.update_state_dir / UPDATE_STATE).exists() or (s.update_state_dir / UPDATE_STATE).is_symlink():
+        # En afbrudt opdatering skal genoprettes efter sine egne regler (forrige version, databasekopien) — ikke blandes med en rollback
+        say("En opdatering blev afbrudt (update.state findes) — genopret først med "
+            "/usr/local/lib/hypervisionplc-scada/recover.sh (eller genstart maskinen), og se 'scada-tool status'. Intet er ændret.")
         return 1
-    # først kopieres til .new ved siden af (fuld disk m.m. opdages, mens den nuværende version stadig er intakt) — derefter byttes
-    new = {sub: APP / f"{sub}.new" for sub in ("backend", "frontend")}
-    try:
-        for sub, dest in new.items():
-            shutil.rmtree(dest, ignore_errors=True)
-            if (prev / sub).is_dir():
-                shutil.copytree(prev / sub, dest, symlinks=True)
-    except OSError as exc:
-        for dest in new.values():
-            shutil.rmtree(dest, ignore_errors=True)
-        say(f"Kopieringen af den forrige version fejlede ({exc}) — intet er ændret, og tjenesten kører videre.")
+    # Databasen: kender den forrige version ikke databasens skema, skal kopien fra før opdateringen tilbage (hvis den hører til)
+    now_schema = db_schema(s)
+    st = read_state(s.update_state_dir / LAST_STATE)
+    snap = s.update_state_dir / LAST_DB
+    has_snap = st.get("FROM_REL") == prev and st.get("DB_COPY") == "1" and snap.is_file() and "DB_SCHEMA" in st
+    base = int(st["DB_SCHEMA"]) if has_snap else release_schema(pdir)
+    restore = False
+    if now_schema is not None and base is not None and now_schema > base:
+        if has_snap:
+            restore = True
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(snap.stat().st_mtime))
+            say(f"Databasens skema ({now_schema}) er nyere end den forrige versions ({base}): kopien fra før opdateringen ({when}) "
+                "gendannes — ændringer siden da går tabt (den nuværende database gemmes først i backups).")
+        else:
+            say(f"ADVARSEL: databasens skema ({now_schema}) er nyere end den forrige versions ({base}), og der er ingen kopi fra før "
+                "opdateringen. Den forrige version starter måske ikke — gendan i så fald en backup (scada-tool backup restore).")
+    say(f"Installeret: {version_of()} ({cur or 'ukendt'})   Forrige: {version_of(pdir)} ({prev})")
+    if not confirm("Gå tilbage til den forrige version?"):
         return 1
     code, out = run(["systemctl", "stop", UNITS["scada"]], 120)
     if code != 0 or is_active(UNITS["scada"]):
-        for dest in new.values():
-            shutil.rmtree(dest, ignore_errors=True)
         say(f"Tjenesten kunne ikke stoppes ({out}) — afbrudt, intet er ændret.")
         return 1
+    if restore:
+        err = restore_db_copy(s, snap, "before-rollback")
+        if err:
+            say(f"Databasen kunne ikke gendannes ({err}) — afbrudt, versionen er ikke skiftet. Starter tjenesten igen.")
+            run(["systemctl", "start", UNITS["scada"]], 120)
+            return 1
     try:
-        for sub, dest in new.items():
-            shutil.rmtree(APP / sub, ignore_errors=True)
-            if dest.is_dir():
-                dest.rename(APP / sub)
-        shutil.copyfile(prev / "version.json", APP / "version.json")
+        switch_link(APP, str(pdir))
     except OSError as exc:
-        say(f"Tilbagerulningen fejlede ({exc}) — starter tjenesten igen. Tjek 'scada-tool check'.")
+        say(f"Symlinket kunne ikke skiftes ({exc}) — starter tjenesten igen. Tjek 'scada-tool check'.")
         run(["systemctl", "start", UNITS["scada"]], 120)
         return 1
-    audit(f"update rollback til {version_of(prev)}")
+    if cur:
+        with contextlib.suppress(OSError):
+            switch_link(REL / "previous", cur)         # så kan der skiftes frem igen med samme kommando
+    # Kopien og tilstanden fra opdateringen er brugt (eller hører ikke længere til den aktuelle version): fjernes, så en senere
+    # rollback aldrig lægger en gammel databasekopi tilbage oven på data fra efter denne tilbagerulning
+    for name in (LAST_STATE, LAST_DB):
+        with contextlib.suppress(OSError):
+            os.unlink(s.update_state_dir / name)
+    audit(f"update rollback til {prev}" + (" (databasen gendannet fra kopien før opdateringen)" if restore else ""))
     run(["systemctl", "start", UNITS["scada"]], 120)
-    ok = wait_health(s.port, 60)
+    want: tuple[str, str] | None = None
+    try:
+        v = json.loads((pdir / "version.json").read_text(encoding="utf-8"))
+        want = (str(v["version"]), str(v["build"]))
+    except (OSError, ValueError, KeyError):
+        pass
+    ok = wait_health(s.port, 120, want)
     say(f"{'Serveren svarer' if ok else 'Serveren svarer IKKE'}: {version_of()}" + ("" if ok else " — kør 'scada-tool check'"))
     return 0 if ok else 1
 
@@ -582,6 +836,37 @@ def _open_backup_source(s: Any, src: Path) -> Any:
     with (drop_privileges(s.data_dir) if inside else contextlib.nullcontext()):
         fd = os.open(src, flags)
     return os.fdopen(fd, "rb")
+
+
+def _stage_db_copy(s: Any, f: Any) -> str:
+    """Læg en privat kopi af en database (fra en åben fil) i datamappen og kontrollér den (quick_check) som tjenestens bruger.
+    → navnet på kopien. ValueError: kopien er beskadiget; OSError/sqlite3.Error: den kunne ikke laves. Kopien er fjernet ved fejl."""
+    owner = _owner_of(s.data_dir)
+    tmp_name = s.db_path.name + ".restore.tmp"
+    try:
+        with SafeDir(s.data_dir, trusted=True) as root:
+            root.write_new(tmp_name, f, 0o640, owner)
+        with drop_privileges(s.data_dir):       # SQLite som tjenestens bruger; kopien ligger i tjenestens mappe
+            con = sqlite3.connect(f"file:{s.data_dir / tmp_name}?mode=ro", uri=True)
+            try:
+                ok = con.execute("PRAGMA quick_check").fetchone()
+            finally:
+                con.close()
+    except (OSError, sqlite3.Error):
+        _drop_restore_copy(s, tmp_name)
+        raise
+    if not ok or ok[0] != "ok":
+        _drop_restore_copy(s, tmp_name)
+        raise ValueError("quick_check")
+    return tmp_name
+
+
+def _swap_db(s: Any, tmp_name: str) -> None:
+    """Byt den kontrollerede kopi ind som scada.db (relativt til den åbnede datamappe, uden at følge symlinks — SIK-2)."""
+    with SafeDir(s.data_dir, trusted=True) as root:
+        for ext in ("-wal", "-shm"):
+            root.unlink(s.db_path.name + ext)
+        root.replace(tmp_name, s.db_path.name)
 
 
 def _drop_restore_copy(s: Any, tmp_name: str) -> None:
@@ -614,24 +899,14 @@ def cmd_backup(a: argparse.Namespace) -> int:
         return 1
     # 1) en privat KOPI i datamappen, lavet fra en åben filbeskrivelse (ikke fra stien, der kan byttes ud, mens vi spørger) — 2) kontrol
     # af KOPIEN som tjenestens bruger — 3) først derefter spørgsmål, stop, backup og udskiftning. Tjenesten startes altid igen ved fejl.
-    owner = _owner_of(s.data_dir)
-    tmp_name = s.db_path.name + ".restore.tmp"
     try:
-        with _open_backup_source(s, src) as f, SafeDir(s.data_dir, trusted=True) as root:
-            root.write_new(tmp_name, f, 0o640, owner)
-        with drop_privileges(s.data_dir):       # SQLite som tjenestens bruger; kopien ligger i tjenestens mappe
-            con = sqlite3.connect(f"file:{s.data_dir / tmp_name}?mode=ro", uri=True)
-            try:
-                ok = con.execute("PRAGMA quick_check").fetchone()
-            finally:
-                con.close()
-    except (OSError, sqlite3.Error) as exc:
-        _drop_restore_copy(s, tmp_name)
-        say(f"Backuppen kan ikke åbnes: {exc}")
-        return 1
-    if not ok or ok[0] != "ok":
-        _drop_restore_copy(s, tmp_name)
+        with _open_backup_source(s, src) as f:
+            tmp_name = _stage_db_copy(s, f)
+    except ValueError:
         say("Backuppen er beskadiget (quick_check).")
+        return 1
+    except (OSError, sqlite3.Error) as exc:
+        say(f"Backuppen kan ikke åbnes: {exc}")
         return 1
     if not confirm(f"Erstat databasen med {src.name}? Serveren stoppes, og den nuværende database gemmes først"):
         _drop_restore_copy(s, tmp_name)
@@ -653,11 +928,7 @@ def cmd_backup(a: argparse.Namespace) -> int:
         run(["systemctl", "start", UNITS["scada"]], 120)
         return 1
     try:
-        # alt i data-mappen sker relativt til den åbnede mappe og uden at følge symlinks (SIK-2)
-        with SafeDir(s.data_dir, trusted=True) as root:
-            for ext in ("-wal", "-shm"):
-                root.unlink(s.db_path.name + ext)
-            root.replace(tmp_name, s.db_path.name)
+        _swap_db(s, tmp_name)
     except OSError as exc:
         _drop_restore_copy(s, tmp_name)
         say(f"Gendannelsen fejlede ({exc}) — den nuværende database er urørt (kopi: {keep.name}). Starter tjenesten igen.")
@@ -791,6 +1062,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--force", action="store_true")
     ap.set_defaults(fn=cmd_update_apply)
     us.add_parser("rollback", help="gå tilbage til forrige version").set_defaults(fn=cmd_update_rollback)
+    # Til opdateringshjælperen og genopretningen ved opstart (deploy/apply-update.sh, deploy/recover.sh)
+    sn = us.add_parser("db-snapshot", help="(intern) kopi af databasen før en opdatering")
+    sn.add_argument("dest")
+    sn.set_defaults(fn=cmd_update_db_snapshot)
+    us.add_parser("db-schema", help="(intern) databasens schema_version").set_defaults(fn=cmd_update_db_schema)
+    dr = us.add_parser("db-restore", help="(intern) gendan databasekopien fra før en opdatering")
+    dr.add_argument("file")
+    dr.set_defaults(fn=cmd_update_db_restore)
     bk = sub.add_parser("backup", help="backup af databasen")
     bk.add_argument("action", choices=("list", "create", "restore"))
     bk.add_argument("file", nargs="?")

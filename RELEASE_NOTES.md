@@ -2,6 +2,14 @@
 
 ---
 
+## v6.30.0 — 2026-12-02 — Opdateringer kan ikke efterlade en halv installation
+
+- **En opdatering bygges færdig ved siden af den kørende version** og skiftes ind på én gang. Fejler den, eller svarer den nye version ikke, kører den forrige videre — med sine egne Python-biblioteker og, hvis databasen er ændret, med databasen fra før opdateringen.
+- **Strømsvigt midt i en opdatering**: ved næste opstart gendannes den forrige version automatisk.
+- **Opdateringer kræver ikke længere internet**: alle biblioteker ligger i pakken med kontrolsum og installeres præcis som testet.
+- **Databasen tjekkes ved hver opstart**; en skade vises på Status.
+- **Kræver Debian 13 / Raspberry Pi OS trixie (Python 3.13).** På Debian 12 afvises opdateringen, før noget ændres.
+
 ## v6.29.0 — 2026-12-01 — Tabt forbindelse kan ikke overses
 
 - **Mistes forbindelsen til SCADA-serveren, bliver tegningen grå**, og over den står *data forældet siden hh:mm:ss*. Det gælder også driftpanelet. Før stod kun et lille mærke, og værdierne lignede live-værdier.

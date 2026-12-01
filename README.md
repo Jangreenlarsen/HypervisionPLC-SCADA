@@ -7,7 +7,7 @@
 
 [![Licens: AGPL v3](https://img.shields.io/badge/licens-AGPL--3.0-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-3.13-success.svg)](CHANGELOG.md)
-![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![Svelte](https://img.shields.io/badge/Svelte_5-FF3E00?logo=svelte&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
@@ -29,7 +29,7 @@
 
 ## In English
 
-HypervisionPLC SCADA is an open-source, self-hosted **web SCADA / HMI** for PLCs, built to run on a **Raspberry Pi** (4 or 5) or in a **Linux VM** (recommended: 16 GB RAM, 30 GB disk). Upload or draw an **SVG process diagram**, bind its elements to PLC tags and watch the plant **live** in the browser — with operator controls, **alarm management**, **trends** (historian), energy reports, weekly schedules and **Modbus** (incl. RS485 devices) via the PLC's REST API. It includes a built-in **SVG drawing editor** with a symbol library, pipes/wires that follow the symbols, T-pieces and guide lines, and a no-code symbol wizard for animations and interlocks. Stack: Python 3.11, FastAPI, SQLite, Svelte 5, TypeScript. Licensed under **AGPL-3.0**. The UI and manual are in Danish.
+HypervisionPLC SCADA is an open-source, self-hosted **web SCADA / HMI** for PLCs, built to run on a **Raspberry Pi** (4 or 5) or in a **Linux VM** (recommended: 16 GB RAM, 30 GB disk). Upload or draw an **SVG process diagram**, bind its elements to PLC tags and watch the plant **live** in the browser — with operator controls, **alarm management**, **trends** (historian), energy reports, weekly schedules and **Modbus** (incl. RS485 devices) via the PLC's REST API. It includes a built-in **SVG drawing editor** with a symbol library, pipes/wires that follow the symbols, T-pieces and guide lines, and a no-code symbol wizard for animations and interlocks. Stack: Python 3.13, FastAPI, SQLite, Svelte 5, TypeScript. Licensed under **AGPL-3.0**. The UI and manual are in Danish.
 
 ## Dokumentation
 
@@ -99,7 +99,7 @@ Eksempeltegninger: [docs/examples/](docs/examples/).
 
 ### Ny Raspberry Pi direkte fra GitHub
 
-Installér **Raspberry Pi OS Lite (64-bit)**, tilslut netværk og kør:
+Installér **Raspberry Pi OS Lite (64-bit, trixie)**, tilslut netværk og kør:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Jangreenlarsen/HypervisionPLC-SCADA/main/deploy/bootstrap.sh | sudo sh
@@ -109,9 +109,9 @@ Scriptet henter den nyeste [Release](https://github.com/Jangreenlarsen/Hypervisi
 
 Releases bygges automatisk af GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)), når et tag `vX.Y.Z` pushes.
 
-### Linux-VM (Debian 12/13)
+### Linux-VM (Debian 13)
 
-Samme pakke og samme scripts som på en Pi: installér Debian (server, 64-bit), og kør `bootstrap.sh`-kommandoen ovenfor eller `deploy/install.sh`. Anbefalet VM: 4 vCPU, 16 GB RAM og 30 GB disk; hardwareprofilen *vm-16* foreslås automatisk og gør hjælperen (lokal LLM) tilgængelig. Diskbudget, hukommelse og tjekliste: [docs/PLATFORM_OG_KRAV.md](docs/PLATFORM_OG_KRAV.md).
+Samme pakke og samme scripts som på en Pi: installér Debian 13 trixie (server, 64-bit), og kør `bootstrap.sh`-kommandoen ovenfor eller `deploy/install.sh`. Anbefalet VM: 4 vCPU, 16 GB RAM og 30 GB disk; hardwareprofilen *vm-16* foreslås automatisk og gør hjælperen (lokal LLM) tilgængelig. Diskbudget, hukommelse og tjekliste: [docs/PLATFORM_OG_KRAV.md](docs/PLATFORM_OG_KRAV.md).
 
 ### Fra en udpakket kopi af repoet
 
@@ -135,7 +135,9 @@ Efter én installation med `deploy/install.sh` kan en admin opdatere serveren fr
 1. Byg pakken på udviklingsmaskinen: `sh deploy/make-package.sh` → `scada-<version>-b<build>.tar`.
 2. Upload den under System › Opdatering. Serveren kontrollerer pakken (sikre stier, version, nødvendige filer) og viser version og kontrolsum.
 3. Tryk **Installér og genstart**. Der tages en backup, en lille root-tjeneste (`hypervisionplc-scada-update`) installerer pakken, genstarter og tjekker `/api/health`.
-   Svarer den nye version ikke, **rulles der automatisk tilbage** til forrige kode. Status og log vises på siden og i `/var/lib/hypervisionplc-scada/updates/`.
+   Svarer den nye version ikke inden for 240 s, **rulles der automatisk tilbage** til forrige version — koden *og* dens Python-biblioteker; har den nye version ændret databasens skema, lægges kopien fra før opdateringen tilbage. Status og log vises på siden og i `/var/lib/hypervisionplc-scada-update/`.
+
+Hver version ligger færdigbygget i sin egen mappe, `/opt/hypervisionplc-scada-releases/<version>-b<build>` (kode, venv, kompileret), og `/opt/hypervisionplc-scada` er et symlink, der skiftes atomisk. Der beholdes to versioner (aktuel og forrige, `previous`). Går strømmen midt i en opdatering, skifter `hypervisionplc-scada-recover.service` ved næste opstart til den forrige godkendte version. Python-bibliotekerne er låst i `backend/requirements.lock` (version og SHA256) og installeres fra hjulene i pakken uden internet. Manuel tilbagerulning: `scada-tool update rollback`; versionerne vises med `scada-tool status`.
 
 Nedgradering understøttes ikke (databasen kan være opgraderet). Kontrolsummen beskytter mod beskadigelse — ikke mod en ondsindet admin, som via opdateringen i praksis kan køre kode som root.
 
@@ -149,6 +151,8 @@ git archive --format=tar --prefix=scada/ HEAD > scada.tar
 tar --force-local -rf scada.tar --transform 's,^,scada/,' frontend/dist
 # kopiér scada.tar til serveren, pak ud og kør: sudo sh scada/deploy/install.sh [...]
 ```
+
+Uden `wheels/` (som her) henter `install.sh` de låste biblioteker fra PyPI (stadig kontrolleret mod SHA256); `sh deploy/make-package.sh` giver en pakke med hjulene, der kan installeres uden internet.
 
 ## Licens
 

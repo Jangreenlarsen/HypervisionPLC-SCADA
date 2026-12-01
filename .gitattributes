@@ -4,7 +4,6 @@
 *.py       text eol=lf
 *.conf     text eol=lf
 *.path     text eol=lf
-*.path    text eol=lf
 *.timer   text eol=lf
 
 # Git-hooks og shell-scripts uden endelse skal have LF (Git for Windows kører dem med sh)
@@ -12,3 +11,7 @@
 *.yml     text eol=lf
 *.toml    text eol=lf
 *.ini     text eol=lf
+
+# Låste Python-biblioteker (SIK-8): genereres på Linux og sammenlignes ord for ord i CI
+*.lock    text eol=lf
+requirements*.txt text eol=lf

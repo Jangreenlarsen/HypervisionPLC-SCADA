@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import sqlite3
+import threading
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -82,7 +84,7 @@ from .aio import wait_for
 from .services.schedules import ScheduleService
 from .services.trends import TrendRecorder
 from .services.live_cache import LiveCache
-from .services.health import HealthService
+from .services.health import HealthService, check_db_integrity
 from .services.integration import IntegrationService
 from .services.notifier import NotificationService
 from .services.health_alarms import HealthAlarms
@@ -126,7 +128,17 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         for warning in settings.warn_insecure():
             log.warning("SIKKERHED: %s", warning)
-        db = Database(settings.db_path)
+        try:
+            db = Database(settings.db_path)
+        except sqlite3.DatabaseError as exc:
+            # Så skadet, at den ikke kan åbnes: tjenesten kan ikke køre uden — en tydelig besked i loggen i stedet for kun en traceback
+            log.critical("DATABASEN %s KAN IKKE ÅBNES (beskadiget?): %s — SCADA kan ikke starte. Gendan en backup: "
+                         "'scada-tool backup list' og 'scada-tool backup restore <fil>'", settings.db_path, exc)
+            raise
+        # Databasens integritet (DRI-1) tjekkes i en tråd, når serveren er oppe (forsinker ikke /api/health), med sin egen
+        # læseforbindelse. En skade meldes kritisk og vises på System › Status — tjenesten kører videre (en automatisk gendannelse er
+        # farligere end at melde det; gendan selv en backup). None = endnu ikke tjekket.
+        app.state.db_integrity = None
         secrets = SecretStore(settings.secrets_path)
         auth = AuthService(db, settings.data_dir, session_ttl_s=settings.session_hours * 3600, secrets_store=secrets)
         auth.bootstrap(settings.admin_password)
@@ -266,6 +278,13 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         backup_task = (asyncio.create_task(app.state.backup_scheduler.run(), name="backup")
                        if settings.start_runtimes else None)
         log.info("HypervisionPLC SCADA %s klar (data: %s)", read_version()["version"], settings.data_dir)
+
+        # quick_check i en daemon-tråd (ikke asyncio.to_thread): nedlukningen venter ikke på den — asyncio.run lukker standard-executoren
+        # og ville vente på et langt tjek af en stor database. Resultatet sættes som ét attribut-skift (læses af HealthService).
+        def integrity_check() -> None:
+            app.state.db_integrity = check_db_integrity(settings.db_path)
+        if settings.start_runtimes:              # (ikke i tests, der ikke starter baggrundsopgaverne)
+            threading.Thread(target=integrity_check, name="db-quick-check", daemon=True).start()
         try:
             yield
         finally:

@@ -148,8 +148,12 @@ Siden bruger Home Assistant REST-sensorer; en automatisk opdagelse (MQTT) kommer
 
 1. Byg en **opdateringspakke** på udviklingsmaskinen med `sh deploy/make-package.sh`.
 2. **Upload** pakken. Serveren kontrollerer den (kun sikre filer, gyldigt versionsnummer, de nødvendige filer) og viser **version**, størrelse og **kontrolsum**.
-3. Tryk **Installér og genstart** og bekræft. Der tages en **backup**, programmet installeres, og serveren **genstarter**. Siden følger forløbet gennem genstarten.
-4. Svarer den nye version ikke, **rulles der automatisk tilbage** til den forrige, og du får besked.
+3. Tryk **Installér og genstart** og bekræft. Der tages en **backup** og en kopi af databasen, den nye version bygges færdig ved siden af den kørende (program og Python-biblioteker), og først derefter skiftes der over, og serveren **genstarter**. Siden følger forløbet gennem genstarten.
+4. Svarer den nye version ikke inden for 4 minutter, **rulles der automatisk tilbage** til den forrige — med dens egne Python-biblioteker — og du får besked. Har den nye version nået at ændre databasens opbygning (skemaet), lægges kopien fra før opdateringen tilbage; ellers beholdes databasen, så alarmer og audit fra minutterne efter opdateringen ikke går tabt.
+
+**Strømsvigt under en opdatering:** serveren starter altid på en hel version. Går strømmen (eller genstartes maskinen) midt i en opdatering, skifter serveren ved næste opstart selv tilbage til den forrige version, før SCADA'en starter, og siden viser *Opdateringen blev afbrudt (strømsvigt eller genstart) - forrige version er gendannet*. Prøv derefter opdateringen igen.
+
+**Krav:** fra v6.30.0 kræver SCADA'en Debian 13 (trixie) eller Raspberry Pi OS trixie, 64-bit, med Python 3.13. På en ældre maskine (Debian 12) afvises opdateringen, uden at noget ændres — serveren kører videre på sin version, til styresystemet er opgraderet. Der skal være mindst 1 GB ledigt på disken. Bibliotekerne følger med i pakken, så en opdatering kræver ikke internet.
 
 | Pakken er … | Så … |
 | --- | --- |
@@ -281,20 +285,22 @@ Til vedligeholdelse **på selve serveren** (SSH) findes kommandoen **`scada-tool
 
 | Kommando | Gør |
 | --- | --- |
-| `scada-tool status` | Overblik: version, om tjenesten kører, `/api/health`, seneste opdatering, disk, hukommelse og de seneste fejl |
+| `scada-tool status` | Overblik: version, om tjenesten kører, `/api/health`, seneste opdatering, versionerne på disken (aktuel, forrige, godkendt), disk, hukommelse og de seneste fejl |
 | `scada-tool check` | **Diagnose af en server, der ikke starter:** kan appen importeres med serverens Python, er databaserne i orden, ejer tjenestens bruger data-mappen, svarer porten — og de sidste fejllinjer fra loggen |
 | `scada-tool logs [-n 100] [-f] [--fejl] [--tjeneste update\|nginx\|llm]` | Systemloggen (seneste linjer, følg løbende, kun fejl) |
 | `scada-tool start` / `stop` / `restart` | Styrer tjenesten og venter på, at den svarer (ellers vises loggen) |
 | `scada-tool update status` | Opdateringsstatus og `update.log` |
 | `scada-tool update reset` | **Rydder en hængende opdatering** (status står som "applying", fx fordi maskinen blev genstartet midt i en opdatering) |
 | `scada-tool update apply FIL.tar` | Installerer en OTA-pakke fra en fil på serveren — med samme kontrol, backup og automatiske tilbagerulning som System › Opdatering |
-| `scada-tool update rollback` | Går tilbage til den forrige version |
+| `scada-tool update rollback` | Går tilbage til den forrige version (program og Python-biblioteker). Har den nuværende version ændret databasens skema, lægges kopien fra før opdateringen tilbage (den nuværende gemmes først i backups). Kørt igen skifter den frem igen |
 | `scada-tool backup list` / `create` / `restore FIL.db` | Backup af databasen (SQLite-kopi); `restore` stopper tjenesten og gemmer den nuværende database først |
 | `scada-tool user list` / `user reset NAVN` | Nulstiller en brugers adgangskode (spørger i terminalen, vises aldrig) — hvis du er låst ude. Brugeren skal vælge en ny ved næste login (`--keep` springer det over) |
 | `scada-tool config` | Porte, stier og miljøfilen (hemmeligheder vises kun som "(sat)") |
 | `scada-tool maint …` | Diskoprydning (se *Fuld disk* ovenfor) |
 
-**Hvis en opdatering fejler:** `scada-tool status` viser, hvor langt den nåede; `scada-tool check` siger, hvorfor serveren ikke starter; `scada-tool logs --fejl` viser fejlen. Står opdateringen fast som "i gang", ryd den med `scada-tool update reset`, og prøv igen med `scada-tool update apply`. Siden v5.6.0 regner serveren selv en opdatering som hængende efter 2 minutter, hvis opdateringstjenesten ikke kører.
+**Hvis en opdatering fejler:** `scada-tool status` viser, hvor langt den nåede; `scada-tool check` siger, hvorfor serveren ikke starter; `scada-tool logs --fejl` viser fejlen. Står opdateringen fast som "i gang", ryd den med `scada-tool update reset`, og prøv igen med `scada-tool update apply`. Siden v5.6.0 regner serveren selv en opdatering som hængende efter 2 minutter, hvis opdateringstjenesten ikke kører. Siden v6.30.0 ligger hver version i sin egen mappe under `/opt/hypervisionplc-scada-releases/` (to beholdes), og `/opt/hypervisionplc-scada` peger på den aktuelle.
+
+**Beskadiget database:** ved hver opstart tjekker serveren databasen (`quick_check`). Finder den en skade, vises en rød fejl på **Status** (og en systemalarm), og serveren kører videre — gendan da en backup under **Backup** eller med `scada-tool backup restore`.
 
 ## Hjælper (LLM)
 

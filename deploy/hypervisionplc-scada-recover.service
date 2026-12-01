@@ -1,0 +1,18 @@
+[Unit]
+Description=HypervisionPLC SCADA: genopret en afbrudt opdatering ved opstart (root)
+# Før SCADA-tjenesten og før en ventende OTA-opdatering: start altid på en hel version (DRI-1, deploy/recover.sh)
+Before=hypervisionplc-scada.service hypervisionplc-scada-update.service hypervisionplc-mock-plc.service
+After=local-fs.target
+DefaultDependencies=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/hypervisionplc-scada/recover.sh
+# Gendannelse af en stor database kan tage tid; uden tidsgrænse ville en hængende gendannelse holde opstarten tilbage
+TimeoutStartSec=30min
+PrivateTmp=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

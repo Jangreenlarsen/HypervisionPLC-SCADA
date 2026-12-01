@@ -16,7 +16,7 @@ Formål (produktionsanalysen, afsnit C): bevise, at en ny maskine kan overtage f
 - Hav den seneste OTA-pakke (`scada-<version>-b<build>.tar`).
 
 ## Øvelsen
-1. **Ny maskine** (Raspberry Pi eller VM) med Raspberry Pi OS / Debian. Giv den adgang til PLC'erne.
+1. **Ny maskine** (Raspberry Pi eller VM) med Raspberry Pi OS / Debian 13 *trixie*, 64-bit (Python 3.13 — fra v6.30.0 afviser `install.sh` Debian 12). Giv den adgang til PLC'erne.
 2. **Installér:** pak pakken ud, og kør `sudo sh scada/deploy/install.sh` (se `docs/TEST_PI.md`).
 3. **Første login:** `admin` oprettes med adgangskoden fra `SCADA_ADMIN_PASSWORD` (miljøfilen), ellers med en genereret engangsadgangskode i `<data>/initial-admin-password.txt` — skift den ved første login.
 4. **Gendan backup:** System › Backup › *Gendan* (JSON). Alternativt, på maskinen: stop tjenesten og brug `scada-tool backup restore FIL.db`.

@@ -1,10 +1,14 @@
 [Unit]
 Description=Installér en OTA-opdatering af HypervisionPLC SCADA (root)
+# Dør hjælperen (tidsgrænse, fejl), genopretter recover.sh straks — ikke først ved næste opstart (DRI-1)
+OnFailure=hypervisionplc-scada-recover.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/hypervisionplc-scada/apply-update.sh
-TimeoutStartSec=900
+# Bygning af den nye version (venv fra hjulene + compileall, langsomt på en Pi 4) + højst 240 s på at den svarer + tilbagerulning med
+# databasekopi/-gendannelse + højst 120 s på at den gamle svarer igen — med god margen
+TimeoutStartSec=45min
 # Sandkasse: SÅ MEGET SOM MULIGT, uden at install.sh --update knækker. install.sh skriver i /opt, /etc (nginx, miljøfil, units),
 # /usr/local, /var/lib og /var/tmp, installerer pakker (apt, pip med cache under /root), genstarter tjenester og kører systemctl,
 # så ProtectSystem=strict/full, ProtectHome og ReadWritePaths ville kræve en liste over alt det, en fremtidig install.sh måtte

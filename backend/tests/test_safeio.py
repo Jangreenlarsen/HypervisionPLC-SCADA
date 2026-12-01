@@ -444,19 +444,27 @@ def test_the_service_is_started_again_when_the_backup_before_restore_fails(env, 
 
 
 def test_the_service_is_started_again_when_a_rollback_fails_midway(env, monkeypatch, capsys):
-    app = env / "app"
-    (app / "backend").mkdir()
-    prev = env / "app.prev"
-    (prev / "backend").mkdir(parents=True)
-    (prev / "version.json").write_text('{"version": "4.0.0", "build": "0001"}', encoding="utf-8")
+    # release-mapper (DRI-1): symlinket kan ikke skiftes → tjenesten startes igen på den nuværende version
+    rel = env / "releases"
+    for name, ver in (("4.0.0-b0001", "4.0.0"), ("5.0.0-b0100", "5.0.0")):
+        (rel / name / "backend").mkdir(parents=True)
+        (rel / name / "venv").mkdir()
+        (rel / name / "version.json").write_text(f'{{"version": "{ver}", "build": "{name[-4:]}"}}', encoding="utf-8")
+    app_link = env / "app"
+    (app_link / "version.json").unlink()
+    app_link.rmdir()
+    symlink(app_link, rel / "5.0.0-b0100", directory=True)
+    symlink(rel / "previous", Path("4.0.0-b0001"), directory=True)
+    monkeypatch.setattr(tool, "REL", rel)
     seen = _commands(monkeypatch)
 
     def boom(*_a, **_k):
         raise OSError("skrivebeskyttet")
-    monkeypatch.setattr(tool.shutil, "copyfile", boom)
+    monkeypatch.setattr(tool, "switch_link", boom)
     assert tool.main(["--yes", "update", "rollback"]) == 1
     assert [c[1] for c in seen if c[0] == "systemctl"] == ["stop", "start"]
-    assert "Tilbagerulningen fejlede" in capsys.readouterr().out
+    assert "Symlinket kunne ikke skiftes" in capsys.readouterr().out
+    assert tool.link_name(app_link) == "5.0.0-b0100"
 
 
 def auth_hash() -> str:

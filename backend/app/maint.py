@@ -121,11 +121,22 @@ class Maint:
                 rows.append((sub + "/", sum(f.stat().st_size for f in d.rglob("*") if f.is_file())))
         for lg in self._logs():
             rows.append((str(lg), lg.stat().st_size))
+        for p in self.update_db_copies():
+            rows.append((f"{p}  (databasekopi fra en afbrudt opdatering — ryddes af opdateringshjælperen efter 30 dage)", p.stat().st_size))
         for name, size in sorted(rows, key=lambda r: -r[1]):
             self.out(f"  {fmt(size):>10}  {name}")
         j = self._journal_size()
         if j is not None:
             self.out(f"  {fmt(j):>10}  systemd-journal")
+
+    def update_db_copies(self) -> list[Path]:
+        """Databasekopier, som opdateringshjælperen har gemt i sin root-ejede mappe efter en afbrudt opdatering eller en fejlet
+        gendannelse (interrupted-update-*.db, failed-restore-*.db, DRI-1). Kun visning — de ryddes af hjælperen efter 30 dage."""
+        d = self.s.update_state_dir
+        if not d.is_dir():
+            return []
+        return sorted(p for pat in ("interrupted-update-*.db", "failed-restore-*.db") for p in d.glob(pat)
+                      if p.is_file() and not p.is_symlink())
 
     # ------------------------------------------------------------- logfiler
     def _logs(self) -> list[Path]:
