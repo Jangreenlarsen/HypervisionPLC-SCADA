@@ -24,7 +24,7 @@ Hver værdi har en **kvalitet**. Er den ikke *god*, tones symbolet **ned** (kun 
 | Kvalitet | Hvad der er sket | Værdien |
 | --- | --- | --- |
 | **God** | Frisk værdi læst fra PLC'en | Vises normalt |
-| **Kommunikationsfejl** | Forbindelsen til PLC'en fejlede (netværk, PLC slukket) | Den **sidst kendte** værdi — den er ikke ny |
+| **Kommunikationsfejl** | Forbindelsen til PLC'en fejlede (netværk, PLC slukket — opdages inden for få sekunder), eller en ekstern enheds værdi er **forældet**: PLC'en har ikke fået et nyt svar fra RS485-slaven/expansion boardet i ca. 10 s (5 aflæsningsintervaller, mindst 10 s) | Den **sidst kendte** værdi — den er ikke ny |
 | **Dårlig** | PLC'en svarer, men tagget kan ikke læses: en ST-variabel findes ikke eller programmet er ikke kompileret, eller en ekstern enhed (RS485-slave, expansion board) svarer ikke | Ingen værdi — vises som **—** eller som tegnet |
 | **Ukendt** | Der er endnu ikke modtaget nogen værdi (lige efter opstart, eller der ventes på første svar) | Ingen værdi |
 

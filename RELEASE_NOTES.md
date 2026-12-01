@@ -2,6 +2,14 @@
 
 ---
 
+## v6.28.0 — 2026-12-01 — Pålidelige PLC-værdier
+
+- **En PLC, der går ned, opdages på få sekunder** (før op til ca. 75 s, hvor de gamle værdier så ud som gode).
+- **Kommunikationsalarmer forsvinder ikke længere** et øjeblik, når en PLC gemmes eller serveren starter, for så at komme igen som nye, ukvitterede alarmer.
+- **Ingen flimren**: et digitalt signal kan ikke længere hoppe ON-OFF-ON (med falske alarmer), fordi et ældre svar overhalede et nyere.
+- **Forældede RS485-/expansion-board-værdier** vises som kommunikationsfejl (gråtonet, sidste værdi), når PLC'en ikke har fået nyt svar fra enheden i ca. 10 s.
+- Genstart og opdatering af serveren kan ikke længere hænge under nedlukningen.
+
 ## v6.27.0 — 2026-11-30 — Automatisk kontrol af hver udgivelse
 
 - **Hver ændring testes automatisk** på GitHub (backend, frontend, build og en prøveinstallation på Debian 12 og 13).

@@ -6,6 +6,7 @@ i åbne tegninger (+ alarm-tags).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Callable
@@ -42,17 +43,31 @@ class PlcManager:
         self.runtimes: dict[str, PlcRuntime] = {}
         self._not_started: dict[str, str] = {}
         self._attention: set[str] = set()
+        # Lås pr. PLC: to samtidige genindlæsninger (dobbeltklik på Gem) ville ellers kunne efterlade en forældreløs
+        # runtime, der poller dobbelt og holder SSE- og sessionspladser på PLC'en (DAT-7, fund P-09)
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._reloading: set[str] = set()
 
     async def start_all(self) -> None:
         for plc in self.db.list_plcs():
             await self.reload_plc(plc["key"])
 
     async def stop_all(self) -> None:
-        for key in list(self.runtimes):
-            await self._stop(key)
+        for key in list(self.runtimes) + [k for k in self._locks if k not in self.runtimes]:
+            async with self._locks.setdefault(key, asyncio.Lock()):   # en genindlæsning i gang gøres færdig først
+                await self._stop(key)
 
     async def reload_plc(self, key: str) -> None:
         """Genstart runtime efter en ændring af forbindelsesindstillinger (eller sletning)."""
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            self._reloading.add(key)
+            try:
+                await self._reload_locked(key)
+            finally:
+                self._reloading.discard(key)
+
+    async def _reload_locked(self, key: str) -> None:
         await self._stop(key)
         self._attention.discard(key)
         plc = self.db.get_plc(key)
@@ -145,15 +160,27 @@ class PlcManager:
             await runtime.stop()
             log.info("Stoppede runtime for PLC %s", key)
 
+    def settling(self, key: str) -> bool:
+        """PLC'ens tilstand er endnu ikke afgjort: den genindlæses, er ikke startet endnu efter serverstart, eller har
+        runtime, der endnu ikke har gennemført første cyklus. Så må en COMM-alarm hverken ryddes eller rejses (DAT-4,
+        fund P-07) — ellers blev den ryddet falsk og rejst igen som ny og ukvitteret."""
+        if key in self._reloading:
+            return True
+        runtime = self.runtimes.get(key)
+        if runtime is None:
+            return key not in self._not_started
+        return runtime.status.state == "connecting" and runtime.has_tags
+
     def status(self, key: str) -> dict[str, Any]:
         runtime = self.runtimes.get(key)
         if runtime is None:
             return {"state": "stopped", "message": self._not_started.get(key, "Ikke startet"),
-                    "attention": key in self._attention}
+                    "attention": key in self._attention, "settling": self.settling(key)}
         st = runtime.status
         sse = runtime.sse.status if runtime.sse is not None else None
         return {
             "state": st.state,
+            "settling": self.settling(key),
             "message": st.message,
             "last_ok": st.last_ok or None,
             "cycles": st.cycles,

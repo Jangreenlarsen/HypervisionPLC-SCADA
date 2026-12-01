@@ -12,7 +12,7 @@ Fanen **Aktive** viser de alarmer, der er i gang lige nu, og dem der er ophørt,
 | --- | --- |
 | **Tid** | Hvornår alarmen opstod |
 | **Prioritet** | *Høj*, *Medium* eller *Lav* — altid en af de tre (se *Prioritet og alarmklokken*) |
-| **Type** | Hvad alarmen er: grænsen (*LL*, *L*, *H*, *HH*), *Til* (til/fra-alarm), *Kommunikation* (PLC'en svarer ikke), *System* (serveren selv) eller *Afvigelse* (et symbols afvigelsesalarm) |
+| **Type** | Hvad alarmen er: grænsen (*LL*, *L*, *H*, *HH*), *Til* (til/fra-alarm), *Kommunikation* (PLC'en svarer ikke; mens en PLC starter eller genindlæses efter Gem, står en kommunikationsalarm uændret, til forbindelsen er afgjort), *System* (serveren selv) eller *Afvigelse* (et symbols afvigelsesalarm) |
 | **Alarm** | Alarmteksten og under den tagget, PLC'en, symbolet eller *SCADA-serveren*. Er de opsat på tagget, står der også **Handling** (hvad du skal gøre), **Konsekvens** (hvad der sker, hvis alarmen ignoreres) og **Svar inden N min** |
 | **Tilstand** | *Aktiv — ikke kvitteret*, *Aktiv — kvitteret* (med hvem og hvornår) eller *Ophørt — ikke kvitteret* |
 

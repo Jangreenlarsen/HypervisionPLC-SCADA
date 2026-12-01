@@ -27,6 +27,7 @@ from .live_cache import LiveCache, LiveValue
 from .svg_sanitize import describe_element, index_svg
 from .flow_calc import FlowEngine
 from .symbols import PSEUDO_KINDS, logic_pseudo_tags, logic_results, pseudo_tag
+from ..aio import wait_for
 
 log = logging.getLogger(__name__)
 
@@ -275,7 +276,7 @@ class SymbolRuntime:
         try:
             while True:
                 try:
-                    await asyncio.wait_for(queue.get(), timeout=self.tick_s)
+                    await wait_for(queue.get(), timeout=self.tick_s)
                     while not queue.empty():
                         queue.get_nowait()
                 except asyncio.TimeoutError:

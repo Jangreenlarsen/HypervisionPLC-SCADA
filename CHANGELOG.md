@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.28.0 build 0468] — 2026-12-01 — PLC-data, bølge 3a: død PLC opdages på sekunder, ingen falsk COMM-clear, ingen ældre poll over nyere SSE, forældede RS485-værdier, lås ved genindlæsning, nedlukning der ikke hænger
+
+DAT-3 til DAT-7 fra analysen 2026-11-29 (fund P-04, P-07, P-08, P-13, P-09) og en fejl fundet i CI. **DAT-3**: `app/plc/errors.py` (`PlcUnreachable.connect`), `app/plc/client.py` (connect-fejl markeres), `app/services/plc_runtime.py` `_guarded` (afbryd cyklussen ved connect-fejl eller to kald uden svar og intet vellykket). **DAT-4**: `app/services/manager.py` `settling()`, `app/services/alarms.py` (COMM-alarmer holdes). **DAT-5**: sekvensmærker pr. adresse i `plc_runtime.py`. **DAT-6**: `client.read_ext(ages=True)`, `plc_runtime.py` `_ext_at`/`ext_stale_s` (forældet → kommunikationsfejl med sidste værdi). **DAT-7**: lås pr. PLC i `manager.reload_plc`. **Nedlukning**: ny `app/aio.py` (`wait_for` på `asyncio.timeout`, Python 3.11 sluger ellers en annullering) brugt i `app/api/sse.py`, `app/main.py`, `app/plc/sse.py`, `app/services/alarms.py`, `assistant.py`, `backup_targets.py`, `plc_runtime.py`, `schedules.py`, `symbol_runtime.py`, `trends.py`. Tests: nye `tests/test_data_quality.py`, `tests/test_aio.py`; `tests/test_ext.py` (stub), `tests/test_integration.py` (kapløb med pollingen). Manual: `02-drift.md`, `03-alarmer.md`, `manual/llm/drift-og-system.md`. BUGS.md opdateret.
+
 ## [6.27.0 build 0467] — 2026-11-30 — CI: certifikat-testene kører på Linux
 
 Første CI-kørsel fejlede i to tests på Linux: `deploy/cert-deploy.sh` har ikke eksekveringsbit i git (installationen lægger den med `install -m 0755`), men testene kaldte filen i repoet direkte. Ny `installed_hook()` i `backend/tests/test_letsencrypt.py` gør som install.sh; brugt i `backend/tests/test_cert_receive.py` og `backend/tests/test_tls_admin.py`. Ingen ændring i drift.

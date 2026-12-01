@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from typing import Any
 
@@ -33,7 +34,13 @@ from .ratelimit import TokenBucket
 
 log = logging.getLogger(__name__)
 
-# Bulk-grænser fra PLC'ens api_handlers.cpp
+def _age(value: Any) -> int | None:
+    """`age_ms` fra /api/ext: et endeligt, ikke-negativt tal, ellers None (ukendt — ældre firmware eller ugyldigt svar)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return int(value)
+
+
 def coerce_register(value: Any, where: str = "register") -> int:
     """PLC-værdi → heltal. Bool → 0/1; heltal-flydende (5.0) accepteres. `None`, tekst og decimaltal afvises
     med PlcApiError i stedet for TypeError eller stille afkortning (log: kilden til den ugyldige værdi)."""
@@ -47,6 +54,7 @@ def coerce_register(value: Any, where: str = "register") -> int:
     raise PlcApiError(f"Ugyldig værdi fra PLC i {where}: {value!r}")
 
 
+# Bulk-grænser fra PLC'ens api_handlers.cpp
 BULK_MAX = {"hr": 200, "ir": 200, "coil": 256, "di": 256}
 _BULK_PATH = {"hr": "hr", "ir": "ir", "coil": "coils", "di": "di"}
 _BULK_KEY = {"hr": "registers", "ir": "registers", "coil": "coils", "di": "inputs"}
@@ -178,6 +186,10 @@ class PlcClient:
         try:
             self.request_count += 1
             return await self._http.request(method, path, json=json, params=params, auth=auth, headers=headers)
+        except httpx.ConnectTimeout as exc:
+            raise PlcUnreachable(f"PLC'en svarede ikke inden for tidsgrænsen ({self.base_url})", connect=True) from exc
+        except httpx.ConnectError as exc:
+            raise PlcUnreachable(f"Kan ikke forbinde til PLC ({self.base_url}): {exc}", connect=True) from exc
         except httpx.TimeoutException as exc:
             raise PlcUnreachable(f"PLC'en svarede ikke inden for tidsgrænsen ({self.base_url})") from exc
         except httpx.HTTPError as exc:
@@ -224,9 +236,10 @@ class PlcClient:
         return result
 
     async def read_ext(self, base: str, kind: str, start: int, count: int, *, max_age_ms: int | None = None,
-                       wait_ms: int | None = None, prio: str | None = None) -> list[tuple[Any, str]]:
+                       wait_ms: int | None = None, prio: str | None = None, ages: bool = False) -> list[Any]:
         """Læs `count` (1-16) værdier fra en ekstern slave via /api/ext → [(værdi, status), ...].
-        status: ok | pending (ingen værdi endnu) | error. Værdien er None når der ikke er en gyldig værdi."""
+        status: ok | pending (ingen værdi endnu) | error. Værdien er None når der ikke er en gyldig værdi.
+        `ages=True`: [(værdi, status, alder_ms), ...] — alderen af PLC'ens cache-værdi (None hvis PLC'en ikke sender den)."""
         if not 1 <= count <= EXT_MAX:
             raise ValueError(f"count skal være 1-{EXT_MAX}")
         params: dict[str, Any] = {"count": count}
@@ -242,15 +255,20 @@ class PlcClient:
             raise PlcApiError("Uventet svar fra PLC på /api/ext")
         values: list[Any]
         states: list[Any]
+        age_list: list[Any]
         if count > 1 and isinstance(body.get("values"), list):
             values = body["values"]
             raw_states = body.get("states")
             states = raw_states if isinstance(raw_states, list) else ["ok"] * len(values)
+            raw_ages = body.get("ages_ms")
+            age_list = raw_ages if isinstance(raw_ages, list) else []
         else:
-            values, states = [body.get("value")], [body.get("status", "ok")]
+            values, states, age_list = [body.get("value")], [body.get("status", "ok")], [body.get("age_ms")]
         if len(values) < count or len(states) < len(values):
             raise PlcApiError(f"Uventet svar fra PLC på /api/ext: {len(values)} værdier, forventede {count}")
-        return [(values[i], str(states[i])) for i in range(count)]
+        if not ages:
+            return [(values[i], str(states[i])) for i in range(count)]
+        return [(values[i], str(states[i]), _age(age_list[i] if i < len(age_list) else None)) for i in range(count)]
 
     async def write_ext(self, base: str, kind: str, addr: int, value: Any, datatype: str = "uint",
                         wait_ms: int = 1500, urgent: bool = False) -> str:

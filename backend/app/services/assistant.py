@@ -33,6 +33,7 @@ from .assist_tools import AssistTools, Context, clean
 from .auth import CurrentUser
 from .errors import ServiceError
 from .hwprofile import HwProfileService
+from ..aio import wait_for
 
 log = logging.getLogger("scada.assist")
 
@@ -417,7 +418,7 @@ class AssistantService:
             raise ServiceError(409, "Hjælperen er ikke slået til på denne hardware")
         self.waiting += 1
         try:
-            await asyncio.wait_for(self._sem.acquire(), timeout=timeout + (WARMUP_TIMEOUT_S if self.warming else 0))
+            await wait_for(self._sem.acquire(), timeout=timeout + (WARMUP_TIMEOUT_S if self.warming else 0))
         except asyncio.TimeoutError:
             raise ServiceError(503, "Hjælperen er optaget — prøv igen om lidt") from None
         finally:
@@ -510,7 +511,7 @@ class AssistantService:
             self.waiting += 1
             try:
                 # Varmes modellen op (lige efter en genstart), venter spørgsmålet på det i stedet for at blive afvist
-                await asyncio.wait_for(self._sem.acquire(), timeout=QUEUE_WAIT_S + (WARMUP_TIMEOUT_S if self.warming else 0))
+                await wait_for(self._sem.acquire(), timeout=QUEUE_WAIT_S + (WARMUP_TIMEOUT_S if self.warming else 0))
                 acquired = True
             except asyncio.TimeoutError:
                 yield {"type": "error", "message": "Hjælperen er optaget af andre spørgsmål — prøv igen om lidt"}

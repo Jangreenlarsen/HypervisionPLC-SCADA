@@ -26,6 +26,7 @@ import httpx
 
 from .client import PlcClient
 from .errors import PlcError
+from ..aio import wait_for
 
 log = logging.getLogger(__name__)
 
@@ -205,7 +206,7 @@ class SseListener:
                 self.status = SseState(state="error", message=f"Uventet fejl: {exc}")
             self._addresses_changed.clear()
             try:
-                await asyncio.wait_for(self._addresses_changed.wait(), timeout=delay)
+                await wait_for(self._addresses_changed.wait(), timeout=delay)
             except asyncio.TimeoutError:
                 pass
 

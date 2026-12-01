@@ -16,8 +16,8 @@ På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (
 Åbn **Alarmer**, tryk **Udsæt** ud for en aktiv tag- eller symbolalarm, skriv en begrundelse (mindst 3 tegn) og vælg varighed (15 minutter til 24 timer). Det kræver rollen operatør. Alarmen står under fanen **Udsatte**, hvor **Genindsæt** lægger den tilbage. Når tiden er gået, rejses alarmen igen, hvis den stadig er i alarm; stiger den til et højere niveau, ophæves udsættelsen af sig selv. Kommunikations- og systemalarmer kan ikke udsættes.
 
 ## Værdien er grå, svag eller tonet ned — hvorfor (dårlig kvalitet, kommunikationsfejl, gammel værdi)?
-<!-- kilde: 02-drift#m3-naar-vaerdien-ikke-er-frisk-datakvalitet sha:06611863 -->
-Værdien er ikke frisk: der er kommunikationsfejl til PLC'en, tagget kan ikke læses (dårlig), eller der er endnu ingen værdi (ukendt). Symbolet tones ned, og betjening afvises, til værdien er god igen (dog ikke trykknapper/puls, som kun kræver forbindelsen). Tjek PLC'en under **System › Status**.
+<!-- kilde: 02-drift#m3-naar-vaerdien-ikke-er-frisk-datakvalitet sha:e0067ce8 -->
+Værdien er ikke frisk: der er kommunikationsfejl til PLC'en, en ekstern enheds (RS485/expansion board) værdi er forældet (intet nyt svar i ca. 10 s), tagget kan ikke læses (dårlig), eller der er endnu ingen værdi (ukendt). Symbolet tones ned, og betjening afvises, til værdien er god igen (dog ikke trykknapper/puls, som kun kræver forbindelsen). Tjek PLC'en under **System › Status**.
 
 ## Hvordan sletter jeg flere tags på én gang (fjern tags, oprydning)?
 <!-- kilde: 05-plcer-og-tags#m-tags sha:23ece453 -->
