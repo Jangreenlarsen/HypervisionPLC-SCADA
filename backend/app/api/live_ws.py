@@ -7,6 +7,9 @@ Protokol:
   server → {"type": "plcs", "plcs": {key: {state, message, sse}}}   (ved ændring, tjekkes hvert 2. s)
   server → {"type": "alarms", "summary": {...}, "active": [...]}   (ved abonnement og ved ændring)
   server → {"type": "error", "error": "..."}              (ugyldig besked; ved udløbet session lukkes med 4401)
+  server → {"type": "ping", "ts": <unix-tid>}             (livstegn hvert HEARTBEAT_S s — UI-1: klientens vagt erklærer
+                                                           forbindelsen tabt, hvis intet er kommet i 15 s, fx en halvåben
+                                                           TCP-forbindelse bag en proxy, der aldrig lukkes pænt)
 
 Sessionen gentjekkes hvert `ws_revalidate_s` og ved hver subscribe (BUGS v0.27.0 #4): er den væk (logout, udløbet,
 deaktiveret, rolle/adgangskode ændret), sendes en fejl og forbindelsen lukkes med 4401; er tegningsadgangen ændret,
@@ -28,6 +31,7 @@ from .auth import websocket_user
 router = APIRouter()
 log = logging.getLogger(__name__)
 MAX_TAGS = 2000
+HEARTBEAT_S = 5.0
 
 
 def _plc_summary(manager: Any) -> dict[str, Any]:
@@ -106,10 +110,14 @@ async def live_ws(ws: WebSocket) -> None:
 
     async def sender() -> None:
         last_status: dict[str, Any] | None = None
-        last_check = time.monotonic()
+        last_check = last_ping = time.monotonic()
         await send_alarms()
         while True:
-            delta, alarm_changed = await _next_event(queue, alarm_queue, min(2.0, settings.ws_revalidate_s))
+            delta, alarm_changed = await _next_event(queue, alarm_queue,
+                                                     min(2.0, settings.ws_revalidate_s, HEARTBEAT_S))
+            if time.monotonic() - last_ping >= HEARTBEAT_S:
+                last_ping = time.monotonic()
+                await ws.send_json({"type": "ping", "ts": time.time()})
             if time.monotonic() - last_check >= settings.ws_revalidate_s:
                 last_check = time.monotonic()
                 if not await revalidate():

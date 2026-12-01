@@ -58,4 +58,39 @@ describe('LiveClient', () => {
     expect(values.length).toBe(3);
     c.close();
   });
+
+  it('vagten: intet fra serveren i 15 s (halvåben forbindelse) → tabt, forældet siden sidste data, og ny forbindelse (UI-1)', () => {
+    const status: boolean[] = [];
+    const c = new LiveClient(() => {}, (_p, ok) => status.push(ok));
+    c.subscribe(['A']);
+    const first = FakeWs.last;
+    first.open();
+    first.msg({ type: 'snapshot', values: { A: { value: 1 } } });
+    const dataAt = Date.now();
+    expect(c.staleSince).toBeNull();
+    vi.advanceTimersByTime(10000);
+    first.msg({ type: 'ping', ts: 0 });                    // livstegn holder forbindelsen i live
+    vi.advanceTimersByTime(10000);
+    expect(c.connected).toBe(true);
+    vi.advanceTimersByTime(6000);                          // 16 s uden noget: vagten slår til
+    expect(c.connected).toBe(false);
+    expect(status.at(-1)).toBe(false);
+    expect(c.staleSince).toBe(dataAt + 10000);             // tidspunktet for den sidste besked fra serveren
+    expect(first.onmessage).toBeNull();                    // den gamle forbindelse kan ikke melde noget senere
+    vi.advanceTimersByTime(1100);
+    const second = FakeWs.last;
+    expect(second).not.toBe(first);
+    second.open();
+    second.msg({ type: 'snapshot', values: { A: { value: 2 } } });
+    expect(c.connected).toBe(true);
+    expect(c.staleSince).toBeNull();
+    c.close();
+  });
+
+  it('forældet-tidspunktet sættes kun, når der har været data', () => {
+    const c = new LiveClient(() => {});
+    FakeWs.last.onclose!({ code: 1006 });                  // aldrig forbundet
+    expect(c.staleSince).toBeNull();
+    c.close();
+  });
 });

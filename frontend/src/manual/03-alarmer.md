@@ -20,6 +20,8 @@ En alarm, der ikke er kvitteret, har en **rød streg** i venstre side af rækken
 
 ## Vælg system
 
+Ved fanerne står forbindelsens tilstand: **Live**, når listen opdateres, og **Forældet hh:mm:ss** (rødt; tidspunktet for de sidste data, og listen grå), når forbindelsen til SCADA-serveren er tabt — så er nye alarmer ikke med, før forbindelsen er tilbage (browseren forbinder selv igen).
+
 Har anlægget flere tegninger (systemer), viser listen en kolonne **System**, og ved siden af fanerne kan du vælge et **System** og kun se dets alarmer, både under *Aktive* og *Historik*. En alarm hører til de tegninger, der bruger dens tag, og til tegningens egne symbolalarmer. Sæt derfor en **lampe** (eller et andet symbol) bundet til alarm-tagget på tegningen, så alarmen hører til systemet. Alarmer, der ikke står på nogen tegning, ses under **Uden system**. Alarmer om SCADA-serveren og PLC-forbindelsen vises altid. Kommer du til Alarmer fra en tegning (klokken eller *Gå til Alarmer*), åbner siden med **den tegnings** alarmer; vælg *Alle systemer* for at se alt. Klokken i topbjælken tæller stadig alle alarmer, og **Kvittér alle** kvitterer altid kun de alarmer, der står på listen (med et system valgt: kun det systems alarmer).
 
 ## Kvittér en alarm

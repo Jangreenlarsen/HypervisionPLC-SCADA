@@ -57,6 +57,7 @@
   function ackPlc(key: string): void { acked = new Set([...acked, key]); saveAcked(acked); }
   function unackAll(): void { acked = new Set(); saveAcked(acked); }
   let connected = $state(false);
+  let staleSince = $state<number | null>(null);   // UI-1: tidspunkt for de sidste data, før forbindelsen blev tabt
   let dialog = $state<Dialog | null>(null);
   let symDialog = $state<SymDialog | null>(null);
   let toast = $state<Toast | null>(null);
@@ -209,6 +210,7 @@
     (p, c) => {
       plcs = p;
       connected = c;
+      staleSince = live.staleSince;
       const kept = pruneAcked(acked, p);   // en PLC der er i orden igen: ny fejl vises igen
       if (kept.size !== acked.size) { acked = kept; saveAcked(acked); }
     },
@@ -715,7 +717,7 @@
       out.push({ id: `plc:${key}`, kind: 'error', text: `PLC ${p.name || key}: ${p.message}`,
         action: { label: 'Kvittér', run: () => ackPlc(key), title: "Skjul fejlen her, til PLC'en har været i orden igen (gælder kun denne browser)" } });
     }
-    if (!connected) out.push({ id: 'offline', kind: 'warn', text: 'Forbindelsen til SCADA-serveren er afbrudt — værdierne er ikke opdaterede. Forsøger igen …' });
+    if (!connected) out.push({ id: 'offline', kind: 'warn', text: `Forbindelsen til SCADA-serveren er afbrudt — værdierne er ikke opdaterede${staleSince ? ` (data fra ${staleTime(staleSince)})` : ''}. Forsøger igen …` });
     if (view?.disabled) {
       out.push({ id: 'disabled', kind: 'warn', text: 'Tegningen er deaktiveret — den er offline: ingen live-værdier og ingen betjening. En tekniker kan aktivere den igen under Tegninger.' });
     }
@@ -733,6 +735,9 @@
     }
     return out;
   });
+  // Gråtonen gælder, når der HAR været data (ellers er værdierne allerede 'unknown' og gråtonede pr. element)
+  const stale = $derived(!connected && staleSince !== null && !!view && !view.disabled);
+  const staleTime = (ms: number | null): string => (ms ? new Date(ms).toLocaleTimeString('da-DK') : '');
   const dMeta = $derived(dialog && view ? view.tags[dialog.binding.tag] : undefined);
   const dName = $derived(dialog ? dialog.binding.params.title || dMeta?.description || dialog.binding.tag : '');
   const dLive = $derived(dialog ? lv(dialog.binding.tag) : undefined);
@@ -776,7 +781,7 @@
       <button class="small" onclick={resetView} disabled={zoom <= 1.0001} title="Vis hele tegningen">Tilpas</button>
     </span>
   {/if}
-  <span class="badge {connected ? 'connected' : 'error'}">{connected ? 'Live' : 'Ingen forbindelse'}</span>
+  <span class="badge conn {connected ? 'connected' : 'error'}">{connected ? 'Live' : 'Ingen forbindelse'}</span>
   {#each Object.entries(plcs) as [key, p]}
     <span class="badge {p.state}" title={p.message || p.state}>{p.name || key}: {p.state}{p.sse === 'connected' ? ' · SSE' : ''}</span>
   {/each}
@@ -813,10 +818,16 @@
   <div class="panel">Ingen tegninger endnu. <a href="#drawings">Upload en SVG-tegning</a> for at komme i gang.</div>
 {/if}
 
+<div class="canvas-wrap">
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="canvas" class:zoomed={zoom > 1.0001} class:off={view?.disabled} bind:this={container} onclick={onCanvasClick}
+<div class="canvas" class:zoomed={zoom > 1.0001} class:off={view?.disabled} class:stale={stale} bind:this={container} onclick={onCanvasClick}
   onpointerdown={onPointerDown} onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={onPointerUp}
   onpointerleave={onPointerUp}></div>
+{#if stale}
+  <!-- UI-1 (ISA-101): forældede data må ikke ligne live-data — gråtone og tidspunkt over tegningen (flytter intet) -->
+  <div class="stale-note" role="alert">Ingen forbindelse til SCADA-serveren — data forældet siden <strong>{staleTime(staleSince)}</strong>. Forsøger igen …</div>
+{/if}
+</div>
 {#if panel && zoom > 1.0001}
   <button class="fit-btn" onclick={resetView} title="Vis hele tegningen">Tilpas</button>
 {/if}
@@ -985,7 +996,14 @@
     min-height: 200px;
   }
   .canvas { touch-action: none; } /* knib/træk styres af os, ikke browserens side-zoom */
-  .canvas.off { filter: grayscale(1); opacity: .55; }
+  .canvas.off, .canvas.stale { filter: grayscale(1); opacity: .55; }
+  .canvas-wrap { position: relative; }
+  .toolbar .conn { display: inline-block; width: 8.5rem; text-align: center; }   /* Live ↔ Ingen forbindelse flytter intet */
+  .stale-note {
+    position: absolute; top: .75rem; left: 50%; transform: translateX(-50%); z-index: 5; pointer-events: none;
+    max-width: calc(100% - 2rem); padding: .45rem .8rem; text-align: center;
+    background: #fff8e1; border: 2px solid var(--warn); border-radius: var(--radius); color: var(--text); font-weight: 600;
+  }
   .canvas.zoomed { cursor: grab; }
   .canvas.zoomed:active { cursor: grabbing; }
   .zoom { gap: .25rem; align-items: center; }

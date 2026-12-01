@@ -4,6 +4,18 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.29.0 build 0473] — 2026-12-01 — Manualbilleder med forbindelsesmærket (UI-1)
+
+`frontend/public/manual/overview.png`, `frontend/public/manual/alarmer.png` taget mod demoen på b0472.
+
+## [6.29.0 build 0472] — 2026-12-01 — UI-1 efterjustering: intet flytter sig ved tabt forbindelse
+
+Set på manualbilledet ved 1180 px: Alarmer-badgen (11rem) skubbede *Kvittér alle* ned på en ny linje, og `.badge.error` arvede fejlboksens margin (`.error`), så rækken (og Overview-tegningen) flyttede 1-2 px ved tabt forbindelse. `frontend/src/app.css` (`.badge { margin: 0 }`), `frontend/src/pages/Alarms.svelte` (*Forældet hh:mm:ss*, 8.5rem, rød ramme som box-shadow). Målt mod demoens data: samme placering live og frosset på Overview (1600 px) og Alarmer (1180 px). Manual: `03-alarmer.md`.
+
+## [6.29.0 build 0471] — 2026-12-01 — Tabt forbindelse vises tydeligt (UI-1): livstegn, vagt og "data forældet siden"
+
+Fund F-08, F-09, F-10. `backend/app/api/live_ws.py` (`ping` hvert `HEARTBEAT_S` = 5 s), `frontend/src/lib/live.ts` (vagt: 15 s uden beskeder = tabt, ny forbindelse; `staleSince`; 4401 stopper også vagten), `frontend/src/pages/Overview.svelte` (gråtone + overlay *data forældet siden*, også i driftpanelet; Live-badge med fast bredde), `frontend/src/pages/Alarms.svelte` (badge Live/Forbinder/Forældet siden, gråtonet liste). Tests: `frontend/src/lib/live.test.ts` (vagt, forældet-tidspunkt), `backend/tests/test_alarms.py` (livstegn). Manual: `02-drift.md`, `03-alarmer.md`.
+
 ## [6.28.2 build 0470] — 2026-12-01 — Tid (TID-1): ugeprogrammer og trend-oprydning venter på et pålideligt ur
 
 Fund D-08, P-17, D-15. Ny `app/services/clock.py` (`Clock`: invalid/waiting/unsynced/synced/unknown, gulv = version.json's ændringstid, 5 min frist); `app/services/schedules.py` (venter på uret, `clock_wait` i status, genforsøg på monotont ur), `app/services/trends.py` (oprydning venter, interval på monotont ur; uden NTP rykker oprydningen højst frem med den forløbne tid, ingen oprydning ved nedlukning), `app/storage/trends_db.py` (`newest_ts`), `app/services/health.py` (fejl ved ur før installationen), `deploy/install.sh` (systemd-timesyncd + NTP til, kun når den installeres her; `version.json` kopieres med ændringstid), `deploy/hypervisionplc-scada.service` (`After=time-sync.target`). Tests: ny `tests/test_clock.py`; `tests/conftest.py` (testmaskinens NTP styrer ikke testene). Manual: `12-ugeprogrammer.md`.

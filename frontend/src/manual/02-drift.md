@@ -14,7 +14,7 @@ Er tegningerne sat i et **hierarki** (kapitlet *Tegninger › Overordnet tegning
 
 - **Farver og former** ændrer sig efter værdierne: en pumpe er grøn, når den kører; en tank fyldes; en lampe blinker ved alarm; røret kan vise strømningsretning med løbelys.
 - **Tal og tekst** viser tagets værdi, med den enhed og det antal decimaler teknikeren har valgt (fx *21,5 °C*).
-- **Statuschips** øverst viser, om forbindelsen til serveren er **Live**, og om hver PLC svarer (*HypervisionPLC 10.1.1.30: ok · SSE*). Er forbindelsen væk, vises det tydeligt, og værdierne er ikke friske.
+- **Statuschips** øverst viser, om forbindelsen til serveren er **Live**, og om hver PLC svarer (*HypervisionPLC 10.1.1.30: ok · SSE*). Er forbindelsen væk, vises det tydeligt, og værdierne er ikke friske: **tegningen bliver grå**, og over den står *Ingen forbindelse til SCADA-serveren — data forældet siden hh:mm:ss* (tidspunktet for de sidste data). Serveren sender et livstegn hvert 5. sekund; kommer der intet i 15 sekunder, regnes forbindelsen som tabt, også hvis netværket er faldet ud uden at forbindelsen er lukket (fx bag en proxy). Browseren forbinder selv igen, og tegningen får farver, så snart friske værdier er modtaget. Det samme gælder **driftpanelet**.
 - Værdier uden kontakt til PLC'en vises som **—** eller som tegnet, så du aldrig ser en gammel værdi som om den var ny.
 
 ### Når værdien ikke er frisk (datakvalitet)
