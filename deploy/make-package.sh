@@ -27,8 +27,13 @@ fi
 # låsen fra HEAD (ikke arbejdsmappen): pakken skal passe til det committede
 git show HEAD:backend/requirements.lock > "$WTMP/requirements.lock"
 PY=$PY sh deploy/fetch-wheels.sh "$WTMP/requirements.lock" "$WTMP/wheels"
-git archive --format=tar --prefix=scada/ HEAD > "$OUT"
-tar --force-local -rf "$OUT" --transform 's,^,scada/,' frontend/dist
-tar --force-local -rf "$OUT" -C "$WTMP" --transform 's,^,scada/,' wheels
+# Ét samlet pax-arkiv: hjulenes navne er over 100 tegn, som ustar-formatet fra git archive ikke kan rumme — og tar -r beholder
+# arkivets format. Derfor pakkes alt ud i en mappe og pakkes samlet (git archive bevarer LF og commit-tid, også på version.json).
+mkdir "$WTMP/stage"
+git archive --format=tar --prefix=scada/ HEAD | tar --force-local -xf - -C "$WTMP/stage"
+mkdir -p "$WTMP/stage/scada/frontend"
+cp -rp frontend/dist "$WTMP/stage/scada/frontend/"
+cp -rp "$WTMP/wheels" "$WTMP/stage/scada/"
+tar --force-local --format=pax --owner=0 --group=0 --numeric-owner -cf "$OUT" -C "$WTMP/stage" scada
 echo "Pakke: $OUT ($(wc -c < "$OUT") bytes)"
 command -v sha256sum >/dev/null && sha256sum "$OUT" || true
