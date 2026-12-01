@@ -1,6 +1,5 @@
 """Hjælperen, fase 3 (v4.10.0): beskrivelser til nye tags, forslag til symbolguidens signaler og døgnets alarmer."""
 
-import time
 
 from app.services.assist_setup import UNITS, validate_signals, validate_tags
 from app.services.assist_tools import AssistTools, dur

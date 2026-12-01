@@ -11,6 +11,12 @@ import uvicorn
 
 from mock_plc.app import MockPlcState, create_mock_plc, default_state
 
+import app.services.auth as _auth
+
+# Lav scrypt-omkostning i tests (QA-2): hver oprettelse/login koster ellers ~50 ms CPU. Hashen gemmer selv n/r/p, så
+# verifikationen er uændret; produktionens værdi står i app/services/auth.py og testes ikke her.
+_auth._SCRYPT = {"n": 2**10, "r": 8, "p": 1}
+
 
 @pytest.fixture
 def anyio_backend() -> str:

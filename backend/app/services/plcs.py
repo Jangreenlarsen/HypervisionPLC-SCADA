@@ -24,7 +24,7 @@ def normalize_base_url(url: str) -> str:
     if parts.path or parts.query or parts.fragment:
         raise ServiceError(400, "PLC-adressen må kun være skema, vært og port — uden sti (fx http://192.168.1.100)")
     try:
-        parts.port
+        _ = parts.port   # kaster ValueError ved et ugyldigt portnummer
     except ValueError:
         raise ServiceError(400, f"Ugyldigt portnummer i '{url}'") from None
     return url

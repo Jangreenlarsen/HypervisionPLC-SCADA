@@ -337,7 +337,7 @@
   }
   let treeGroup = $state<SymbolGroup | null>(null);                // gruppens animationer åbnet fra oversigten
   let tags = $state<{ name: string; source: string; unit: string; writable: boolean; plc: string }[]>([]);
-  let ed: ScadaApi | null = null;
+  let ed = $state.raw<ScadaApi | null>(null);   // rå: editor-API'et må ikke gøres til en dyb proxy
   let canvasRef = $state<{ perform(name: string): void } | null>(null);
   let zoomLevel = $state(1);
 

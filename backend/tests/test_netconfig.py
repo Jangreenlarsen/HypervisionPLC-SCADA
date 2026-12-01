@@ -244,6 +244,7 @@ def wait_for_state(tmp, state):
     raise AssertionError(f"tilstanden {state} blev aldrig nået")
 
 
+@pytest.mark.slow
 @needs_sh
 def test_script_afviser_ugyldigt_input_uden_at_roere_nmcli(sandbox):
     tmp, env = sandbox
@@ -290,6 +291,7 @@ def test_script_gendanner_ved_fortryd_uden_varig_aendring(sandbox):
     assert len([c for c in log if "connection modify" in c]) == 1     # kun den midlertidige — intet blev gemt varigt
 
 
+@pytest.mark.slow
 @needs_sh
 def test_script_gendanner_hvis_der_ikke_bekraeftes(sandbox):
     tmp, env = sandbox
@@ -300,6 +302,7 @@ def test_script_gendanner_hvis_der_ikke_bekraeftes(sandbox):
     assert len([c for c in calls(tmp) if "connection modify" in c]) == 1
 
 
+@pytest.mark.slow
 @needs_sh
 def test_script_confirm_s_begraenses_og_oktalfaelden_undgaas(sandbox):
     tmp, env = sandbox

@@ -1,8 +1,6 @@
 """OTA fra GitHub: find nyeste udgivelse, hent og kontrollér pakken, klargør den via det almindelige opdateringsforløb."""
 
 import hashlib
-import json
-from pathlib import Path
 
 import httpx
 import pytest

@@ -342,7 +342,7 @@ def test_import_dos_limits_are_fast():
     css = "a" * 60_000 + "/*" * 2000
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>{css}</style><rect width="1" height="1"/></svg>'
     lib.import_fragment(svg)
-    ids = "".join(f'<rect id="x" width="1" height="1"/>' for _ in range(4000))
+    ids = "".join('<rect id="x" width="1" height="1"/>' for _ in range(4000))
     lib.import_fragment(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{ids}</svg>')
     assert time.monotonic() - t < 5
     many = "".join('<rect id="x" width="1" height="1"/>' for _ in range(lib.MAX_IDS + 1))

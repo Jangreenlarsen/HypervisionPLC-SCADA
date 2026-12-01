@@ -316,7 +316,7 @@ def test_priority_change_on_active_alarm_keeps_ack(api, mock_plc):
     before = len(api.get("/api/alarms/history").json())
     for prio in ("low", "high"):   # både nedgradering og opgradering
         assert api.patch("/api/tags/Temp", json={"alarm_priority": prio}).status_code == 200
-        a = _wait(lambda: (x := _active(api).get("tag:Temp:high")) and x["priority"] == prio and x)
+        a = _wait(lambda: (x := _active(api).get("tag:Temp:high")) and x["priority"] == prio and x)  # noqa: B023 — kaldes straks
         assert a["state"] == "active_ack" and a["acked_by"] == "admin"
     assert len(api.get("/api/alarms/history").json()) == before
 

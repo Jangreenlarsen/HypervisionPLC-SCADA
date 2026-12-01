@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from tests.test_symbols import ADMIN_PW, SVG, TAGS, dec_bin, errors, put
+from tests.test_symbols import ADMIN_PW, SVG, TAGS, dec_bin
 
 V1 = "V1"
 
@@ -297,7 +297,7 @@ def test_concurrent_operation_is_refused(api, mock_plc):
 
 
 def test_operator_needs_drawing_access_and_viewer_cannot_operate(api, mock_plc):
-    did = _setup(api, mock_plc)
+    _setup(api, mock_plc)
     other = api.post("/api/drawings", json={"name": "Andet", "svg": SVG}).json()["drawing"]["id"]
     for name, role, drawings in (("vis", "viewer", None), ("op_b", "operator", [other])):
         body = {"username": name, "role": role, "password": "Hemmelig-123"}

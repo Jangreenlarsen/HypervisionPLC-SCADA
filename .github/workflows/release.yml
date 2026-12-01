@@ -1,5 +1,5 @@
-# Udgivelse: når et versions-tag (fx v3.13.0) pushes, bygges pakken (den samme som OTA-opdateringen bruger) og lægges
-# på GitHub som en Release med kontrolsum. deploy/bootstrap.sh installerer en ny Raspberry Pi fra den nyeste Release.
+# Udgivelse: når et versions-tag (fx v3.13.0) på main pushes, kører hele CI, og den pakke CI har bygget og installeret
+# (den samme som OTA-opdateringen bruger) lægges på GitHub som en Release med kontrolsum. Tagget sættes af /release. deploy/bootstrap.sh installerer en ny Raspberry Pi fra den nyeste Release.
 name: Release
 
 on:
@@ -10,10 +10,23 @@ permissions:
   contents: write   # oprette Release og uploade pakken
 
 jobs:
+  # Hele CI (tests, lint, typecheck, build, installationstest på Debian 12/13) skal bestå før udgivelsen (QA-1)
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tagget skal ligge på main
+        run: |
+          git fetch -q origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::Tagget $GITHUB_REF_NAME peger på et commit, der ikke er på main — udgiv kun fra main"; exit 1; }
 
       - name: Tagget skal passe med version.json
         run: |
@@ -22,22 +35,10 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$V" ] || { echo "::error::Tagget $GITHUB_REF_NAME passer ikke med version.json ($V)"; exit 1; }
           echo "VERSION=$V" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@v4
+      - name: Hent pakken, som CI har testet og installeret
+        uses: actions/download-artifact@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Installér frontend-afhængigheder
-        working-directory: frontend
-        run: npm ci
-
-      - name: Frontend-tests
-        working-directory: frontend
-        run: npm test
-
-      - name: Byg pakken
-        run: sh deploy/make-package.sh
+          name: scada-package
 
       - name: Kontrolsum
         run: for f in scada-*.tar; do sha256sum "$f" > "$f.sha256"; cat "$f.sha256"; done
