@@ -29,7 +29,12 @@ class PlcRateLimited(PlcError):
 
 
 class PlcUnreachable(PlcError):
-    """Netværksfejl/timeout — PLC'en svarer ikke."""
+    """Netværksfejl/timeout — PLC'en svarer ikke. `connect`: der kunne slet ikke oprettes forbindelse (afvist eller
+    connect-timeout) — så er hele PLC'en nede, ikke kun ét langsomt kald (DAT-3)."""
+
+    def __init__(self, message: str, status: int | None = None, *, connect: bool = False):
+        super().__init__(message, status)
+        self.connect = connect
 
 
 class PlcApiError(PlcError):

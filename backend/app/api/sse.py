@@ -9,6 +9,7 @@ før strømmen nåede at starte (baggrundsopgave efter svaret).
 from __future__ import annotations
 
 import asyncio
+from ..aio import wait_for
 import json
 from typing import Any, AsyncIterator, Callable
 
@@ -43,7 +44,7 @@ def sse_response(source: Callable[[], AsyncIterator[dict[str, Any]]],
         try:
             while True:
                 try:
-                    ev = await asyncio.wait_for(queue.get(), timeout=KEEPALIVE_S)
+                    ev = await wait_for(queue.get(), timeout=KEEPALIVE_S)
                 except asyncio.TimeoutError:
                     yield b": venter\n\n"
                     continue

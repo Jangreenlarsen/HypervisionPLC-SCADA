@@ -78,6 +78,7 @@ from .services.symbols import SymbolService
 from .services.migrations import remove_paths, v51_symbols
 from .services.symbol_runtime import SymbolRuntime
 from .services.symbol_operate import SymbolOperateService
+from .aio import wait_for
 from .services.schedules import ScheduleService
 from .services.trends import TrendRecorder
 from .services.live_cache import LiveCache
@@ -272,7 +273,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
                 task = getattr(app.state, "llm_download_task", None)
                 if task is not None:
                     try:
-                        await asyncio.wait_for(task, timeout=20)
+                        await wait_for(task, timeout=20)
                     except (asyncio.TimeoutError, Exception):   # noqa: BLE001
                         pass
             if warm_task is not None:

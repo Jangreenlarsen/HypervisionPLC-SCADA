@@ -25,11 +25,12 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..plc.client import PlcClient, coerce_register, ext_base
-from ..plc.errors import PlcApiError, PlcAuthError, PlcError, PlcForbidden, PlcRateLimited
+from ..plc.errors import PlcApiError, PlcAuthError, PlcError, PlcForbidden, PlcRateLimited, PlcUnreachable
 from ..plc.planner import ExtRange, ReadRange, plan_ext_reads, plan_reads
 from ..plc.sse import SseListener
 from .live_cache import LiveCache, LiveValue
 from .tagsource import CHANNELS, ST_TYPE_MAP, TagSource, apply_scaling, decode_words
+from ..aio import wait_for
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,11 @@ RATE_LIMIT_GRACE_S = 60.0
 # Efter en fejl spørger vi ikke igen med det samme om det samme (skåner en presset PLC): 2 s, 4 s … højst 20 s
 COOL_STEP_S = 2.0
 COOL_MAX_S = 20.0
+
+# En ekstern værdi, PLC'en ikke har fået et nyt svar på i så lang tid, er forældet: vises som kommunikationsfejl med sidste
+# værdi i stedet for som god (DAT-6, fund P-13). Mindst så mange ext-intervaller.
+EXT_STALE_MIN_S = 10.0
+EXT_STALE_INTERVALS = 5
 
 
 @dataclass
@@ -88,6 +94,7 @@ class PlcRuntime:
         error_retry_max: float = 10.0,
         auth_retry_s: float = 60.0,
         rate_limit_grace_s: float = RATE_LIMIT_GRACE_S,
+        ext_stale_s: float | None = None,
         sse_listener: SseListener | None = None,
     ):
         self.key = key
@@ -99,6 +106,7 @@ class PlcRuntime:
         self.error_retry_max = error_retry_max
         self.auth_retry_s = auth_retry_s
         self.rate_limit_grace_s = rate_limit_grace_s
+        self.ext_stale_s = ext_stale_s if ext_stale_s is not None else max(EXT_STALE_MIN_S, EXT_STALE_INTERVALS * ext_interval)
         self._throttled_since: float | None = None
         # (tid, kald i alt) pr. cyklus — så en afvisning kan logges med hvor mange kald vi faktisk sendte
         self._req_samples: collections.deque[tuple[float, int]] = collections.deque(maxlen=400)
@@ -118,6 +126,13 @@ class PlcRuntime:
         # læsning — ellers kunne et nyt og et gammelt ord blandes til et falsk tal (DAT-2, fund P-01)
         self._multi_reg: dict[str, set[int]] = {}
         self._multi_ext: set[tuple[tuple, int]] = set()
+        # Hvornår PLC'en sidst havde et nyt svar for en ekstern adresse (monotonic, korrigeret med PLC'ens `age_ms`) (DAT-6)
+        self._ext_at: dict[tuple[tuple, int], float] = {}
+        # Sekvens pr. adresse for SSE-værdier: et poll-svar, der var undervejs, mens SSE leverede en nyere værdi, må ikke
+        # overskrive den (DAT-5, fund P-08 — ellers flimrer et DI ON-OFF-ON med falske alarmer)
+        self._sse_seq = 0
+        self._sse_mark: dict[str, dict[int, int]] = {}
+        self._sse_ext_mark: dict[tuple[tuple, int], int] = {}
         self._tasks: list[asyncio.Task[None]] = []
         self._partial: dict[str, dict[str, Any]] = {}   # kald der fejler lige nu (vedvarer, til netop det kald lykkes igen)
         self._cool: dict[str, tuple[float, PlcError]] = {}      # kald → (spørg ikke før, sidste fejl)
@@ -213,6 +228,10 @@ class PlcRuntime:
             self.sse.set_addresses(sse_addrs, external=bool(ext_units))
         self._wake.set()
 
+    @property
+    def has_tags(self) -> bool:
+        return bool(self._tags)
+
     def poke(self) -> None:
         """Poll straks (fx efter en skrivning), så Overview viser den nye værdi hurtigt."""
         self._wake.set()
@@ -265,7 +284,7 @@ class PlcRuntime:
                 retry = min(retry * 2, self.error_retry_max)
             self._wake.clear()
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=interval)
+                await wait_for(self._wake.wait(), timeout=interval)
             except asyncio.TimeoutError:
                 pass
 
@@ -324,12 +343,14 @@ class PlcRuntime:
     async def poll_once(self, full: bool = True) -> None:
         """Én cyklus (`full=False`: kun det SSE ikke leverer). Kaster PlcError ved kommunikationsfejl."""
         failures: list[_Failure] = []
-        attempts = [0]
+        attempts = [0, 0, 0]   # forsøgte kald, vellykkede kald, kald uden svar i træk (DAT-3)
         for rng in self._plan_for(full):
+            mark = self._sse_seq
             values = await self._guarded(f"{rng.kind} {rng.start}–{rng.end}", self._names_in(rng.kind, rng.start, rng.end),
                                          lambda rng=rng: self.client.read_bulk(rng.kind, rng.start, rng.count), failures, attempts)
             if values is not None:
-                self._raw[rng.kind].update(values)
+                seen = self._sse_mark.get(rng.kind, {})
+                self._raw[rng.kind].update({a: v for a, v in values.items() if seen.get(a, -1) <= mark})
         logic: dict[int, dict[str, Any]] = {}
         for program_id in sorted(self._programs):
             body = await self._guarded(f"ST-program {program_id}",
@@ -379,7 +400,12 @@ class PlcRuntime:
     async def _guarded(self, what: str, names: list[str], call: Any, failures: list[_Failure], attempts: list[int]) -> Any:
         """Kør ét kald. En fejl isoleres til kaldets tags (og kaldet hvile et øjeblik), så ét langsomt register eller én
         ST-variabel ikke tager hele PLC'en ned. Login-, rettigheds- og rate-fejl rammer alt og kastes videre.
-        Returnerer None, hvis kaldet fejlede."""
+        Returnerer None, hvis kaldet fejlede.
+
+        En død PLC skal opdages på sekunder, ikke efter at hvert kald i cyklussen har ventet sin timeout (DAT-3, fund
+        P-04): har to kald i træk ikke fået svar (også midt i en cyklus), eller kan der slet ikke oprettes forbindelse,
+        før noget er lykkedes i cyklussen, kastes fejlen videre, og hele PLC'en markeres. Et enkelt langsomt kald (eller
+        én afvist forbindelse efter vellykkede kald) isoleres stadig."""
         attempts[0] += 1
         until, last = self._cool.get(what, (0.0, None))
         if last is not None and time.monotonic() < until:
@@ -392,6 +418,10 @@ class PlcRuntime:
         except (PlcAuthError, PlcForbidden, PlcRateLimited):
             raise
         except PlcError as exc:
+            if isinstance(exc, PlcUnreachable):
+                attempts[2] += 1   # kald uden svar i træk siden seneste vellykkede
+                if attempts[2] >= 2 or (exc.connect and attempts[1] == 0):
+                    raise
             n = self._fails.get(what, 0) + 1
             self._fails[what] = n
             self._cool[what] = (time.monotonic() + min(COOL_STEP_S * n, COOL_MAX_S), exc)
@@ -400,6 +430,8 @@ class PlcRuntime:
             self._partial[what] = {"message": exc.message, "tags": len(names)}
             return None
         dt = time.monotonic() - t0
+        attempts[1] += 1
+        attempts[2] = 0
         self._fails.pop(what, None)
         self._cool.pop(what, None)
         self._partial.pop(what, None)
@@ -422,25 +454,33 @@ class PlcRuntime:
             async def call(rng: ExtRange = rng, src: TagSource = src) -> Any:
                 try:
                     return await self.client.read_ext(ext_base(src), rng.kind, rng.start, rng.count, max_age_ms=max_age,
-                                                      prio="high" if rng.high else None)
+                                                      prio="high" if rng.high else None, ages=True)
                 except PlcApiError as exc:
                     return exc   # PLC'en svarede med en fejl for netop dette område: markeres nedenfor
             names = self._names_in(rng.kind, rng.start, rng.start + rng.count - 1, group=rng.group)
             what = f"ekstern {':'.join(str(x) for x in rng.group[:4] if x is not None)} {rng.start}–{rng.start + rng.count - 1}"
+            mark = self._sse_seq
             items = await self._guarded(what, names, call, failures, attempts)
             if items is None:
                 continue
+            got = time.monotonic()
             if isinstance(items, PlcApiError):
                 for i in range(rng.count):
                     self._ext_raw[(rng.group, rng.start + i)] = (None, "error", items.message)
                 self._partial[what] = {"message": items.message, "tags": len(names)}   # PLC'en svarede med en fejl for området
                 continue
-            for i, (value, state) in enumerate(items):
+            for i, item in enumerate(items):
+                value, state = item[0], item[1]
+                age = item[2] if len(item) > 2 else None
                 key = (rng.group, rng.start + i)
+                if self._sse_ext_mark.get(key, -1) > mark:
+                    continue  # SSE leverede en nyere værdi, mens kaldet var undervejs (DAT-5)
                 old = self._ext_raw.get(key)
                 if state == "pending" and old is not None and old[1] == "ok":
-                    continue  # behold sidste kendte værdi, til slaven har svaret igen
+                    continue  # behold sidste kendte værdi, til slaven har svaret igen — men den ældes (DAT-6)
                 self._ext_raw[key] = (value, state, "")
+                if state == "ok":
+                    self._ext_at[key] = got - (age / 1000.0 if age is not None else 0.0)
 
     def _on_sse_ext(self, data: dict[str, Any]) -> None:
         """En ny værdi i PLC'ens Modbus-cache (SSE `ext`, v0.90.0) — samme regler som pollingen: "pending" beholder sidst
@@ -473,7 +513,11 @@ class PlcRuntime:
             override = {key: entry}
         else:
             self._ext_raw[key] = entry
+            self._sse_seq += 1
+            self._sse_ext_mark[key] = self._sse_seq
             override = None
+        if entry[1] == "ok":
+            self._ext_at[key] = time.monotonic()   # slaven har svaret nu — også for et ord i et tag over flere ord
         if single:
             now = time.time()
             self.cache.update({t.name: self._ext_value(t, now, override) for t in single})
@@ -483,6 +527,8 @@ class PlcRuntime:
         override = {addr: value} if addr in self._multi_reg.get(kind, ()) else None
         if override is None:
             self._raw[kind][addr] = value
+            self._sse_seq += 1
+            self._sse_mark.setdefault(kind, {})[addr] = self._sse_seq
         # Kun PLC'ens egne registre — eksterne værdier kommer som `ext` (ovenfor), og et eksternt tag med samme
         # type/adresse (fx plc1:mbx:1:D:1:coil:0 vs. plc1:coil:0) må ikke overskrives (v0.25.1)
         affected = [t for t in self._tags if t.source.is_register and t.source.kind == kind
@@ -539,8 +585,16 @@ class PlcRuntime:
             words = [coerce_register(v, src.device) for v, _, _ in entries]  # type: ignore[misc]
         except PlcApiError as exc:
             return LiveValue(quality="bad", ts=now, error=str(exc))
-        value = decode_words(words, src.datatype)  # type: ignore[arg-type]
-        return LiveValue(value=apply_scaling(value, tag.scale, tag.offset), quality="good", ts=now)
+        value = apply_scaling(decode_words(words, src.datatype), tag.scale, tag.offset)  # type: ignore[arg-type]
+        seen = [self._ext_at.get((src.ext_group, a)) for a in range(src.addr, src.addr + src.words)]  # type: ignore[arg-type]
+        known = [t for t in seen if t is not None]
+        if known:   # et ord uden tidsstempel (kan kun ske i overgange) tæller ikke som friskt; det ældste ord afgør
+            age = time.monotonic() - min(known)
+            if age > self.ext_stale_s:
+                # PLC'en har ikke fået et nyt svar fra slaven længe: sidste værdi vises, men ikke som god (DAT-6)
+                return LiveValue(value=value, quality="comm_error", ts=now,
+                                 error=f"Forældet: seneste svar fra {src.device} er {age:.0f} s gammelt")
+        return LiveValue(value=value, quality="good", ts=now)
 
 
 def _group_source(group: tuple) -> TagSource:

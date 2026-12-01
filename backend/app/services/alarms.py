@@ -37,6 +37,7 @@ from .errors import ServiceError
 from .live_cache import LiveValue
 from .manager import PlcManager
 from .schedule_engine import TZ
+from ..aio import wait_for
 
 log = logging.getLogger(__name__)
 
@@ -167,7 +168,7 @@ class AlarmService:
         try:
             while True:
                 try:
-                    await asyncio.wait_for(queue.get(), timeout=self.tick_s)
+                    await wait_for(queue.get(), timeout=self.tick_s)
                     while not queue.empty():  # saml en byge af ændringer til én evaluering
                         queue.get_nowait()
                 except asyncio.TimeoutError:
@@ -220,10 +221,17 @@ class AlarmService:
                 desired[c.key] = c
 
         seen: set[str] = set()
+        held: set[str] = set()   # COMM-alarmer for PLC'er, hvis tilstand endnu ikke er afgjort: røres ikke (DAT-4)
         for plc in self.db.list_plcs():
             if not plc["enabled"]:
                 continue
             st = self.manager.status(plc["key"])
+            if st.get("settling"):
+                for key in (f"plc:{plc['key']}:comm", f"plc:{plc['key']}:partial"):
+                    held.add(key)
+                    if key in self._comm_since:
+                        seen.add(key)
+                continue
             for key, message in self._comm_problems(plc, st):
                 seen.add(key)
                 since = self._comm_since.setdefault(key, now)
@@ -262,7 +270,7 @@ class AlarmService:
         keys = set(self.state) | set(desired) | set(self._pending)
         for key in keys:
             existing = self.state.get(key)
-            if existing and existing["tag"] in frozen:
+            if key in held or (existing and existing["tag"] in frozen):
                 continue
             cond = desired.get(key)
             active = existing is not None and existing["state"] in ("active_unack", "active_ack")

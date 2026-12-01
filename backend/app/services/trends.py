@@ -19,6 +19,7 @@ from typing import Any
 from ..storage.trends_db import TrendDatabase
 from .live_cache import LiveValue
 from .manager import PlcManager
+from ..aio import wait_for
 
 log = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ class TrendRecorder:
             while True:
                 timeout = max(0.0, next_flush - time.monotonic())
                 try:
-                    delta = await asyncio.wait_for(queue.get(), timeout=timeout)
+                    delta = await wait_for(queue.get(), timeout=timeout)
                     for name in delta:
                         self.offer(name, self.manager.cache.get(name))
                 except asyncio.TimeoutError:

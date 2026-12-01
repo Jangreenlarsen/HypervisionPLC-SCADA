@@ -127,7 +127,7 @@ class StubClient:
         self.answers = answers
         self.calls = []
 
-    async def read_ext(self, base, kind, start, count, *, max_age_ms=None, wait_ms=None, prio=None):
+    async def read_ext(self, base, kind, start, count, *, max_age_ms=None, wait_ms=None, prio=None, ages=False):
         self.calls.append((base, kind, start, count, max_age_ms))
         self.prios = getattr(self, "prios", []) + [(start, count, prio)]
         a = self.answers[(base, kind, start)]

@@ -21,6 +21,7 @@ from .auth import CurrentUser
 from .errors import ServiceError
 from .schedule_engine import DAY_NAMES, TZ, changes, desired, parse_hhmm, program_from, week_segments
 from .tagsource import TagSourceError, parse_source
+from ..aio import wait_for
 
 log = logging.getLogger(__name__)
 TICK_S = 15.0
@@ -314,6 +315,6 @@ class ScheduleService:
                 log.exception("Ugeprogrammer: gennemløb fejlede")
             self._wake.clear()
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=TICK_S)
+                await wait_for(self._wake.wait(), timeout=TICK_S)
             except asyncio.TimeoutError:
                 pass

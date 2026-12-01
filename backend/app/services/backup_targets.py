@@ -35,6 +35,7 @@ import httpx
 from . import sysconfig
 from .errors import ServiceError
 from .schedule_engine import TZ
+from ..aio import wait_for
 
 log = logging.getLogger(__name__)
 
@@ -909,7 +910,7 @@ class BackupScheduler:
             self._wake.clear()
             if not self._force:
                 try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=delay)
+                    await wait_for(self._wake.wait(), timeout=delay)
                     if not self._force:
                         continue                                    # tidsplanen er ændret → regn forfaldstiden ud igen
                 except TimeoutError:

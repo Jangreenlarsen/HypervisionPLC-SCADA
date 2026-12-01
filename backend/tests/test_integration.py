@@ -303,6 +303,8 @@ def test_openapi_describes_only_the_integration_api(api):
 def test_values_never_expose_plc_error_text(api):
     from app.services.live_cache import LiveValue
     key, _ = make_key(api)
+    for rt in api.app.state.manager.runtimes.values():   # pollingen må ikke overskrive testværdien undervejs
+        rt._publish = lambda *a, **k: None
     api.app.state.cache.update({"tank_niveau": LiveValue(value=None, quality="comm_error", ts=time.time(), error="ConnectError: http://10.1.1.30/api fejlede")})
     r = get(api, "/values?tags=tank_niveau", key)
     e = r.json()["values"]["tank_niveau"]
