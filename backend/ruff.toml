@@ -1,6 +1,6 @@
 # QA-4 (analysen 2026-11-29): Python-lint. Regelsættet fanger rigtige fejl (ubrugte/skyggede navne, løkkevariabler i
 # closures, assert på brede undtagelser) — ikke stil. Kør: `.venv/Scripts/python.exe -m ruff check` (fra backend/).
-target-version = "py311"
+target-version = "py313"
 line-length = 130
 extend-exclude = [".venv"]
 

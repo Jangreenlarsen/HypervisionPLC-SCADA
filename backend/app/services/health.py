@@ -132,6 +132,29 @@ def read_tls(state_dir: Path, now: float | None = None) -> dict[str, Any] | None
             "fingerprint": raw.get("fingerprint", ""), "not_after_ts": expires, "days_left": int((expires - now) // 86400)}
 
 
+def check_db_integrity(db_path: Path) -> dict[str, Any]:
+    """`PRAGMA quick_check` på scada.db efter opstart (DRI-1, køres i en tråd) → {"ok", "detail", "ts"}.
+
+    ok=False ("beskadiget", logges kritisk): quick_check svarer andet end "ok", eller SQLite afviser selve filen som skadet
+    (DatabaseError: "file is not a database", "malformed"). ok=None (advarsel): tjekket kunne ikke køres (låst, ingen adgang, I/O) —
+    det siger intet om skade. Vises på System › Status (assess); tjenesten kører videre (en automatisk gendannelse er farligere)."""
+    from ..storage.db import quick_check
+    t0 = time.monotonic()
+    try:
+        res = quick_check(db_path)
+    except (sqlite3.OperationalError, OSError) as exc:
+        log.warning("Databasens integritet kunne ikke kontrolleres (quick_check): %s", exc)
+        return {"ok": None, "detail": f"tjekket kunne ikke køres: {exc}"[:300], "ts": time.time()}
+    except sqlite3.DatabaseError as exc:
+        res = f"SQLite afviser filen: {exc}"
+    ok = res == "ok"
+    if ok:
+        log.info("Databasen er hel (quick_check på %.1f s)", time.monotonic() - t0)
+    else:
+        log.critical("DATABASEN ER BESKADIGET (quick_check): %s — gendan en backup (System › Backup eller scada-tool backup restore)", res)
+    return {"ok": ok, "detail": "" if ok else res[:300], "ts": time.time()}
+
+
 def _problem(level: str, area: str, message: str, code: str | None = None) -> dict[str, str]:
     """`code` identificerer problemet (bruges som alarmnøgle `sys:<code>`); standard = området."""
     return {"level": level, "area": area, "message": message, "code": code or area}
@@ -169,6 +192,13 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
         problems.append(_problem("error", "database", f"Databasen svarer ikke: {d['db'].get('error', '')}"))
     elif db_s is not None and db_s >= DB_WARN_S:
         problems.append(_problem("warn", "database", f"Databasen er langsom ({db_s * 1000:.0f} ms)"))
+    integ = d.get("db_integrity")
+    if integ is not None and integ.get("ok") is False:
+        problems.append(_problem("error", "database", f"Databasen er beskadiget (quick_check ved opstart): {integ.get('detail') or 'ukendt fejl'}"
+                                                      " — gendan en backup (System › Backup eller scada-tool backup restore)", "db_integrity"))
+    elif integ is not None and integ.get("ok") is None:
+        problems.append(_problem("warn", "database", f"Databasens integritet kunne ikke kontrolleres ved opstart ({integ.get('detail') or 'ukendt'})"
+                                                     " — prøv igen med en genstart af tjenesten, eller kør 'scada-tool check'", "db_integrity"))
 
     disk = d.get("disk")
     if disk:
@@ -299,6 +329,7 @@ class HealthService:
         return {
             "now": now, "started": self.started, "uptime_s": round(now - self.started),
             "version": read_version(), "plcs": plcs,
+            "db_integrity": getattr(state, "db_integrity", None),       # quick_check ved opstart (DRI-1)
             "loop": {"lag_last_s": round(self.lag_last, 4), "lag_max_s": self.lag_max(lag_window_s)},
             "ws_clients": self.ws_clients, "alarms": state.alarm_service.summary(None),
             "trends": self._trends(state),

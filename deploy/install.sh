@@ -4,19 +4,36 @@
 #   sh deploy/install.sh [--with-mock-plc] [--with-nginx <hostnavn> [ip]] [--update] [--hw <profil>]
 # --hw: hardwareprofil (pi4, lille, pi5, vm-8, vm-16, vm-32) — afgør om LLM-hjælperen kan slås til. Uden: foreslås ud fra maskinen
 #       og kan rettes under System › Hjælper.
-# --update: bruges af OTA-opdateringen — springer apt og pip-opgradering over (virker uden internet når alt er installeret).
+# --update: bruges af OTA-opdateringen — springer apt over (virker uden internet: bibliotekerne installeres fra hjulene i pakken).
 # --with-nginx: nginx med TLS foran SCADA (selvsigneret certifikat hvis intet findes) og Secure-cookie.
 #
-# - kode:  /opt/hypervisionplc-scada (erstattes ved hver installation)
+# Kræver Debian 13 (trixie) / Raspberry Pi OS trixie, 64-bit, med Python 3.13 — ellers afvises installationen, FØR noget røres.
+#
+# - kode:  /opt/hypervisionplc-scada → symlink til /opt/hypervisionplc-scada-releases/<version>-b<build> (DRI-1). Hver version bygges
+#          færdig i sin egen mappe (kode + venv fra hjulene i pakken + compileall), mens den gamle kører; først derefter skiftes
+#          symlinket atomisk. `previous` i release-mappen peger på den forrige version (tilbagerulning). Der beholdes 2 versioner.
+#          `.ok` i en release-mappe = versionen har svaret på /api/health (skrives af opdateringshjælperen, ellers af install.sh).
 # - data:  /var/lib/hypervisionplc-scada (bevares: database + secrets.json)
 # - konfig: /etc/hypervisionplc-scada.env (oprettes kun hvis den ikke findes)
+#
+# Kaldt af den nye opdateringshjælper (SCADA_OTA_HELPER=2) gør install.sh ikke selv sundhedstjek, .ok og oprydning — det gør hjælperen.
+# Exit 3: platformen eller pakken understøttes ikke; exit 4: for lidt diskplads. I begge tilfælde er intet ændret.
 set -eu
 export PATH="/usr/local/sbin:/usr/sbin:/sbin:$PATH"
 
 APP=/opt/hypervisionplc-scada
+REL=/opt/hypervisionplc-scada-releases
 DATA=/var/lib/hypervisionplc-scada
 ENVFILE=/etc/hypervisionplc-scada.env
 SRC=$(cd "$(dirname "$0")/.." && pwd)
+OTA_HELPER=${SCADA_OTA_HELPER:-}
+MIN_FREE_KB=1048576          # 1 GB ledig på /opt før en ny version bygges (to versioner + en under opbygning)
+HEALTH_WAIT_S=240
+STABLE_S=15                  # to sunde svar med så mange sekunder imellem, før en version godkendes (.ok)
+# Kun til test (CI): grænserne kan sættes i root's eget miljø — systemd-enhederne sætter dem aldrig
+case "${SCADA_MIN_FREE_KB:-}" in ''|*[!0-9]*) ;; *) MIN_FREE_KB=$SCADA_MIN_FREE_KB ;; esac
+case "${SCADA_HEALTH_WAIT_S:-}" in ''|*[!0-9]*) ;; *) HEALTH_WAIT_S=$SCADA_HEALTH_WAIT_S ;; esac
+case "${SCADA_STABLE_S:-}" in ''|*[!0-9]*) ;; *) STABLE_S=$SCADA_STABLE_S ;; esac
 WITH_MOCK=0
 UPDATE=0
 NGINX_HOST=""
@@ -35,9 +52,167 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# ---------------------------------------------------------------- platformtjek FØRST: intet er rørt, hvis maskinen ikke passer
+refuse() { echo "FEJL: $*" >&2; echo "Intet er ændret." >&2; exit 3; }
+echo "== Platform"
+case "$(uname -m)" in
+    x86_64|aarch64) ;;
+    *) refuse "Arkitekturen $(uname -m) understøttes ikke — SCADA kræver 64-bit (x86_64 eller aarch64, fx Raspberry Pi OS Lite 64-bit)." ;;
+esac
+# En 64-bit kerne med 32-bit styresystem (fx Raspberry Pi OS 32-bit på en Pi 4/5) melder aarch64 i uname — pakkearkitekturen afgør
+DARCH=$(dpkg --print-architecture 2>/dev/null || echo "")
+case "$DARCH" in
+    amd64|arm64|"") ;;
+    *) refuse "Styresystemet er $DARCH (32-bit) — SCADA kræver et 64-bit styresystem (amd64 eller arm64, fx Raspberry Pi OS Lite 64-bit)." ;;
+esac
+if command -v python3 >/dev/null 2>&1; then
+    PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "ukendt")
+    [ "$PYV" = "3.13" ] || refuse "Python $PYV er installeret — SCADA kræver Python 3.13 (Debian 13 trixie / Raspberry Pi OS trixie). Debian 12 (bookworm) understøttes ikke længere: opgradér styresystemet først."
+elif [ "$UPDATE" -eq 1 ]; then
+    refuse "python3 findes ikke — SCADA kræver Python 3.13 (Debian 13 trixie / Raspberry Pi OS trixie)."
+else
+    CODENAME=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -n 1)
+    [ "$CODENAME" = trixie ] || refuse "Styresystemet er '${CODENAME:-ukendt}' — SCADA kræver Debian 13 (trixie) / Raspberry Pi OS trixie med Python 3.13."
+fi
+[ -f "$SRC/backend/requirements.lock" ] || refuse "Pakken mangler backend/requirements.lock (de låste biblioteker)."
+if [ -d "$SRC/wheels" ]; then
+    WHEELS=1
+elif [ "$UPDATE" -eq 1 ]; then
+    refuse "Pakken mangler wheels/ (bibliotekerne til installation uden internet) — byg den med deploy/make-package.sh."
+else
+    WHEELS=0         # fx en git-kopi: de låste versioner hentes fra PyPI (stadig kontrolleret mod SHA256 i låsefilen)
+fi
+
 if [ "$(id -u)" -ne 0 ]; then
     echo "Skal køres som root" >&2
     exit 1
+fi
+
+# ---------------------------------------------------------------- release-mapper (DRI-1)
+# Navnene kommer fra root-ejede version.json (pakken er kontrolleret af hjælperen) og valideres alligevel med et fast mønster.
+# >>> releases (blokken testes for sig: .github/ci/ota-test.sh og lokalt i WSL)
+NAME_RE='^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(\.[0-9]{1,4})?-b[0-9]{1,6}(\.r[0-9]{1,2})?$'
+valid_name() { printf '%s\n' "$1" | grep -Eq "$NAME_RE"; }
+# version.json → <version>-b<build> (tomt, hvis den ikke kan læses eller har et ugyldigt format)
+name_from() {
+    v=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1)
+    b=$(sed -n 's/.*"build": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1)
+    if printf '%s\n' "$v-b$b" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(\.[0-9]{1,4})?-b[0-9]{1,6}$'; then printf '%s' "$v-b$b"; fi
+    return 0
+}
+# Release-navnet et symlink peger på — kun et gyldigt navn på en rigtig mappe i $REL, ellers tomt
+link_name() {
+    if [ -L "$1" ]; then
+        n=$(readlink "$1"); n=${n##*/}
+        if valid_name "$n" && [ -d "$REL/$n" ] && [ ! -L "$REL/$n" ]; then printf '%s' "$n"; fi
+    fi
+    return 0
+}
+# Atomisk skift: nyt symlink ved siden af, derefter rename(2) oven på det gamle
+switch_app() { ln -sfn "$REL/$1" "$APP.lnk" && mv -T "$APP.lnk" "$APP"; }
+set_previous() { ln -sfn "$1" "$REL/.previous.lnk" && mv -T "$REL/.previous.lnk" "$REL/previous"; }
+# Ryd gamle versioner: aldrig den aktuelle, den forrige eller $1 (den der bygges)
+prune_releases() {
+    keep_c=$(link_name "$APP"); keep_p=$(link_name "$REL/previous")
+    for d in "$REL"/*; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        n=${d##*/}
+        valid_name "$n" || continue
+        [ "$n" = "$keep_c" ] || [ "$n" = "$keep_p" ] || [ "$n" = "${1:-}" ] && continue
+        echo "Rydder gammel version $n"
+        rm -rf "$d"
+    done
+    return 0
+}
+# 0 hvis tjenesten svarer på /api/health og melder version og build
+health() {
+    PORT=$(sed -n 's/^SCADA_PORT=//p' "$ENVFILE" 2>/dev/null | head -n 1)
+    "$REL/$NEW/venv/bin/python" -E - "${PORT:-8000}" "$1" "$2" <<'PY'
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/health", timeout=3) as r:
+        data = json.load(r)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if data.get("status") == "ok" and data.get("version") == sys.argv[2] and data.get("build") == sys.argv[3] else 1)
+PY
+}
+# Skiftet (tjenesten er stoppet): overgang fra en almindelig programmappe, previous, derefter symlinket
+SWITCHED=0; FINISHED=0; OLD=""
+do_switch() {
+    OLD=$CUR
+    if [ -n "$LEGACY" ]; then
+        # Overgang fra en almindelig programmappe (før v6.30.0): den kørende version bliver release-mappe nr. 1. Den har kørt og er
+        # godkendt — .ok skrives FØR flytningen, så genopretningen finder den, hvis strømmen går mellem mv og symlinket.
+        echo "Overgang: $APP flyttes til $REL/$LEGACY"
+        : > "$APP/.ok"
+        sync
+        mv -T "$APP" "$REL/$LEGACY"
+        OLD=$LEGACY
+    fi
+    sync                                   # den nye version skal ligge på disken, før symlinket peger på den
+    if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then set_previous "$OLD"; fi
+    switch_app "$NEW"
+    SWITCHED=1
+    sync
+    echo "Aktuel version: $NEW${OLD:+ (forrige: $OLD)}"
+}
+# EXIT-fælde: fejler noget efter skiftet (også et manglende svar fra den nye version), og står den NYE opdateringshjælper ikke bag
+# os (manuel kørsel, eller overgangen, hvor den GAMLE hjælper kalder os), skifter install.sh selv tilbage til den forrige version og
+# fjerner den nye release-mappe. Så rammer den gamle hjælpers tilbagerulning (kopien i $APP.prev ind i $APP) den gamle version
+# (samme kode — harmløst), og den nye release-mappe blandes aldrig med gammel kode. Med den nye hjælper ruller den selv tilbage.
+revert_switch() {
+    rc=$?
+    trap - EXIT
+    if [ "$SWITCHED" -eq 1 ] && [ "$FINISHED" -eq 0 ] && [ "$OTA_HELPER" != 2 ] && [ -n "$OLD" ] && [ -d "$REL/$OLD" ]; then
+        set +e
+        echo "FEJL: installationen af $NEW fejlede efter skiftet — skifter tilbage til $OLD" >&2
+        systemctl stop hypervisionplc-scada 2>/dev/null
+        switch_app "$OLD"
+        if [ -n "$PREV" ] && [ "$PREV" != "$OLD" ] && [ -d "$REL/$PREV" ]; then set_previous "$PREV"; else rm -f "$REL/previous"; fi
+        sync
+        [ -f "$REL/$NEW/.ok" ] || rm -rf "${REL:?}/$NEW"
+        systemctl restart hypervisionplc-scada 2>/dev/null
+        echo "Aktuel version: $OLD — $NEW er fjernet" >&2
+        [ "$rc" -ne 0 ] || rc=1
+    fi
+    exit "$rc"
+}
+# <<< releases
+
+NEWV=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$SRC/version.json" | head -n 1)
+NEWB=$(sed -n 's/.*"build": *"\([^"]*\)".*/\1/p' "$SRC/version.json" | head -n 1)
+BASE=$(name_from "$SRC/version.json")
+[ -n "$BASE" ] || refuse "version.json i pakken har et ugyldigt format."
+[ ! -e "$APP" ] || [ -L "$APP" ] || [ -d "$APP" ] || refuse "$APP findes, men er hverken en mappe eller et symlink."
+[ ! -L "$REL" ] || refuse "$REL er et symlink."
+install -d -o root -g root -m 0755 "$REL"
+CUR=$(link_name "$APP")
+PREV=$(link_name "$REL/previous")
+LEGACY=""            # navnet, en almindelig programmappe (fra før v6.30.0) får i $REL ved overgangen
+if [ -d "$APP" ] && [ ! -L "$APP" ]; then
+    LEGACY=$(name_from "$APP/version.json")
+    LEGACY=${LEGACY:-0.0.0-b0}
+fi
+# Navnet på den nye version: <version>-b<build>; er det den aktuelle/forrige/den gamle mappe (geninstallation), så .r1, .r2 …
+NEW=$BASE
+i=0
+while [ "$NEW" = "$CUR" ] || [ "$NEW" = "$PREV" ] || [ "$NEW" = "$LEGACY" ]; do
+    i=$((i + 1))
+    [ "$i" -le 99 ] || refuse "Ingen ledige navne til $BASE i $REL."
+    NEW="$BASE.r$i"
+done
+if [ -n "$LEGACY" ]; then         # også den gamle mappes navn skal være frit (en rest fra et afbrudt forsøg ryddes)
+    [ "$LEGACY" = "$CUR" ] || [ "$LEGACY" = "$PREV" ] || rm -rf "${REL:?}/$LEGACY"
+fi
+
+echo "== Plads"
+prune_releases ""
+FREE_KB=$(df -Pk "$REL" 2>/dev/null | awk 'NR == 2 { print $4 }')
+if [ -n "$FREE_KB" ] && [ "$FREE_KB" -lt "$MIN_FREE_KB" ]; then
+    echo "FEJL: kun $((FREE_KB / 1024)) MB ledig på /opt — der skal være mindst 1 GB til en ny version. Ryd op (scada-maint status) og prøv igen." >&2
+    echo "Intet er ændret." >&2
+    exit 4
 fi
 
 echo "== Pakker"
@@ -47,6 +222,8 @@ else
     apt-get update -qq
     apt-get install -y -qq python3 python3-venv libgomp1 >/dev/null   # libgomp1: OpenMP til LLM-hjælperen (llama-server)
 fi
+PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "ukendt")
+[ "$PYV" = "3.13" ] || refuse "Python $PYV efter installationen af pakkerne — SCADA kræver Python 3.13."
 
 # LLM-hjælperens llama-server kræver OpenMP (libgomp1). Ved OTA (--update) kun hvis den mangler, og uden at fejle offline
 if [ "$UPDATE" -eq 1 ] && ! dpkg -s libgomp1 >/dev/null 2>&1; then
@@ -97,27 +274,35 @@ scada_marker() { as_scada sh -c '[ -e "$1" ] || : > "$1"' sh "$1"; }
 scada_write() { as_scada sh -c 'rm -f -- "$1" && cat > "$1"' sh "$1"; }
 # <<< as_scada
 
-echo "== Kode"
-rm -rf "$APP.new"
-mkdir -p "$APP.new"
-cp -r "$SRC/backend" "$SRC/LICENSE" "$APP.new/"
-cp -p "$SRC/version.json" "$APP.new/"   # -p: ændringstiden er urvagtens gulv (clock.py) — byggetid, ikke serverens ur nu
-[ -d "$SRC/frontend/dist" ] && mkdir -p "$APP.new/frontend" && cp -r "$SRC/frontend/dist" "$APP.new/frontend/"
+echo "== Kode ($NEW i $REL — den kørende version røres ikke)"
+# Bygges direkte under sit endelige navn (venv'ets stier må ikke flyttes bagefter). Intet peger på mappen før skiftet nedenfor,
+# og uden .ok bliver en halvfærdig mappe aldrig valgt af genopretningen — den ryddes ved næste installation.
+R="$REL/$NEW"
+rm -rf "$R"
+mkdir -p "$R"
+cp -r "$SRC/backend" "$SRC/LICENSE" "$R/"
+cp -p "$SRC/version.json" "$R/"   # -p: ændringstiden er urvagtens gulv (clock.py) — byggetid, ikke serverens ur nu
+if [ -d "$SRC/frontend/dist" ]; then mkdir -p "$R/frontend" && cp -r "$SRC/frontend/dist" "$R/frontend/"; fi
 # Manualens markdown: hjælperens viden (services/assist_knowledge.py) — selve manualen i UI'et ligger i dist
-[ -d "$SRC/frontend/src/manual" ] && mkdir -p "$APP.new/frontend" && cp -r "$SRC/frontend/src/manual" "$APP.new/frontend/"
+if [ -d "$SRC/frontend/src/manual" ]; then mkdir -p "$R/frontend" && cp -r "$SRC/frontend/src/manual" "$R/frontend/"; fi
 # LLM-kataloget (System › Hjælper: varianter og deres GitHub-udgivelser, services/llm_catalog.py)
-[ -f "$SRC/deploy/llm-models.json" ] && cp "$SRC/deploy/llm-models.json" "$APP.new/"
-rm -rf "$APP.new/backend/.venv" "$APP.new/backend/tests" "$APP.new/backend/.pytest_cache"
-find "$APP.new" -name __pycache__ -type d -prune -exec rm -rf {} +
-if [ -d "$APP/venv" ]; then mv "$APP/venv" "$APP.new/venv"; fi
-rm -rf "$APP"
-mv "$APP.new" "$APP"
-chown -R root:root "$APP"
+if [ -f "$SRC/deploy/llm-models.json" ]; then cp "$SRC/deploy/llm-models.json" "$R/"; fi
+rm -rf "$R/backend/.venv" "$R/backend/tests" "$R/backend/.pytest_cache"
+find "$R" -name __pycache__ -type d -prune -exec rm -rf {} +
 
-echo "== Python-miljø"
-[ -d "$APP/venv" ] || python3 -m venv "$APP/venv"
-[ "$UPDATE" -eq 1 ] || "$APP/venv/bin/pip" install -q --upgrade pip
-"$APP/venv/bin/pip" install -q --disable-pip-version-check -r "$APP/backend/requirements.txt"
+echo "== Python-miljø (låste biblioteker, SIK-8)"
+python3 -m venv "$R/venv"
+if [ "$WHEELS" -eq 1 ]; then
+    # offline og kun præcis de testede filer: --no-index (intet net), --require-hashes (SHA256 fra låsefilen)
+    "$R/venv/bin/python" -m pip install -q --disable-pip-version-check --no-index --find-links "$SRC/wheels" \
+        --require-hashes -r "$SRC/backend/requirements.lock"
+else
+    "$R/venv/bin/python" -m pip install -q --disable-pip-version-check --require-hashes -r "$SRC/backend/requirements.lock"
+fi
+"$R/venv/bin/python" -m pip check
+"$R/venv/bin/python" -m compileall -q "$R/backend" >/dev/null
+chown -R root:root "$R"
+chmod 0755 "$R"
 
 echo "== Konfiguration"
 if [ ! -f "$ENVFILE" ]; then
@@ -156,6 +341,10 @@ install -d -m 0755 /usr/local/lib/hypervisionplc-scada
 install -m 0755 "$SRC/deploy/apply-update.sh" /usr/local/lib/hypervisionplc-scada/apply-update.sh.new
 mv /usr/local/lib/hypervisionplc-scada/apply-update.sh.new /usr/local/lib/hypervisionplc-scada/apply-update.sh
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-update.service" "$SRC/deploy/hypervisionplc-scada-update.path" /etc/systemd/system/
+# Genopretning ved opstart (strømsvigt midt i en opdatering): før SCADA-tjenesten startes, skiftes til en hel version (DRI-1)
+install -m 0755 "$SRC/deploy/recover.sh" /usr/local/lib/hypervisionplc-scada/recover.sh.new
+mv /usr/local/lib/hypervisionplc-scada/recover.sh.new /usr/local/lib/hypervisionplc-scada/recover.sh
+install -m 0644 "$SRC/deploy/hypervisionplc-scada-recover.service" /etc/systemd/system/
 scada_dir "$DATA/updates" || echo "ADVARSEL: $DATA/updates kunne ikke oprettes som scada — kontrollér ejerskabet" >&2
 # Status og log for opdateringen ejes af ROOT (gruppen scada læser; tjenesten kan ikke skrive) — hjælperen skriver aldrig i den
 # scada-ejede mappe (symlinks). setgid, så nye filer får gruppen scada.
@@ -250,6 +439,9 @@ id scada-llm >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /no
 scada_dir "$DATA/llm" || echo "ADVARSEL: $DATA/llm kunne ikke oprettes som scada — kontrollér ejerskabet" >&2
 install -m 0755 "$SRC/deploy/apply-llm.sh" /usr/local/lib/hypervisionplc-scada/apply-llm.sh.new
 mv /usr/local/lib/hypervisionplc-scada/apply-llm.sh.new /usr/local/lib/hypervisionplc-scada/apply-llm.sh
+# Hjælperen genstartes kun, hvis dens unit-fil faktisk ændres (llama-server og modellen ligger uden for pakken, i /opt/hypervisionplc-scada-llm)
+LLM_CHANGED=0
+cmp -s "$SRC/deploy/hypervisionplc-scada-llm.service" /etc/systemd/system/hypervisionplc-scada-llm.service || LLM_CHANGED=1
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-llm.service" "$SRC/deploy/hypervisionplc-scada-llm-apply.service"     "$SRC/deploy/hypervisionplc-scada-llm-apply.path" /etc/systemd/system/
 : > /var/lib/hypervisionplc-scada-net/llm-enabled
 if [ -n "$HW" ]; then
@@ -265,6 +457,14 @@ if [ "$WITH_MOCK" -eq 1 ]; then
 fi
 systemctl daemon-reload
 systemctl enable -q hypervisionplc-scada
+systemctl enable -q hypervisionplc-scada-recover.service
+
+echo "== Skift til $NEW"
+# Tjenesten stoppes FØR skiftet: en kørende proces må ikke hente moduler fra den nye versions venv (fælles sti gennem symlinket)
+systemctl stop hypervisionplc-scada 2>/dev/null || true
+trap revert_switch EXIT
+trap 'exit 143' INT TERM                # (så EXIT-fælden også kører, når install.sh afbrydes)
+do_switch
 systemctl restart hypervisionplc-scada
 systemctl enable -q hypervisionplc-scada-update.path
 systemctl restart hypervisionplc-scada-update.path
@@ -273,7 +473,9 @@ systemctl restart hypervisionplc-scada-config.path
 systemctl enable -q hypervisionplc-scada-power.path
 systemctl enable -q hypervisionplc-scada-llm-apply.path
 systemctl restart hypervisionplc-scada-llm-apply.path
-systemctl try-restart hypervisionplc-scada-llm.service 2>/dev/null || true   # kun hvis hjælperen er slået til
+if [ "$LLM_CHANGED" -eq 1 ]; then
+    systemctl try-restart hypervisionplc-scada-llm.service 2>/dev/null || true   # kun hvis hjælperen er slået til
+fi
 systemctl enable -q hypervisionplc-scada-backupmount.path
 systemctl restart hypervisionplc-scada-power.path
 systemctl restart hypervisionplc-scada-backupmount.path
@@ -289,6 +491,40 @@ elif systemctl is-active --quiet hypervisionplc-mock-plc 2>/dev/null; then
     systemctl restart hypervisionplc-mock-plc   # kører fra den kode der lige er erstattet
 fi
 
+if [ "$OTA_HELPER" != 2 ]; then
+    # Ingen ny opdateringshjælper bag os (ny installation, manuel kørsel, eller overgangen, hvor den GAMLE hjælper kalder os):
+    # tjek selv, at versionen svarer, og godkend den (.ok). Først da ryddes gamle versioner.
+    echo "== Venter på at $NEWV build $NEWB svarer (højst $HEALTH_WAIT_S s)"
+    # to sunde svar med $STABLE_S s imellem: en version, der dør lige efter første svar, godkendes ikke
+    OK=0; END=$(( $(date +%s) + HEALTH_WAIT_S ))
+    while [ "$(date +%s)" -lt "$END" ]; do
+        if health "$NEWV" "$NEWB"; then
+            sleep "$STABLE_S"
+            if health "$NEWV" "$NEWB"; then OK=1; break; fi
+            echo "$NEW svarede, men ikke igen efter $STABLE_S s — venter videre" >&2
+        fi
+        sleep 2
+    done
+    if [ "$OK" -eq 1 ]; then
+        : > "$R/.ok"
+        sync
+        prune_releases ""
+        rm -rf "$APP.new"
+        # $APP.prev (den gamle hjælpers kopi) fjernes, når den nye version er godkendt: fejler den GAMLE hjælpers eget health-tjek
+        # bagefter (fx et nedbrud efter første svar), finder dens tilbagerulning ingen kopi og rører intet — den kopierer ellers gammel
+        # kode ind i den nye release-mappe gennem symlinket. Den nye version er godkendt (.ok) og bliver stående; hjælperen melder
+        # "failed". Kun i exit-5-vejen nedenfor (intet .ok, symlinket skiftet tilbage) bliver kopien stående til den gamle hjælper.
+        rm -rf "$APP.prev"
+        echo "Godkendt: $NEW svarer på /api/health"
+    elif [ -n "$OLD" ]; then
+        echo "FEJL: $NEW svarede ikke inden for $HEALTH_WAIT_S s." >&2
+        exit 5                      # → revert_switch: tilbage til $OLD
+    else
+        echo "ADVARSEL: $NEW svarede ikke inden for $HEALTH_WAIT_S s og er IKKE godkendt (.ok) — ny installation, intet at gå tilbage til." >&2
+    fi
+fi
+FINISHED=1
+
 sleep 2
 systemctl --no-pager --lines=5 status hypervisionplc-scada || true
-echo "== Færdig. Version: $(cat "$APP/version.json" | tr -d '\n ')"
+echo "== Færdig. Version: $(tr -d '\n ' < "$APP/version.json")"

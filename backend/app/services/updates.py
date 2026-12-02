@@ -45,7 +45,7 @@ REQUIRED = ("version.json", "deploy/install.sh", "deploy/apply-update.sh", "back
 _VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}(\.\d{1,4})?\Z")   # MAJOR.MINOR.PATCH[.D] — D under fejlsøgning (CLAUDE.md)
 _BUILD = re.compile(r"^\d{1,6}\Z")
 _USER = re.compile(r"[^A-Za-z0-9_.@-]")
-APPLYING_STALE_S = 20 * 60               # "applying" så længe = hjælperen er gået i stå
+APPLYING_STALE_S = 50 * 60               # "applying" så længe = gået i stå (hjælperens TimeoutStartSec er 45 min, DRI-1)
 NO_HELPER_STALE_S = 2 * 60               # ... eller efter 2 min, hvis opdateringstjenesten slet ikke kører (fx genstart midt i opdateringen)
 HELPER_UNIT = "hypervisionplc-scada-update.service"
 DEFAULT_STATE_DIR = Path("/var/lib/hypervisionplc-scada-update")   # root-ejet: hjælperens status.json og update.log
@@ -230,8 +230,16 @@ class UpdateService:
         if state in ("applying", "queued") and last:
             age = time.time() - float(last.get("ts", 0))
             # en genstart midt i en opdatering efterlader "applying" for evigt — uden en kørende hjælper regnes den som hængende efter 2 min
-            if age > APPLYING_STALE_S or (age > NO_HELPER_STALE_S and self.helper_running() is False):
+            # Kører hjælperen beviseligt, er den aldrig "hængende" (systemd stopper den selv efter TimeoutStartSec, og OnFailure genopretter)
+            running = self.helper_running() if age > NO_HELPER_STALE_S else None
+            if running is not True and (age > APPLYING_STALE_S or (age > NO_HELPER_STALE_S and running is False)):
                 state = "stalled"
+        if (state == "failed" and last and current and str(last.get("from", "")) != str(last.get("to", ""))
+                and str(last.get("to", "")) == f"{current.get('version')} build {current.get('build')}"):
+            # "failed", men den nye version ER installeret og kører (fx den forrige versions hjælper, hvis eget tjek fejlede efter, at
+            # den nye version var godkendt, DRI-1) — sig det, så ingen installerer igen eller ruller tilbage på et forkert grundlag
+            last = {**last, "installed": True,
+                    "message": f"{last.get('message', '')} — men {last['to']} er installeret og kører nu (se loggen)"}
         return {"enabled": self.enabled, "current": current, "staged": staged, "state": state, "last": last,
                 "busy": state in ("applying", "queued"), "log": self._log_tail(source=source)}
 

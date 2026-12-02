@@ -10,7 +10,7 @@ permissions:
   contents: write   # oprette Release og uploade pakken
 
 jobs:
-  # Hele CI (tests, lint, typecheck, build, installationstest på Debian 12/13) skal bestå før udgivelsen (QA-1)
+  # Hele CI (tests, lint, typecheck, build, installationstest på Debian 13, platformtjek, OTA-overgang) skal bestå før udgivelsen (QA-1)
   ci:
     uses: ./.github/workflows/ci.yml
 

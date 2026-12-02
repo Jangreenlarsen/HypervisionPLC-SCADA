@@ -7,6 +7,13 @@ on:
     branches: [dev, main]
   pull_request:
   workflow_call:
+  # Manuelt: lav en ny låsefil (SIK-8) på Linux/Python 3.13 og læg den som artefaktet requirements-lock
+  workflow_dispatch:
+    inputs:
+      upgrade:
+        description: 'Opgradér alle biblioteker til nyeste version inden for intervallerne i requirements.txt'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,11 +34,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'          # Debian 12 / Raspberry Pi OS (bookworm)
+          python-version: '3.13'          # Debian 13 / Raspberry Pi OS (trixie)
           cache: pip
-          cache-dependency-path: backend/requirements*.txt
-      - name: Installér
-        run: python -m pip install -r requirements-dev.txt
+          cache-dependency-path: |
+            backend/requirements*.txt
+            backend/requirements.lock
+      - name: Installér (de låste versioner, som pakken får — derefter test-værktøjerne)
+        run: |
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install -r requirements-dev.txt
+      - name: Test-værktøjerne har ikke ændret de låste biblioteker
+        run: |
+          python - <<'PY'
+          import re, sys
+          from importlib.metadata import distributions
+          norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+          lock = {}
+          for line in open("requirements.lock", encoding="utf-8"):
+              m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\]+)", line)
+              if m:
+                  lock[norm(m[1])] = m[2]
+          have = {norm(d.metadata["Name"]): d.version for d in distributions()}
+          bad = {n: (v, have.get(n)) for n, v in lock.items() if have.get(n) != v}
+          if bad:
+              print("::error::requirements-dev.txt har ændret låste biblioteker (låst, installeret): " + str(bad))
+              sys.exit(1)
+          print(f"OK: alle {len(lock)} låste biblioteker er uændrede")
+          PY
       - name: Lint (ruff)
         run: python -m ruff check --output-format github
       - name: Typecheck (mypy)
@@ -40,6 +69,44 @@ jobs:
         run: python -m app.services.manual_compiler --check
       - name: Tests (parallelt, se pytest.ini)
         run: python -m pytest -q -p no:cacheprovider
+
+  # SIK-8: låsefilen skal passe til requirements.txt og kunne installeres (hashes + pip check) — på målplatformen (Linux, 3.13).
+  # pip-compile uden --upgrade beholder låsens versioner og hashes, så nye udgivelser på PyPI ikke får tjekket til at fejle.
+  lock-check:
+    name: Låste afhængigheder (requirements.lock)
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Låsen passer og kan installeres
+        run: PYTHON=python sh deploy/lock_deps.sh --check
+
+  # Manuelt (workflow_dispatch): ny låsefil som artefakt — læg den i backend/requirements.lock og commit
+  lock:
+    name: Ny låsefil (manuelt)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: pip-compile
+        env:
+          UPGRADE: ${{ inputs.upgrade }}
+        run: |
+          if [ "$UPGRADE" = true ]; then PYTHON=python sh deploy/lock_deps.sh --upgrade; else PYTHON=python sh deploy/lock_deps.sh; fi
+          git diff --stat -- backend/requirements.lock || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: requirements-lock
+          path: backend/requirements.lock
+          retention-days: 14
 
   frontend:
     name: Frontend (svelte-check, vitest, build)
@@ -76,26 +143,27 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
-      - name: Byg pakken (samme som OTA-opdateringen)
-        run: sh deploy/make-package.sh
+      - uses: actions/setup-python@v5            # pip henter hjulene til pakken (deploy/fetch-wheels.sh)
+        with:
+          python-version: '3.13'
+      - name: Byg pakken (samme som OTA-opdateringen, med hjul til x86_64 og aarch64)
+        run: PY=python sh deploy/make-package.sh
       - name: Shell-scripts kan fortolkes
-        run: for f in deploy/*.sh; do sh -n "$f" || exit 1; done
+        run: for f in deploy/*.sh .github/ci/*.sh; do sh -n "$f" || exit 1; done
       - uses: actions/upload-artifact@v4
         with:
           name: scada-package
           path: scada-*.tar
           retention-days: 7
 
+  # Debian 13 (Python 3.13) er målet: bibliotekerne installeres fra hjulene i pakken uden PyPI (--no-index er beviset; job-containeren
+  # kan ikke køres med --network none) og kontrolleres mod SHA256 i låsefilen.
   install:
-    name: Installationstest (${{ matrix.image }})
+    name: Installationstest (debian:13, fra hjulene i pakken)
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ['debian:12', 'debian:13']
-    container: ${{ matrix.image }}
+    container: debian:13
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -110,7 +178,9 @@ jobs:
           tar -xf scada-*.tar -C /opt
           cd /opt/scada
           python3 -m venv /opt/venv
-          /opt/venv/bin/pip install -q --disable-pip-version-check -r backend/requirements.txt
+          /opt/venv/bin/python -m pip install -q --disable-pip-version-check --no-index --find-links /opt/scada/wheels \
+            --require-hashes -r backend/requirements.lock
+          /opt/venv/bin/python -m pip check
           WANT=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' version.json)
           mkdir -p /tmp/data
           cd backend
@@ -124,3 +194,63 @@ jobs:
           grep -q "\"version\": *\"$WANT\"\|\"version\":\"$WANT\"" /tmp/health.json || { echo "::error::forkert version"; cat /tmp/server.log; exit 1; }
           curl -fsS -o /dev/null http://127.0.0.1:8080/ || { echo "::error::forsiden svarer ikke"; cat /tmp/server.log; exit 1; }
           echo "OK: $WANT kører på $(. /etc/os-release; echo $PRETTY_NAME)"
+
+  # Debian 12 (Python 3.11) understøttes ikke længere: install.sh skal afvise FØR noget røres (OTA'en melder blot fejl)
+  platform:
+    name: Platformtjek (debian:12 afvises)
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: debian:12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: scada-package
+      - name: install.sh afviser og rører intet
+        shell: sh
+        run: |
+          set -u
+          tar -xf scada-*.tar -C /tmp
+          expect_refusal() {
+            rc=0; sh /tmp/scada/deploy/install.sh "$@" > /tmp/out.txt 2>&1 || rc=$?   # sh -e: afvisningen må ikke stoppe testen
+            cat /tmp/out.txt
+            [ "$rc" -eq 3 ] || { echo "::error::forventede exit 3, fik $rc ($*)"; exit 1; }
+            grep -q "Intet er ændret" /tmp/out.txt || { echo "::error::ingen klar besked"; exit 1; }
+            [ ! -e /opt/hypervisionplc-scada ] && [ ! -e /opt/hypervisionplc-scada-releases ] && ! id scada >/dev/null 2>&1 \
+              || { echo "::error::install.sh rørte maskinen"; exit 1; }
+          }
+          expect_refusal                   # ingen python3, styresystemet er bookworm
+          expect_refusal --update          # OTA uden python3
+          apt-get update -qq && apt-get install -y -qq python3 python3-venv >/dev/null
+          expect_refusal --update          # Python 3.11
+          expect_refusal
+          echo "OK: Debian 12 afvises med en klar besked, intet er rørt"
+
+  # DRI-1: overgang fra den forrige udgivelse (almindelig programmappe, gammel hjælper) til release-mapper, ny hjælper, tilbagerulning
+  # med venv og databaseregel, strømsvigt efter symlink-skiftet → recover.sh. Som root i debian:13 uden systemd (systemctl-stub.sh).
+  ota:
+    name: OTA-overgang og tilbagerulning (debian:13)
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: debian:13
+    env:
+      OTA_FROM_TAG: v6.29.0                       # forrige udgivelse (før release-mapper) — skal ikke flyttes med hver version
+      OTA_FROM_PKG: scada-6.29.0-b0473.tar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: scada-package
+          path: /tmp/new
+      - name: OTA-scenarier
+        shell: sh
+        run: |
+          set -eu
+          apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null
+          mkdir -p /tmp/old
+          base="https://github.com/${{ github.repository }}/releases/download/$OTA_FROM_TAG"
+          curl -fsSL --retry 3 -o "/tmp/old/$OTA_FROM_PKG" "$base/$OTA_FROM_PKG"
+          curl -fsSL --retry 3 -o "/tmp/old/$OTA_FROM_PKG.sha256" "$base/$OTA_FROM_PKG.sha256"
+          (cd /tmp/old && sha256sum -c "$OTA_FROM_PKG.sha256")
+          sh .github/ci/ota-test.sh "/tmp/old/$OTA_FROM_PKG" "$(ls /tmp/new/scada-*.tar | head -n 1)"

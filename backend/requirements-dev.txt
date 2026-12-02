@@ -5,3 +5,5 @@ pytest-xdist>=3.6,<4
 pytest-timeout>=2.3,<3
 ruff>=0.8,<1
 mypy>=1.13,<2
+# Låsefilen (SIK-8): pip-compile — BSD-3 (godkendt af Jan 2026-12-01); kun udvikling og CI, ikke i pakken (deploy/lock_deps.sh)
+pip-tools>=7.4,<8

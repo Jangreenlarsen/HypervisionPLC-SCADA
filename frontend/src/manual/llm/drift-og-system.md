@@ -4,8 +4,8 @@ Tillæg til hjælperens LLM-manual (vises IKKE i Manual-siden) — se llm/tegn.m
 # Tillæg: Drift, tags og system
 
 ## Hvordan vedligeholder jeg serveren fra kommandolinjen (scada-tool, serveren starter ikke, opdatering hænger, glemt adgangskode)?
-<!-- kilde: 13-system#m-server-vaerktoejskassen-scada-tool sha:5a6955c8 -->
-På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (diagnose: hvorfor starter serveren ikke), `logs [--fejl] [-f]`, `start|stop|restart`, `update status|reset|apply FIL.tar|rollback` (`reset` rydder en opdatering, der står fast som "i gang"), `backup list|create|restore FIL.db`, `user reset NAVN` (nulstil en adgangskode) og `config`. Ændringer spørger først og logges.
+<!-- kilde: 13-system#m-server-vaerktoejskassen-scada-tool sha:f06662f6 -->
+På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (diagnose: hvorfor starter serveren ikke), `logs [--fejl] [-f]`, `start|stop|restart`, `update status|reset|apply FIL.tar|rollback` (`reset` rydder en opdatering, der står fast som "i gang"; `rollback` skifter til den forrige version, og `status` viser versionerne på disken), `backup list|create|restore FIL.db`, `user reset NAVN` (nulstil en adgangskode) og `config`. Ændringer spørger først og logges.
 
 ## Hvordan kvitterer jeg en alarm (acknowledge, bekræft alarm, klokken blinker)?
 <!-- kilde: 03-alarmer#m-kvitt-r-en-alarm sha:6179b5ce -->
@@ -40,8 +40,8 @@ Klik **Bruger** i topmenuen og vælg **Skift adgangskode**. Skriv den nuværende
 Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil; **Gendan backup** indlæser en fil (den nuværende tilstand gemmes først). Automatisk backup og eksterne destinationer (SFTP, SMB, NFS …) sættes op samme sted; **Kør backup nu** starter en med det samme.
 
 ## Hvordan opdaterer jeg SCADA'en til en ny version?
-<!-- kilde: 13-system#m-opdatering sha:caad173c -->
-Som admin: **System › Opdatering**. **Upload** opdateringspakken (`scada-<version>-b<build>.tar`), tjek version og kontrolsum, og tryk **Installér og genstart**. Serveren tager backup først, genstarter og ruller selv tilbage, hvis den nye version ikke svarer.
+<!-- kilde: 13-system#m-opdatering sha:6e24aaa3 -->
+Som admin: **System › Opdatering**. **Upload** opdateringspakken (`scada-<version>-b<build>.tar`), tjek version og kontrolsum, og tryk **Installér og genstart**. Serveren tager backup og en databasekopi først, bygger den nye version ved siden af den kørende, skifter over og genstarter, og ruller selv tilbage (med den forrige versions biblioteker, og databasekopien, hvis skemaet er ændret), hvis den nye version ikke svarer inden for 4 minutter. Ved strømsvigt midt i en opdatering starter serveren næste gang på den forrige version. Kræver Debian 13 / Raspberry Pi OS trixie (Python 3.13); på Debian 12 afvises opdateringen, uden at noget ændres.
 
 ## Hvordan genstarter jeg serveren eller tjenesten?
 <!-- kilde: 13-system#m3-genstart sha:61355bab -->
