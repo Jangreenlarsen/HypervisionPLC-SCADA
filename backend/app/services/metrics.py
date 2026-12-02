@@ -74,6 +74,8 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.gauge("scada_db_up", "Databasen svarer", db.get("ok"))
     x.gauge("scada_db_latency_seconds", "Svartid for en simpel databaseforespørgsel", db.get("latency_s"))
     x.gauge("scada_ws_clients", "Åbne live-forbindelser (WebSocket)", d.get("ws_clients"))
+    x.metric("scada_ws_rejected_total", "counter", "Afviste live-forbindelser siden start (fremmed origin, for mange pr. bruger, for hurtige subscribe)",
+             [({"reason": r}, n) for r, n in sorted((d.get("ws_rejected") or {}).items())])
     alarms = d.get("alarms", {})
     x.gauge("scada_alarms_active", "Aktive alarmer", alarms.get("active"))
     x.gauge("scada_alarms_unacked", "Ukvitterede alarmer", alarms.get("unacked"))

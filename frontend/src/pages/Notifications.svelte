@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { get, post, put } from '../lib/api';
   import {
-    CHANNEL_TEXT, PRIORITY_TEXT, PROVIDER_TEXT, SECURITY_TEXT, buildBody, formFrom,
+    CHANNEL_TEXT, PRIORITY_TEXT, clearedMessage, PROVIDER_TEXT, SECURITY_TEXT, buildBody, formFrom,
     type Form, type NotifyState, type Priority, type Security, type TestResults,
   } from '../lib/notifications';
 
@@ -32,8 +32,9 @@
     if (!form) return;
     busy = true; error = ''; saved = ''; testResult = null;
     try {
-      apply(await put<NotifyState>('/api/system/notifications', buildBody(form)));
-      saved = 'Gemt';
+      const r = await put<NotifyState>('/api/system/notifications', buildBody(form));
+      apply(r);
+      saved = clearedMessage(r.secrets_cleared) || 'Gemt';
     } catch (e) {
       error = (e as Error).message;    // backendens præcise fejl (fx "Webhook kan ikke slås til uden en adresse")
     } finally {

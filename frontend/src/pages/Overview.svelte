@@ -714,7 +714,7 @@
     }
     if (error) out.push({ id: 'error', kind: 'error', text: error, action: { label: 'OK', run: () => (error = '') } });
     for (const [key, p] of problems.open) {
-      out.push({ id: `plc:${key}`, kind: 'error', text: `PLC ${p.name || key}: ${p.message}`,
+      out.push({ id: `plc:${key}`, kind: 'error', text: `PLC ${p.name || key}: ${p.message || 'ingen forbindelse — kontakt en tekniker'}`,   // (fejlteksten sendes kun til tekniker/admin, SIK-7)
         action: { label: 'Kvittér', run: () => ackPlc(key), title: "Skjul fejlen her, til PLC'en har været i orden igen (gælder kun denne browser)" } });
     }
     if (!connected) out.push({ id: 'offline', kind: 'warn', text: `Forbindelsen til SCADA-serveren er afbrudt — værdierne er ikke opdaterede${staleSince ? ` (data fra ${staleTime(staleSince)})` : ''}. Forsøger igen …` });

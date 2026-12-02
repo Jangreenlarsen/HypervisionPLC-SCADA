@@ -30,6 +30,7 @@ from ..config import read_version
 from ..logthrottle import log_throttle
 from ..storage.secrets import SecretStore
 from . import sysconfig
+from .endpoint import host_endpoint, url_endpoint
 from .errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -133,6 +134,8 @@ class NotificationService:
         """Valider og gem. Kun felter i `body` ændres; hemmeligheder sættes kun når de er udfyldt (eller eksplicit fjernes)."""
         cfg = self.config()
         changed_secrets: list[str] = []
+        old_webhook_url = self.secrets.get_secret(SECTION, "webhook_url")      # modparterne FØR ændringen (SIK-5)
+        old_smtp_host = cfg["email"]["host"]
         for k in ("enabled", "on_clear"):
             if k in body:
                 cfg[k] = _flag(body[k], k)
@@ -222,7 +225,21 @@ class NotificationService:
         has_pw = (self.secrets.has_secret(SECTION, "smtp_password") and not em.get("clear_password")) or em.get("password")
         if e["provider"] == "smtp" and e["security"] == "none" and (e["username"] or has_pw):
             raise _bad("Login kræver STARTTLS eller SSL — med sikkerhed 'Ingen' ville adgangskoden blive sendt i klartekst")
+        # SIK-5: ny modpart (webhook: skema/vært/port; SMTP: vært) uden ny hemmelighed → den gemte slettes, så den ikke sendes til en anden server
+        cleared: list[str] = []
+        if (wh.get("url") and not wh.get("token") and not wh.get("clear_token")
+                and url_endpoint(wh["url"]) != url_endpoint(old_webhook_url)
+                and self.secrets.has_secret(SECTION, "webhook_token")):
+            cleared.append("webhook_token")
+        if ("host" in em and not em.get("password") and not em.get("clear_password")
+                and host_endpoint(em["host"]) != host_endpoint(old_smtp_host)
+                and self.secrets.has_secret(SECTION, "smtp_password")):
+            cleared.append("smtp_password")
         # alt er gyldigt — først nu skrives der
+        for name in cleared:
+            self.secrets.delete_secret(SECTION, name)
+            changed_secrets.append(f"{name} (slettet: ny adresse)")
+            log.warning("Notifikationer: %s er slettet, fordi adressen/serveren er ændret uden ny værdi", name)
         if wh.get("url"):
             self.secrets.set_secret(SECTION, "webhook_url", wh["url"])
         if wh.get("token"):
@@ -246,7 +263,7 @@ class NotificationService:
                 self.fail_streak[ch] = 0
                 self.last_error.pop(ch, None)
         self._wake.set()
-        return {"public": self.public(), "secrets_changed": changed_secrets}
+        return {"public": self.public(), "secrets_changed": changed_secrets, "secrets_cleared": cleared}
 
     @staticmethod
     def _check_url(url: Any) -> None:

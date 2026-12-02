@@ -1,38 +1,40 @@
-# Plan: Signerede OTA- og LLM-pakker (SIK-4) — 2026-12-02 — godkendt af Jan 2026-12-02 (privat nøgle: lokal fil uden for repoet + GitHub-secret SCADA_SIGNING_KEY)
+# Plan: Bølge 5a sikkerhed — SIK-5, SIK-6, SIK-7 — 2026-12-02 — godkendt af Jan ("yes og resten af listen")
 
-Kilde: `docs/ANALYSE_2026-11-29.md` (SIK-4; fund S-01, D-17), benchmark 2026-12-02 (E5, E8 — eneste kritiske sikkerhedshul tilbage). Ingen nye afhængigheder: `openssl` (3.x, ed25519 med `pkeyutl -rawin`) installeres allerede af `install.sh:322`, og signering virker også fra Git Bash på Windows (OpenSSL 3.2, afprøvet).
+Kilde: `docs/ANALYSE_2026-11-29.md` (SIK-5 fund S-05, SIK-6 fund S-09, SIK-7 fund S-06/S-07), BUGS.md linje 28-30. Ingen nye afhængigheder. Én release (MINOR, nye indstillinger), reviewer før commit.
 
-## Nuværende tilstand (verificeret)
+## SIK-6 — absolut sessionslevetid (verificeret: `backend/app/services/auth.py:352-365` fornyer glidende uden loft; `api/auth.py:63` WebSocket bruger samme `session_user`, så en åben fane holder sessionen i live for evigt)
+- `sessions.created_at` findes allerede (`storage/db.py:89`) — ingen skemaændring.
+- Nye indstillinger i `config.py`: `SCADA_SESSION_MAX_HOURS_PRIVILEGED` (standard 12, gælder `engineer`/`admin`) og `SCADA_SESSION_MAX_HOURS` (standard 24, gælder `viewer`/`operator`). `panel` (driftpanel) har intet loft. 0 = intet loft. Ugyldige/negative værdier → standard.
+- `session_user(token, *, renew=True)`: afvis (og slet) sessionen, når `now - created_at` ≥ rollens loft; log info én gang med bruger/rolle. Fornyelsen må aldrig skubbe `expires_at` forbi `created_at + loft`.
+- `websocket_user` kalder `session_user(..., renew=False)` — undtagen for rollen `panel` (kiosken har kun WebSocket-trafik og skal ikke logges ud efter 8 t).
+- Den 401, `require()` giver, skal sige "Sessionen er udløbet — log ind igen", når årsagen er det absolutte loft (skeln i service, fx en returværdi/undtagelse; ellers den eksisterende tekst).
 
-- `apply-update.sh` stoler på den SHA256, der står i anmodningen (`:117-122`), som SCADA-tjenesten skriver. Den kopierer pakken til en root-ejet fil, kontrollerer kopiens SHA (`:285-292`) og kører pakkens `install.sh` som root (`:297`). Kontrolsummen beskytter mod beskadigelse, ikke mod en kompromitteret `scada`-bruger: den kan uploade sin egen pakke og godkende den, og så har den root.
-- GitHub-opdateringen henter `scada-*.tar.sha256` fra samme udgivelse (`services/github_releases.py:81,107`) — heller ingen ægthed.
-- LLM-pakker (`apply-llm.sh`) kontrollerer modelfilens SHA mod pakkens eget manifest — samme problem, men koden kører som `scada-llm`, ikke root.
+## SIK-7 — `/ws/live` (verificeret: `api/live_ws.py:66` accepterer før nogen kontrol; `_plc_summary` :37 sender navn + fejltekst for alle PLC'er til alle)
+- Origin-tjek FØR `accept()`: samme regel som HTTP-middlewaren `same_origin_writes` (`main.py:106 origin_matches_host`, :349). Flyt funktionen til et modul begge kan importere uden cyklus (fx `app/api/origin.py` eller `app/clientip.py`). Manglende Origin (ikke-browser) tillades som i dag ved HTTP. Afvist → `ws.close(code=4403)` før accept + log warning med origin/ip.
+- Loft over samtidige forbindelser pr. bruger: `MAX_WS_PER_USER = 10` (tæller på `app.state`, ned i `finally`). Over loftet: accept, send `{"type":"error","error":"For mange åbne live-forbindelser for din bruger (højst 10) — luk nogle faner"}`, luk med 4429.
+- Hastighedsgrænse på `subscribe`: højst 10 pr. 10 s pr. forbindelse; ellers error-besked og luk 1008.
+- `plcs`-beskeden: under `engineer` sendes ingen `message` (fejltekst kan indeholde interne adresser) — brug tom streng; begrænsede (scoped) brugere får kun PLC'er, der har tags i deres synlige tags (`scope.visible_tags(user)`; kortlæg tag→plc via db/cache). Genberegnes ved revalidering.
+- Frontend `lib/live.ts`: 4403 og 4429 → vis fejlen (fx via eksisterende status/console + `onStatus`), og genforbind med lang backoff (ikke hurtig løkke). Tjek hvor PLC-`message` vises i UI'et og at en tom besked ser pæn ud.
+- Tællere til Status/metrics: afviste WebSocket-forbindelser (origin, loft, rate).
 
-## Design
+## SIK-5 — gemt adgangskode ved skiftet modpart (verificeret: `services/plcs.py:93-112` beholder PLC-adgangskoden ved ny `base_url`; `backup_targets.py:663` nulstiller kun `host_key`; `notifier.py:170` beholder `smtp_password`)
+- PLC: ændres `base_url`s skema, vært eller port, og sendes der ikke ny adgangskode i samme kald → slet den gemte adgangskode (`secrets.delete_plc_password`). Log warning + audit-detalje `password_cleared: true`. Svaret skal vise `has_password: false`, og UI'et (PLC-formularen) viser "Adgangskoden er slettet, fordi adressen er ændret — indtast den igen" (eller advarer før gem).
+- Backupmål: ændres `host`/`port` (eller `url`/`share`/`export` for metoder uden host) uden ny adgangskode → slet `password`-secret'en (behold klientens egen nøgle `private_key`/`public_key`). UI-besked tilsvarende.
+- SMTP: ændres `email.host` uden ny `smtp_password` → slet den. Webhook: ændres `webhook_url`s vært uden nyt token → slet `webhook_token`.
+- Restore (`services/backup.py`): gendannes en PLC/backupmål/SMTP-opsætning med en anden modpart end den nuværende for samme nøgle, slettes den gemte hemmelighed tilsvarende (secrets følger ikke med i backup — kontrollér). Log + resultatet viser hvor mange der er slettet.
+- Bevar "skriv-kun"-reglen: ingen værdier i svar eller logs.
 
-1. **Signatur**: ed25519 over en lille tekst med domæne, navn og kontrolsum:
-   `HVSCADA-SIG-1\nkind=ota\nname=scada-6.34.0-b0482.tar\nsha256=<hex>\nversion=6.34.0\nbuild=0482\n`, gemt som `<pakke>.sig` (base64). Lille tekst = LLM-pakker på flere GB skal ikke læses ind i openssl; `kind` (`ota`/`llm`) forhindrer, at en LLM-signatur bruges til OTA.
-2. **Kontrol i root-hjælperen** (`apply-update.sh`): beregner selv SHA256 af sin root-ejede kopi, læser version/build fra pakkens `version.json` (udpakket i root-ejet mappe), bygger teksten selv og kører `openssl pkeyutl -verify -pubin -rawin` mod hver nøgle i `/etc/hypervisionplc-scada/keys/*.pem` (root-ejet, 0644). Én gyldig nøgle er nok. Alt sker, før noget i pakken køres. Ingen gyldig signatur → afvist med "Pakken er ikke signeret af udgiveren".
-3. **Nedgraderingsværn**: hjælperen afviser en pakke med lavere build end den kørende (en gammel, signeret version med en kendt fejl kan ellers installeres igen). Tilbagerulning sker via de lokale releases (`scada-tool update rollback`), ikke via pakke.
-4. **Levering af signaturen**: upload under System › Opdatering tager både `.tar` og `.sig` (to filer, eller `.sig` bagefter; mangler den, afvises pakken allerede i SCADA med klar tekst); GitHub-hentning henter `<pakke>.sig`; `deploy/ota_deploy.py` uploader begge; `release.yml` signerer og lægger `.sig` i udgivelsen.
-5. **Nøgler og overgang**: den offentlige nøgle ligger i repoet (`deploy/keys/udgiver-1.pem`) og installeres af `install.sh` i `/etc/hypervisionplc-scada/keys/`. Ved ny installation stoles på pakkens nøgler (man har selv lagt pakken på maskinen). Ved opdatering tilføjes nye nøgler fra pakken først, når pakken er godkendt med en eksisterende nøgle (muliggør nøgleskift); nøgler fjernes aldrig automatisk. Første signerede version (v6.34.0) installeres af den nuværende hjælper uden kontrol; derefter er signatur et krav.
-6. **Nødudgang**: `scada-tool update allow-unsigned` (kun root via SSH) skriver en root-ejet markør, der gælder 1 time og én opdatering, og logges. Til lokal testbygning uden nøgle.
-7. **LLM-pakker**: samme ordning med `kind=llm`; GitHub-hentning henter `.sig` med delene; manuel upload tager `.sig`; kontrol i `apply-llm.sh` før udpakning. De eksisterende LLM-udgivelser på GitHub signeres efterfølgende med et script (ellers kan modellerne ikke hentes).
-8. **Signering**: `deploy/sign-package.sh <pakke> [ota|llm]` med `SCADA_SIGNING_KEY` (sti til den private nøgle); `make-package.sh` kalder den, når variablen er sat. `release.yml` signerer med en GitHub-secret. CI's OTA-test bruger en engangsnøgle og afprøver: signeret → godkendt; usigneret, ændret, forkert nøgle, `kind=llm` og nedgradering → afvist; `allow-unsigned` → godkendt.
+## Tests (pytest + vitest)
+- SIK-6: loft pr. rolle (engineer udløber efter 12 t selv med fornyelse; panel aldrig; 0 = intet loft), WebSocket fornyer ikke (undtagen panel), fornyelse går ikke forbi loftet, 401-teksten.
+- SIK-7: fremmed Origin afvises før accept (4403), samme origin + uden Origin accepteres, 11. forbindelse → 4429 og tælleren falder ved lukning, subscribe-flood → 1008, `plcs` uden message under engineer og filtreret for scoped bruger, uændret for engineer.
+- SIK-5: hver af de fire modparter + restore; adgangskoden bevares når kun navn/andet ændres, og når ny adgangskode sendes samtidig.
+- live.ts: 4403/4429 → ingen hurtig genforbindelse.
 
-## Trin og filer
-
-1. `deploy/sign-package.sh` (ny), `deploy/keys/udgiver-1.pem` (ny, kun offentlig), `deploy/make-package.sh`, `.github/workflows/release.yml`.
-2. `deploy/apply-update.sh` (verificering, nedgraderingsværn, nøgletilføjelse), `deploy/install.sh` (nøgler, `/etc/hypervisionplc-scada/keys`).
-3. Backend: `services/updates.py` (`.sig` følger pakken; fejltekst), `services/github_releases.py` (hent `.sig`), `api/updates`, `tool.py` (`allow-unsigned`, `status` viser nøgler), `services/assistant.py` + `llm_catalog.py` + `deploy/apply-llm.sh` (LLM).
-4. Frontend: System › Opdatering (vælg `.sig`), Hjælper (manuel upload med `.sig`).
-5. Tests: backend (upload med/uden `.sig`, GitHub med/uden `.sig`), CI OTA-scenarierne ovenfor i `.github/ci/ota-test.sh`.
-6. Doku: FEATURES, BUGS (S-01), CHANGELOG, RELEASE_NOTES, manual `13-system.md` (opdatering, nødudgang), `docs/UDGIVELSESPROCES.md` (nøglehåndtering), `docs/KATASTROFEOEVELSE.md` (mistet nøgle), `.claude/skills/release/SKILL.md` (signering ved deploy).
-7. `reviewer` (opus, xhigh — root-hjælper og kryptografi, særlig høj risiko), release MINOR (v6.34.0), deploy til demoen og derefter én build mere, så kontrollen ses med den rigtige hjælper.
+## Dokumentation (orkestratoren tager CHANGELOG/RELEASE_NOTES/version)
+- Manual: sessionslevetid og indstillingerne (brugerkapitlet / `13-system.md`), hvorfor adgangskoden slettes ved ny adresse (PLC- og backup-/notifikationskapitlerne). Kør `python -m app.services.manual_compiler --check` / `--sync`.
+- `BUGS.md` linje 28-30: løsning. `FEATURES.md`: SIK-5/6/7 status.
 
 ## Risici
-
-- **Mistet privat nøgle** = ingen opdatering kan installeres, før man som root bruger `allow-unsigned` (SSH) eller lægger en ny nøgle i `/etc/hypervisionplc-scada/keys/`. Nøglen skal derfor have en sikkerhedskopi.
-- **Lækket privat nøgle**: en angriber kan signere egne pakker. Ny nøgle + fjern den gamle som root på hvert anlæg; beskrives i proceduren.
-- **Overgangen** køres af den nuværende, usignerede hjælper — sidste gang en pakke installeres uden kontrol.
-- **LLM-udgivelser** på GitHub skal signeres efter v6.34.0, ellers kan modellerne ikke hentes.
+- Driftpanel skal ikke logges ud: dækket af `panel`-undtagelsen (både loft og WS-fornyelse).
+- Operatør der kun ser Overview i 8 t uden klik logges ud (WS fornyer ikke længere) — tilsigtet; brug rollen `panel` til vægskærme. Nævnes i manualen.
+- Origin bag proxy: Host-headeren er den samme som HTTP-middlewaren allerede bruger (virker på demoen bag nginx).

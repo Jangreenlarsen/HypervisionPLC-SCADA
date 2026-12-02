@@ -222,7 +222,7 @@ async def get_plc(key: str, request: Request) -> dict[str, Any]:
 async def update_plc(key: str, body: PlcUpdate, request: Request) -> dict[str, Any]:
     data = body.model_dump(exclude_unset=True)
     result = await _plcs(request).update(key, data)
-    audit(request, "plc.update", key, data)
+    audit(request, "plc.update", key, {**data, **({"password_cleared": True} if result.get("password_cleared") else {})})
     return result
 
 

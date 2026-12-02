@@ -26,6 +26,21 @@ def _env_float(name: str, default: float) -> float:
         raise ValueError(f"Miljøvariablen {name} skal være et tal, ikke '{raw}'") from None
 
 
+def _env_hours(name: str, default: float) -> float:
+    """Et antal timer ≥ 0 (0 = ingen grænse). Ugyldigt, negativt eller ikke-endeligt → standarden, med en advarsel."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not (0.0 <= value < float("inf")):       # (NaN fejler også sammenligningen)
+        log.warning("%s='%s' er ugyldig (forventer et antal timer ≥ 0, 0 = intet loft) — bruger standarden %g", name, raw, default)
+        return default
+    return value
+
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("SCADA_DATA_DIR", REPO_ROOT / "data")))
@@ -55,8 +70,14 @@ class Settings:
     # Sæt til true når serveren kører bag TLS (nginx) — så sendes session-cookien kun over HTTPS.
     cookie_secure: bool = field(default_factory=lambda: os.environ.get("SCADA_COOKIE_SECURE", "").lower() in ("1", "true", "yes"))
     session_hours: float = field(default_factory=lambda: _env_float("SCADA_SESSION_HOURS", 8.0))
+    # Absolut sessionslevetid (SIK-6): en session kan ikke fornys ud over så mange timer fra login, uanset aktivitet.
+    # Teknikere/admin (engineer/admin) har et kortere loft end betjeningen (viewer/operator); driftpanelet (panel) har intet.
+    # 0 = intet loft; ugyldig eller negativ værdi → standarden (med en advarsel i loggen).
+    session_max_hours_privileged: float = field(default_factory=lambda: _env_hours("SCADA_SESSION_MAX_HOURS_PRIVILEGED", 12.0))
+    session_max_hours: float = field(default_factory=lambda: _env_hours("SCADA_SESSION_MAX_HOURS", 24.0))
     # Åbne /ws/live-forbindelser gentjekker sessionen så ofte: logout, deaktivering, rolle- og tegningsadgang slår
-    # igennem inden for så mange sekunder (en åben skærm tæller som brug og forlænger sessionen som et kald).
+    # igennem inden for så mange sekunder. En åben live-forbindelse forlænger IKKE sessionen (SIK-6) — kun rollen
+    # panel (kiosk/vægskærm, som kun har WebSocket-trafik) fornys af den.
     ws_revalidate_s: float = field(default_factory=lambda: _env_float("SCADA_WS_REVALIDATE_S", 10.0))
     # Kun ved første opstart (ingen brugere): adgangskode til 'admin'. Ellers genereres en engangsadgangskode.
     admin_password: str | None = field(default_factory=lambda: os.environ.get("SCADA_ADMIN_PASSWORD") or None)
@@ -96,6 +117,10 @@ class Settings:
             raise ValueError("SCADA_PLC_RATE skal være mellem 0 og 9 req/s (PLC'ens grænse er 10 pr. IP)")
         if self.poll_fast_s <= 0 or self.poll_slow_s <= 0:
             raise ValueError("Poll-intervaller skal være > 0")
+        if not (0.0 <= self.session_max_hours_privileged < float("inf")):
+            self.session_max_hours_privileged = 12.0
+        if not (0.0 <= self.session_max_hours < float("inf")):
+            self.session_max_hours = 24.0
         try:
             self.trusted_proxies = normalize_list(self.trusted_proxies)
         except ValueError as exc:

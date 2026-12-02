@@ -12,7 +12,7 @@ export interface Health {
   now: number; started: number; uptime_s: number; version: { version: string; build: string };
   level: Level; problems: Problem[]; plcs: PlcHealth[];
   loop: { lag_last_s: number; lag_max_s: number | null };
-  ws_clients: number; alarms: { active: number; unacked: number; high: number };
+  ws_clients: number; ws_rejected?: { origin: number; limit: number; rate: number };alarms: { active: number; unacked: number; high: number };
   db: { ok: boolean; latency_s: number | null; error?: string };
   disk: { total: number; used: number; free: number } | null;
   host: { mem_total: number | null; mem_available: number | null; load: number[] | null; cpu_temp_c: number | null;

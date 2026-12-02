@@ -49,7 +49,7 @@
   // Én let WebSocket til alarmklokken i toppen (abonnerer ikke på tags).
   $effect(() => {
     if (me && !me.must_change_password && !alarmLive) {
-      alarmLive = new LiveClient(() => {}, (p, c) => { livePlcs = p; liveUp = c; });
+      alarmLive = new LiveClient(() => {}, (p, c, err, known) => { livePlcs = p; liveUp = c; liveError = err ?? null; plcsKnown = !!known; });
       alarmLive.onAlarms = (s) => (alarmSummary = s);
       alarmLive.subscribe([]);
     } else if (!me && alarmLive) {
@@ -57,13 +57,16 @@
       alarmLive = null;
       alarmSummary = { active: 0, unacked: 0, high: 0 };
       livePlcs = {};
+      plcsKnown = false;
       liveUp = true;
     }
   });
   // PLC-/forbindelsesstatus til topbaren (samme strøm som alarmklokken; 'liveUp' er sand indtil første forbindelsesforsøg er slået fejl)
   let livePlcs = $state<Record<string, PlcSummary>>({});
   let liveUp = $state(true);
-  const chip = $derived(plcChip(livePlcs, liveUp));
+  let plcsKnown = $state(false);                    // serveren har sendt PLC-status mindst én gang
+  let liveError = $state<string | null>(null);     // serverens begrundelse, når live-forbindelsen afvises (fx for mange faner)
+  const chip = $derived(plcChip(livePlcs, liveUp, liveError, plcsKnown));
   let now = $state(new Date());
   $effect(() => {
     if (!me || me.must_change_password) return;

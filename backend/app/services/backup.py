@@ -46,6 +46,7 @@ from .drawing_tree import sanitize_parents
 from .connection_groups import MAX_MEMBERS as MAX_CG_MEMBERS, clean_anims as clean_conn_anims, clean_name as clean_conn_name
 from .symbol_groups import GROUP_KINDS, MAX_GROUP_MEMBERS, MAX_GROUP_NAME, MAX_GROUPS
 from .symbols import SymbolConfig, config_tags, too_many_anims
+from .endpoint import url_endpoint
 from .errors import ServiceError
 from .manager import PlcManager
 from .plcs import normalize_base_url
@@ -933,12 +934,27 @@ class BackupService:
         async with self._lock:
             data = self.validate(backup)
             before = self.save_to_server("foer-restore", actor)
-            old_keys = {p["key"] for p in self.db.list_plcs()}
+            old_plcs = {p["key"]: (p["base_url"], bool(p["verify_tls"])) for p in self.db.list_plcs()}
+            old_keys = set(old_plcs)
             await asyncio.to_thread(self._swap_in_project, data)      # låsen tages i tråden: event-loopet blokeres ikke
 
             new_keys = {p["key"] for p in data["plcs"]}
             for key in old_keys - new_keys:
                 self.manager.secrets.delete_plc_password(key)
+            # SIK-5: en PLC med samme nøgle, men en anden modpart (skema/vært/port) i backuppen: den gemte adgangskode hører til den gamle
+            # server og slettes (adgangskoder følger ikke med i en backup) — ellers ville den blive sendt til en anden adresse.
+            # Samme regel som ved redigering: slår backuppen certifikatkontrollen fra (https), slettes den også
+            def _changed(p: dict[str, Any]) -> bool:
+                old_url, old_verify = old_plcs[p["key"]]
+                weakened = old_verify and not p["verify_tls"] and old_url.lower().startswith("https")
+                return url_endpoint(p["base_url"]) != url_endpoint(old_url) or weakened
+            cleared = [p["key"] for p in data["plcs"]
+                       if p["key"] in old_plcs and _changed(p) and self.manager.secrets.has_plc_password(p["key"])]
+            for key in cleared:
+                self.manager.secrets.delete_plc_password(key)
+            if cleared:
+                log.warning("Restore: gemt adgangskode slettet for %d PLC'er med ny adresse eller uden certifikatkontrol i backuppen: %s",
+                            len(cleared), ", ".join(cleared))
             self.manager.cache.remove(list(self.manager.cache.snapshot().keys()))
             for key in old_keys | new_keys:
                 await self.manager.reload_plc(key)
@@ -955,4 +971,4 @@ class BackupService:
                     "symbol_configs": len(data.get("symbol_config", [])), "symbol_groups": len(data.get("symbol_groups", [])),
                     # B5: symboler med nøglelås uden kode (fx gendannet på en ny server) — en tekniker skal sætte koden
                     "missing_pins": missing_pins,
-                    "missing_passwords": missing, "pre_restore_backup": before}
+                    "missing_passwords": missing, "passwords_cleared": len(cleared), "pre_restore_backup": before}

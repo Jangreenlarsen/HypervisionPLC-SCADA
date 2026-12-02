@@ -6,7 +6,7 @@
 
   interface ServerFile { name: string; size: number; created: number; kind: string }
   interface Summary { created: string; created_by: string; app_version: string; plcs: number; tags: number; drawings: number; versions: number; bindings: number }
-  interface Result { plcs: number; tags: number; drawings: number; versions: number; bindings: number; symbol_configs?: number; symbol_groups?: number; missing_pins?: string[]; missing_passwords: string[]; pre_restore_backup: string }
+  interface Result { plcs: number; tags: number; drawings: number; versions: number; bindings: number; symbol_configs?: number; symbol_groups?: number; missing_pins?: string[]; missing_passwords: string[]; passwords_cleared?: number; pre_restore_backup: string }
 
   let files = $state<ServerFile[]>([]);
   let error = $state('');
@@ -146,6 +146,11 @@
       <div class="notice">
         Disse PLC'er mangler adgangskode og kører ikke, før den er sat under <a href="#plcs">PLC'er</a>:
         <strong>{result.missing_passwords.join(', ')}</strong>
+      </div>
+    {/if}
+    {#if result.passwords_cleared}
+      <div class="notice">
+        {result.passwords_cleared} gemt{result.passwords_cleared === 1 ? '' : 'e'} PLC-adgangskode{result.passwords_cleared === 1 ? '' : 'r'} blev slettet, fordi backuppen har en anden adresse til PLC'en — adgangskoden hørte til den gamle adresse og skal indtastes igen.
       </div>
     {/if}
     {#if result.missing_pins?.length}

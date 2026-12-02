@@ -67,6 +67,8 @@ async def put_notifications(body: NotificationBody, request: Request) -> dict[st
                                                       [f"{ch}.{k}" for ch in ("webhook", "email") for k in (data.get(ch) or {})
                                                        if k not in ("url", "token", "password", "resend_key")],
                                                       "secrets": result["secrets_changed"]})
+    if result["secrets_cleared"]:      # UI'et skriver, hvilke hemmeligheder der blev slettet, fordi adressen er ændret (SIK-5)
+        return {**result["public"], "secrets_cleared": result["secrets_cleared"]}
     return result["public"]
 
 
