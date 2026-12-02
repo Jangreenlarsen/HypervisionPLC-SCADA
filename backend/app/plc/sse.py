@@ -27,6 +27,7 @@ import httpx
 from .client import PlcClient
 from .errors import PlcError
 from ..aio import wait_for
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -202,7 +203,7 @@ class SseListener:
             except (httpx.HTTPError, OSError) as exc:
                 self.status = SseState(state="error", message=f"SSE-forbindelse afbrudt: {exc}")
             except Exception as exc:  # sidste værn: listeneren må aldrig dø stille
-                log.exception("Uventet fejl i SSE-lytter for %s", self._client.name)
+                log_throttle.error(f"sse.{self._client.name}", "Uventet fejl i SSE-lytter for %s", self._client.name, exc_info=True, logger=log)
                 self.status = SseState(state="error", message=f"Uventet fejl: {exc}")
             self._addresses_changed.clear()
             try:

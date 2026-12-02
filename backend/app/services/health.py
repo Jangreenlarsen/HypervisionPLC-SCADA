@@ -22,6 +22,7 @@ from typing import Any
 from .backup_targets import expected_interval_h
 from .. import sdnotify
 from ..config import read_version
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -319,6 +320,11 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     for name, error in (d.get("backup_failing") or {}).items():
         problems.append(_problem("warn", "backup", f"Backup til '{name}' fejler: {error}", f"backup_target_{name}"))
 
+    space = d.get("backup_space") or {}
+    if space:        # DRI-3: en backup/et trend-øjebliksbillede blev sprunget over, fordi disken er for fuld
+        text = " ".join(str(p.get("message", "")) for _, p in sorted(space.items()))
+        problems.append(_problem("error", "backup", f"Backup sprunget over (for lidt plads): {text}", "backup_space"))
+
     backup = d.get("backup", {})
     interval_h = backup.get("interval_h") or 0
     if interval_h > 0:
@@ -423,6 +429,7 @@ class HealthService:
             "simulator": dict(sim.stats) if (sim := getattr(state, "simulator_service", None)) else None,
             # opgraderingen v5.1.0 (den gamle symbolmodel fjernet): symboler, der stadig skal sættes op i guiden
             "symbol_migration": self._symbol_migration(state),
+            "log_throttle": log_throttle.stats(),       # gentagne fejl (DRI-3): talt, ikke logget hver gang
             "notify": notifier.failing() if (notifier := getattr(state, "notifier", None)) else {},
             "notifications": ({"sent": notifier.sent, "failed": notifier.failed, "dropped": notifier.dropped, "queued": len(notifier.pending)}
                               if notifier else None),
@@ -445,6 +452,8 @@ class HealthService:
             "db": self._db_probe(state.manager.db),
             "disk": self._disk(state.settings.data_dir), "host": read_host(state.settings.net_state_dir),
             "backup": self._backup(state),
+            "backup_space": self._backup_space(state),
+            "cleanup": self._cleanup(state),
             "tls": read_tls(state.settings.net_state_dir),
             "process": read_process_memory(),
         }
@@ -475,6 +484,18 @@ class HealthService:
         except OSError:
             size = None
         return {"db_bytes": size, "rows": rec["rows"], "flushes": rec["flushes"], "rows_per_day": rec["rows_per_day"]}
+
+    @staticmethod
+    def _backup_space(state: Any) -> dict[str, Any]:
+        svc = getattr(state, "backup_service", None)
+        return svc.space_status() if svc is not None and hasattr(svc, "space_status") else {}
+
+    @staticmethod
+    def _cleanup(state: Any) -> dict[str, Any] | None:
+        """Seneste oprydning (opstart: halvfærdige filer, beskårne tegningsversioner): tidspunkt, frigjort plads."""
+        svc = getattr(state, "backup_service", None)
+        last = getattr(svc, "last_cleanup", None)
+        return dict(last) if last else None
 
     @staticmethod
     def _backup(state: Any) -> dict[str, Any]:

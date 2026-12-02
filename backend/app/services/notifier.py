@@ -27,6 +27,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from ..config import read_version
+from ..logthrottle import log_throttle
 from ..storage.secrets import SecretStore
 from . import sysconfig
 from .errors import ServiceError
@@ -298,7 +299,7 @@ class NotificationService:
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("Afsendelse af notifikation fejlede uventet")
+            log_throttle.error("notifier.deliver", "Afsendelse af notifikation fejlede uventet", exc_info=True, logger=log)
 
     def failing(self) -> dict[str, str]:
         """Kanaler med gentagne mislykkede afsendelser — kun hvis notifikationer og kanalen stadig er slået til."""

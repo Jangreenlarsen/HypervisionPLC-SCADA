@@ -16,11 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import io
 import json
 import logging
 import math
+import os
 import re
 import shutil
+import threading
+import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,6 +33,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ..config import read_version
+from ..logthrottle import log_throttle
 from ..storage.files import DrawingFiles
 from .bindings import BindingError, binding_tags, validate_binding
 from .schedules import validate_schedule
@@ -56,10 +62,61 @@ MAX_RESTORE_BYTES = 64 * 1024 * 1024
 _DRAWING_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 # Slags → tekst på siden Backup (filnavnet scada-<slags>-…). Filnavnsmønstret bygges af den samme liste, så en ny slags altid kan
 # hentes og gendannes (v6.0.0 b0395: "pre-v6" og "foer-signalvej-fjern" manglede i mønstret).
-_KIND_TEXT = {"auto": "auto", "foer-restore": "før restore", "foer-plc-fjern": "før PLC fjernet", "foer-tag-slet": "før tags slettet", "pre-update": "før opdatering", "pre-v6": "før opgradering til v6", "foer-signalvej-fjern": "før signalvejene blev fjernet"}
-_BACKUP_NAME = re.compile(r"^(scada-(" + "|".join(re.escape(k) for k in _KIND_TEXT) + r")-\d{8}-\d{6}\.json"
+_KIND_TEXT = {"auto": "auto", "foer-restore": "før restore", "foer-plc-fjern": "før PLC fjernet", "foer-tag-slet": "før tags slettet", "pre-update": "før opdatering", "pre-v6": "før opgradering til v6", "foer-signalvej-fjern": "før signalvejene blev fjernet",
+              "foer-versionsbeskaering": "før beskæring af tegningsversioner"}
+# Projekt-backups er .json.gz fra v6.32.0 (DRI-3); ældre .json kan stadig vises, hentes og gendannes
+_BACKUP_NAME = re.compile(r"^(scada-(" + "|".join(re.escape(k) for k in _KIND_TEXT) + r")-\d{8}-\d{6}\.json(\.gz)?"
                           r"|trends-(auto|foer-plc-fjern|foer-tag-slet)-\d{8}-\d{6}\.db\.gz)\Z")
+_CONFIG_FILE = re.compile(r"^scada-(?P<kind>[a-z0-9-]+?)-\d{8}-\d{6}\.json(\.gz)?\Z")
 MAX_ERRORS = 25
+MAX_RESTORE_UNPACKED_BYTES = 256 * 1024 * 1024   # udpakket JSON ved gendannelse (zip-bombe-værn)
+MIN_FREE_BYTES = 200 * 1024 * 1024               # ledig plads der altid skal være tilbage efter en backup
+MIN_CONFIG_BACKUP_BYTES = 50 * 1024 * 1024
+MB = 1024 * 1024
+GZIP_MAGIC = b"\x1f\x8b"
+STALE_TMP_S = 3600.0                             # oprydning ved opstart: halvfærdige filer ældre end 1 time
+SPACE_PROBLEM_TTL_S = 24 * 3600.0                # et pladsproblem på Status udløber efter 24 timer
+STALE_MOVED_S = 7 * 86400.0                      # ... og trends.db.moved ældre end 7 dage
+
+
+def read_backup_json(raw: bytes | bytearray) -> Any:
+    """Indholdet af en backup-fil (rå JSON eller gzip) → Python-objekt. Gzip udpakkes i bidder med loft (`MAX_RESTORE_UNPACKED_BYTES`).
+    Kaster ServiceError(400/413) med dansk tekst."""
+    if raw[:2] == GZIP_MAGIC:
+        out = bytearray()
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as src:
+                while chunk := src.read(1024 * 1024):
+                    if len(out) + len(chunk) > MAX_RESTORE_UNPACKED_BYTES:
+                        raise ServiceError(413, f"Backup-filen er for stor udpakket (max {MAX_RESTORE_UNPACKED_BYTES // MB} MB) — "
+                                                "den afvises som beskyttelse mod en komprimeringsbombe")
+                    out += chunk
+        except (OSError, EOFError, zlib.error):
+            raise ServiceError(400, "Filen er ikke en gyldig .gz-fil (beskadiget eller afkortet)") from None
+        raw = out        # (json.loads læser en bytearray direkte — ingen ekstra kopi)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ServiceError(400, "Filen er ikke gyldig JSON") from None
+
+
+def _fsync_dir(path: Path) -> None:
+    """fsync af en mappe, så omdøbningen overlever et strømsvigt (virker ikke på Windows — springes over)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _disk_free(path: Path) -> int:
+    """Ledig plads på disken under `path` (egen funktion, så tests kan erstatte den)."""
+    return shutil.disk_usage(path).free
 
 
 def _alarm_fields(t: dict[str, Any], datatype: str) -> tuple[dict[str, Any], str]:
@@ -137,6 +194,10 @@ class BackupService:
         self.trend_db: Any = None  # sættes når trend-historikken er startet (main.py)
         backup_dir.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
+        # Status (DRI-3): dele der blev sprunget over pga. plads ("config"/"trends" → {at, message}), og seneste oprydning
+        self.space_problems: dict[str, dict[str, Any]] = {}
+        self.last_cleanup: dict[str, Any] | None = None
+        self._state_lock = threading.Lock()
 
     # ----------------------------------------------------------------- eksport
 
@@ -178,25 +239,161 @@ class BackupService:
             "library_layout": data["library_layout"],
         }
 
+    # ------------------------------------------------------------ plads og oprydning (DRI-3)
+
+    def require_space(self, need: int, what: str, path: Path, status_key: str | None = None) -> None:
+        """Kræv `need` bytes + 200 MB ledigt på disken under `path`. ServiceError(507) med hvor meget der mangler; registreres til Status
+        (`space_problems[status_key]`, kun for automatiske kilder: `config.auto`, `trends.auto`, `config.pre-update`; ryddes igen når der er plads, ved
+        et senere tjek, eller efter 24 timer). Andre kald (manuel download, før restore, første beskæring) giver kun 507 til kalderen. Kan pladsen ikke måles, fortsættes der (disken kan stadig fejle senere)."""
+        try:
+            free = _disk_free(path)
+        except OSError as exc:
+            log.warning("Ledig plads kunne ikke måles under %s: %s", path, exc)
+            return
+        required = need + MIN_FREE_BYTES
+        if free >= required:
+            if status_key:
+                with self._state_lock:
+                    self.space_problems.pop(status_key, None)
+                log_throttle.ok(f"backup.space.{status_key}", log, f"Plads til {what}")
+            return
+        mb = lambda n: -(-n // MB)  # noqa: E731 — op til hele MB
+        msg = (f"For lidt ledig plads til {what}: der kræves ca. {mb(required)} MB ledigt (forventet størrelse {mb(need)} MB + "
+               f"{MIN_FREE_BYTES // MB} MB reserve), men der er kun {free // MB} MB — der mangler {mb(required - free)} MB. "
+               "Frigør plads (slet gamle backups eller logfiler, se System › Status) og prøv igen.")
+        if status_key:
+            with self._state_lock:
+                self.space_problems[status_key] = {"at": time.time(), "message": msg, "required": required}
+            log_throttle.error(f"backup.space.{status_key}", "Backup sprunget over: %s", msg, logger=log)
+        raise ServiceError(507, msg)
+
+    def space_status(self, now: float | None = None) -> dict[str, dict[str, Any]]:
+        """Aktuelle pladsproblemer til Status. Et problem forsvinder, når disken nu har plads til det, der manglede, eller efter 24 timer."""
+        now = time.time() if now is None else now
+        with self._state_lock:
+            items = list(self.space_problems.items())
+        try:
+            free: int | None = _disk_free(self.backup_dir)
+        except OSError:
+            free = None
+        out = {}
+        for key, p in items:
+            if now - p["at"] > SPACE_PROBLEM_TTL_S or (free is not None and free >= p.get("required", float("inf"))):
+                with self._state_lock:
+                    if self.space_problems.get(key) is p:
+                        del self.space_problems[key]
+                continue
+            out[key] = dict(p)
+        return out
+
+    def note_cleanup(self, freed_bytes: int, files: int, versions: int) -> None:
+        """Registrér en oprydning til Status (frigjort plads, tidspunkt). Oprydninger tæt på hinanden (opstart) lægges sammen."""
+        now = time.time()
+        with self._state_lock:
+            prev = self.last_cleanup
+            if prev is not None and now - prev["at"] < 300:
+                freed_bytes += prev["freed_bytes"]
+                files += prev["files"]
+                versions += prev["versions"]
+            self.last_cleanup = {"at": now, "freed_bytes": freed_bytes, "files": files, "versions": versions}
+
+    def cleanup_stale(self, data_dir: Path, trend_path: Path | None = None, now: float | None = None,
+                      trend_fallback: bool = False) -> dict[str, Any]:
+        """Ryd halvfærdige filer efter nedbrud/strømsvigt (kør i en tråd ved opstart). Kun disse, kun almindelige filer (ingen symlinks),
+        kun i backupmappen og datamappens tmp/:
+        - `*.tmp`, `*.tmp-db`, `.<navn>.<pid>.tmp` ældre end 1 time
+        - `trends.db.moved` (+ -wal/-shm) ældre end 7 dage — i datamappen og i den konfigurerede trend-mappe (`.moved` ligger på den GAMLE
+          placering). Er trend-stien faldet tilbage til datamappen (`trend_fallback`), røres `.moved` slet ikke: historikken på den manglende
+          disk er urørt, og en `.moved` kan være den eneste kopi
+        Rører aldrig failed-restore-*, interrupted-update-*, scada.db* eller trends.db selv."""
+        now = time.time() if now is None else now
+        removed: list[tuple[str, int]] = []
+
+        def remove(p: Path, max_age: float) -> None:
+            try:
+                if p.is_symlink() or not p.is_file():
+                    return
+                st = p.stat()
+                if now - st.st_mtime < max_age:
+                    return
+                p.unlink()
+            except OSError as exc:
+                log.warning("Oprydning: kunne ikke slette %s: %s", p, exc)
+                return
+            removed.append((str(p), st.st_size))
+            log.info("Oprydning ved opstart: slettede %s (%d bytes)", p.name, st.st_size)
+
+        for d in (self.backup_dir, data_dir / "tmp"):
+            try:
+                names = sorted(os.listdir(d)) if d.is_dir() and not d.is_symlink() else []
+            except OSError as exc:
+                log.warning("Oprydning: kunne ikke læse %s: %s", d, exc)
+                continue
+            for name in names:
+                if name.endswith(".tmp") or name.endswith(".tmp-db"):
+                    remove(d / name, STALE_TMP_S)
+        if trend_path is not None and not trend_fallback:
+            for d in dict.fromkeys((data_dir, trend_path.parent)):
+                for suffix in ("", "-wal", "-shm"):
+                    remove(d / (trend_path.name + ".moved" + suffix), STALE_MOVED_S)
+        freed = sum(s for _, s in removed)
+        if removed:
+            self.note_cleanup(freed, len(removed), 0)
+        return {"files": len(removed), "bytes": freed, "names": [Path(n).name for n, _ in removed]}
+
+    def _config_files(self) -> list[tuple[Path, str]]:
+        """Projekt-backups (.json og .json.gz) i backupmappen → (sti, slags), sorteret efter navn (= tidspunkt)."""
+        out = []
+        try:
+            names = sorted(os.listdir(self.backup_dir))
+        except OSError:
+            return []
+        for name in names:
+            m = _CONFIG_FILE.match(name)
+            p = self.backup_dir / name
+            if m and p.is_file() and not p.is_symlink():
+                out.append((p, m.group("kind")))
+        return out
+
     def save_to_server(self, kind: str, created_by: str) -> str:
-        name = f"scada-{kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+        """Gem en projekt-backup som scada-<slags>-<tid>.json.gz (gzip niveau 6; tmp + fsync + replace). ServiceError(507) uden plads."""
+        files = self._config_files()
+        newest = 0
+        if files:
+            try:
+                newest = max(files, key=lambda f: f[0].stat().st_mtime)[0].stat().st_size
+            except OSError:
+                newest = 0
+        self.require_space(max(int(newest * 1.5), MIN_CONFIG_BACKUP_BYTES), "projekt-backuppen", self.backup_dir,
+                           {"auto": "config.auto", "pre-update": "config.pre-update"}.get(kind))
+        name = f"scada-{kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json.gz"
         path = self.backup_dir / name
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.export(created_by), ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
+        tmp = self.backup_dir / f".{name}.{os.getpid()}-{threading.get_ident()}.tmp"
+        data = json.dumps(self.export(created_by), ensure_ascii=False).encode("utf-8")
+        try:
+            with tmp.open("wb") as f:
+                with gzip.GzipFile(fileobj=f, mode="wb", compresslevel=6, mtime=int(time.time())) as gz:
+                    view = memoryview(data)
+                    for i in range(0, len(view), MB):
+                        gz.write(view[i:i + MB])
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            _fsync_dir(self.backup_dir)
+        finally:
+            tmp.unlink(missing_ok=True)
         self._prune(kind)
         return name
 
     def _prune(self, kind: str) -> None:
-        files = sorted(self.backup_dir.glob(f"scada-{kind}-*.json"))
-        for old in files[: max(0, len(files) - self.keep)]:
+        mine = [p for p, k in self._config_files() if k == kind]
+        for old in mine[: max(0, len(mine) - self.keep)]:
             old.unlink(missing_ok=True)
 
     def list_server_backups(self) -> list[dict[str, Any]]:
         out = []
-        for p in sorted(self.backup_dir.glob("scada-*.json"), reverse=True):
+        for p, kind in reversed(self._config_files()):
             st = p.stat()
-            kind = p.name[len("scada-"):-len("-YYYYmmdd-HHMMSS.json")]
             out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime, "kind": _KIND_TEXT.get(kind, kind)})
         for p in sorted(self.backup_dir.glob("trends-*.db.gz"), reverse=True):
             st = p.stat()
@@ -206,16 +403,34 @@ class BackupService:
 
     # ------------------------------------------------------- trend-historik
 
-    def write_trend_snapshot(self, dest_gz: Path) -> int:
+    def write_trend_snapshot(self, dest_gz: Path, status_key: str | None = None) -> int:
         """Komprimeret øjebliksbillede af trend-historikken → filstørrelse. Blokerende (kør i en tråd)."""
         if self.trend_db is None:
             raise ServiceError(503, "Trend-historikken er ikke startet")
+        db_size = wal_size = 0
+        try:
+            db_path = Path(self.trend_db.path)
+            db_size = db_path.stat().st_size
+            wal_size = db_path.with_name(db_path.name + "-wal").stat().st_size
+        except (OSError, AttributeError, TypeError):
+            pass
+        last_gz = 0
+        try:
+            last_gz = max((p.stat().st_size for p in self.backup_dir.glob("trends-*.db.gz")), default=0)
+        except OSError:
+            pass
+        # den ukomprimerede kopi (.tmp-db, inkl. WAL) + den komprimerede fil (som seneste, mindst halvdelen af databasen) + reserve
+        need = db_size + wal_size + max(int(last_gz * 1.2), int(db_size * 0.5))
+        self.require_space(need, "historik-øjebliksbilledet", dest_gz.parent, status_key)
         raw = dest_gz.with_name(dest_gz.name + ".tmp-db")
         tmp = dest_gz.with_name(dest_gz.name + ".tmp")
         try:
             self.trend_db.snapshot(raw)
-            with raw.open("rb") as src, gzip.open(tmp, "wb", compresslevel=6) as dst:
-                shutil.copyfileobj(src, dst, 1024 * 1024)
+            with raw.open("rb") as src, tmp.open("wb") as f:
+                with gzip.GzipFile(fileobj=f, mode="wb", compresslevel=6) as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                f.flush()
+                os.fsync(f.fileno())
             tmp.replace(dest_gz)
         finally:
             raw.unlink(missing_ok=True)
@@ -226,7 +441,7 @@ class BackupService:
         """Øjebliksbillede af historikken. `kind` "foer-plc-fjern": før en PLC fjernes med historik (egen slags, så de
         automatiske ikke ryddes af den — og omvendt). Blokerende (kør i en tråd)."""
         name = f"trends-{kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db.gz"
-        self.write_trend_snapshot(self.backup_dir / name)
+        self.write_trend_snapshot(self.backup_dir / name, "trends.auto" if kind == "auto" else None)
         files = sorted(self.backup_dir.glob(f"trends-{kind}-*.db.gz"))
         for old in files[: max(0, len(files) - max(self.trend_keep, 1 if kind != "auto" else 0))]:
             old.unlink(missing_ok=True)
@@ -698,12 +913,11 @@ class BackupService:
 
     # ---------------------------------------------------------------- restore
 
-    async def restore(self, backup: Any, actor: str) -> dict[str, Any]:
-        async with self._lock:
-            data = self.validate(backup)
-            before = self.save_to_server("foer-restore", actor)
-            old_keys = {p["key"] for p in self.db.list_plcs()}
-            staging = self.files.stage(data["files"])
+    def _swap_in_project(self, data: dict[str, Any]) -> None:
+        """Skift filer og database ud (blokerende; kør i en tråd). Under `mutation_lock`: ikke samtidig med en beskæring af versioner
+        eller nye versioner (DRI-3). Fejler databasen, gendannes de gamle filer."""
+        staging = self.files.stage(data["files"])
+        with self.files.mutation_lock:
             old_dir = self.files.swap_in(staging)
             try:
                 self.db.replace_project(data)
@@ -712,6 +926,15 @@ class BackupService:
                 self.files.swap_back(old_dir)
                 raise ServiceError(500, "Restore fejlede — den tidligere tilstand er bevaret") from None
             shutil.rmtree(old_dir, ignore_errors=True)
+            from .drawings import PRUNE_DONE_KEY
+            self.db.set_meta(PRUNE_DONE_KEY, None)   # de gendannede versioner kan beskæres: ny backup før den første beskæring
+
+    async def restore(self, backup: Any, actor: str) -> dict[str, Any]:
+        async with self._lock:
+            data = self.validate(backup)
+            before = self.save_to_server("foer-restore", actor)
+            old_keys = {p["key"] for p in self.db.list_plcs()}
+            await asyncio.to_thread(self._swap_in_project, data)      # låsen tages i tråden: event-loopet blokeres ikke
 
             new_keys = {p["key"] for p in data["plcs"]}
             for key in old_keys - new_keys:

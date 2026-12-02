@@ -4,6 +4,11 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.32.0 build 0480] — 2026-12-02 — Disk og backup (DRI-3): komprimeret backup, pladstjek, oprydning, beskæring af tegningsversioner, færre gentagne fejl i loggen
+
+Server-backups gemmes som `.json.gz` (tmp + fsync + mappe-fsync); gendannelse (UI og API) genkender gzip på de første bytes, 64 MB komprimeret upload og højst 256 MB udpakket; UI'et sender gzip uændret og pakker kun ud til forhåndsvisning (`DecompressionStream`). Pladstjek (507 med manglende MB) før projekt-backup og trend-snapshot; automatisk backup springer delen over og viser `backup_space` på Status (ryddes ved plads igen eller efter 24 t); manglende plads til backup før opdatering afviser opdateringen. Oprydning ved opstart af efterladte `*.tmp`/`*.tmp-db` (> 1 t) og `trends.db.moved` (> 7 dage, ikke ved fallback). Tegninger beholder de 50 nyeste versioner + den aktive (backup før første beskæring, audit, fælles lås med gendannelse). `app/logthrottle.py`: gentagne fejl logges med stak første gang, derefter højst hvert 10. minut med antal; tællere på `/metrics`.
+`backend/app/services/backup.py`, `backend/app/api/backup.py`, `backend/app/services/backup_targets.py`, `backend/app/services/drawings.py`, `backend/app/api/drawings.py`, `backend/app/storage/db.py`, `backend/app/storage/files.py`, `backend/app/logthrottle.py` (ny), `backend/app/main.py`, `backend/app/maint.py`, `backend/app/services/{health,metrics,trends,alarms,health_alarms,notifier,plc_runtime,schedules,symbol_runtime}.py`, `backend/app/plc/sse.py`, `backend/tests/test_dri3.py` (ny), `backend/tests/test_backup.py`, `frontend/src/lib/backupFile.ts` (ny) + test, `frontend/src/pages/{Backup,Status,DrawEditor,Drawings}.svelte`, `frontend/src/lib/status.ts`, manual `06-tegninger.md`, `07-tegn.md`, `13-system.md` + LLM-tillæg, `docs/PLATFORM_OG_KRAV.md`, FEATURES, BUGS, PLAN.
+
 ## [6.31.0 build 0479] — 2026-12-02 — Test: WebSocket-delta venter på den nye værdi (ustabil i Release-kørslen)
 
 `backend/tests/test_drawings_api.py` (`test_websocket_snapshot_delta_and_plc_status`: en delta med den gamle værdi før ændringen godtages ikke som svaret).

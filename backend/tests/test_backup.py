@@ -1,5 +1,6 @@
 """Backup/restore: rundtur, validering uden ændringer, roller, tilbagerulning."""
 
+import gzip
 import json
 import time
 
@@ -166,7 +167,8 @@ def test_server_backup_files_and_pruning(api):
     listed = [f["name"] for f in api.get("/api/backup/files").json()]
     assert listed == list(reversed(names[1:]))  # ældste er ryddet op
     r = api.get(f"/api/backup/files/{names[-1]}")
-    assert r.status_code == 200 and r.json()["format"] == "hypervisionplc-scada-backup"
+    assert names[-1].endswith(".json.gz") and r.headers["content-type"] == "application/gzip"
+    assert json.loads(gzip.decompress(r.content))["format"] == "hypervisionplc-scada-backup"   # DRI-3: filerne ligger komprimeret
     for bad in ("..%2Fscada.db", "scada.db", "scada-auto-1.json"):
         assert api.get(f"/api/backup/files/{bad}").status_code in (400, 404)
 

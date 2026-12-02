@@ -101,6 +101,15 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.gauge("scada_last_backup_age_seconds", "Sekunder siden seneste automatiske backup", b.get("last_age_s"))
     x.gauge("scada_backups_stored", "Gemte automatiske backups", b.get("count"))
 
+    x.gauge("scada_backup_space_problem", "En backup blev sprunget over, fordi der ikke var plads (1)", 1 if d.get("backup_space") else 0)
+    cl = d.get("cleanup") or {}
+    x.gauge("scada_cleanup_last_timestamp_seconds", "Seneste oprydning (halvfærdige filer, tegningsversioner) (Unix-tid)", cl.get("at"))
+    x.gauge("scada_cleanup_last_freed_bytes", "Plads frigjort ved seneste oprydning", cl.get("freed_bytes"))
+    lt = d.get("log_throttle") or {}
+    x.counter("scada_repeated_errors_total", "Gentagelige fejl (løkker) siden start", lt.get("errors"))
+    x.counter("scada_log_suppressed_total", "Gentagne fejl, der ikke blev skrevet til loggen (begrænset til én pr. 10 min)", lt.get("suppressed"))
+    x.gauge("scada_repeated_errors_active", "Fejl der gentager sig lige nu (nøgler i fejl)", lt.get("failing"))
+
     disk = d.get("disk") or {}
     x.gauge("scada_disk_free_bytes", "Ledig plads på datadisken", disk.get("free"))
     x.gauge("scada_disk_total_bytes", "Datadiskens størrelse", disk.get("total"))

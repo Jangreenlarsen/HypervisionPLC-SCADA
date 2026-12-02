@@ -1285,6 +1285,7 @@
               v{v.version} <span class="muted">{v.version === current.active_version ? '(udgivet)' : '(kladde)'}</span>{v.comment ? ` — ${v.comment}` : ''}</button>
           {/each}
         </div>
+        <span class="muted small">Ældre end de 50 nyeste versioner slettes automatisk (den aktive bevares).</span>
         {#if !isActive}<hr class="mrule" /><button class="primary" onclick={menuDo(publishLoaded)}>Udgiv v{loadedVersion}</button>{/if}
       </Menu>
     {:else}

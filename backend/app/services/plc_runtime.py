@@ -31,6 +31,7 @@ from ..plc.sse import SseListener
 from .live_cache import LiveCache, LiveValue
 from .tagsource import CHANNELS, ST_TYPE_MAP, TagSource, apply_scaling, decode_words
 from ..aio import wait_for
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -260,6 +261,7 @@ class PlcRuntime:
                 if full:
                     self._last_full = now
                 retry = 1.0
+                log_throttle.ok(f"plc.poll.{self.key}", log, f"Poll-løkke for {self.key}")
                 if self._throttled_since is not None:
                     log.info("PLC %s: svarer igen efter rate-limit (%.0f s)", self.key, time.monotonic() - self._throttled_since)
                     self._throttled_since = None
@@ -278,7 +280,7 @@ class PlcRuntime:
                     # stigende login-fejl. Rettes adgangskoden i SCADA, genstartes forbindelsen alligevel straks.
                     interval = max(interval, self.auth_retry_s)
             except Exception as exc:  # sidste værn: løkken må ikke dø stille
-                log.exception("Uventet fejl i poll-løkke for %s", self.key)
+                log_throttle.error(f"plc.poll.{self.key}", "Uventet fejl i poll-løkke for %s", self.key, exc_info=True, logger=log)
                 self._on_error(f"Intern fejl: {exc}")
                 interval = retry
                 retry = min(retry * 2, self.error_retry_max)

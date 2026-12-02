@@ -19,7 +19,7 @@ Kilde: `docs/ANALYSE_2026-11-29.md` bølge 4, DRI-3 (fund D-06, D-07; BUGS P1 "B
    - Nye server-backups gemmes som `scada-<slags>-<tid>.json.gz`. Det forventes at give 10-15 % af den nuværende størrelse, fordi SVG og JSON komprimerer godt.
    - Liste, beskæring (`_prune`), download, backup-destinationer (`scada-auto-` som præfiks) og `scada-maint backups` håndterer både `.json` og `.json.gz`, så gamle backups fortsat vises og ryddes op.
    - Gendannelse (upload) genkender gzip på de første bytes og accepterer både `.json` og `.json.gz`.
-   - Grænser ved gendannelse: 64 MB på selve uploaden (nginx), og en ny grænse på 512 MB udpakket JSON, som udpakkes i bidder, så en "zip-bombe" afvises.
+   - Grænser ved gendannelse: 64 MB på selve uploaden (nginx), og en ny grænse på 256 MB udpakket JSON, som udpakkes i bidder, så en "zip-bombe" afvises.
    - Download fra UI'et giver den komprimerede fil.
 2. **Pladstjek før backup og trend-snapshot**
    - Før projekt-backup kræves forventet størrelse plus 200 MB fri plads. Den forventede størrelse er den seneste backups størrelse × 1,5, mindst 50 MB.

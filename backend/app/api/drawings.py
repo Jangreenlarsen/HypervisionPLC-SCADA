@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..services.drawings import DrawingService
+from ..services.drawings import KEEP_VERSIONS, DrawingService
 from ..services.errors import ServiceError
 from ..services.scope import ScopeService
 from .auth import ENGINEER, VIEWER, audit
@@ -155,8 +156,12 @@ async def delete_drawing(drawing_id: str, request: Request) -> None:
 @router.post("/{drawing_id}/versions", status_code=201, dependencies=[ENGINEER])
 async def add_version(drawing_id: str, body: VersionCreate, request: Request) -> dict[str, Any]:
     _check(request, drawing_id)
-    result = _svc(request).add_version(drawing_id, body.svg, body.comment, body.activate)
+    # i en tråd: beskæringen (og dens backup før den første) må ikke blokere event-loopet
+    result = await asyncio.to_thread(_svc(request).add_version, drawing_id, body.svg, body.comment, body.activate)
+    pruned = result.pop("pruned", [])
     audit(request, "drawing.version", drawing_id, {"version": result["version"], "report": result["report"]})
+    if pruned:      # DRI-3: ældre versioner end de nyeste 50 (den aktive bevares) er slettet
+        audit(request, "drawing.prune", drawing_id, {"versions": pruned, "kept": KEEP_VERSIONS})
     return {**result, "drawing": _out(request, result["drawing"])}
 
 

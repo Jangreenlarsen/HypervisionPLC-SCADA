@@ -14,7 +14,7 @@ Tryk **Upload tegning**, vælg en SVG-fil (højst 5 MB), og giv den et **navn** 
 
 ## Versioner
 
-Hver gang du uploader eller gemmer, opstår en ny **version**. **Versioner** viser listen; **Gør aktiv** vælger, hvilken version Overview viser. Du kan derfor forberede en ny version uden at brugerne ser den, og gå tilbage, hvis noget går galt. **Upload ny version** lægger en ny version til en eksisterende tegning.
+Hver gang du uploader eller gemmer, opstår en ny **version**. **Versioner** viser listen; **Gør aktiv** vælger, hvilken version Overview viser. Du kan derfor forberede en ny version uden at brugerne ser den, og gå tilbage, hvis noget går galt. **Upload ny version** lægger en ny version til en eksisterende tegning. Hver tegning beholder de **50 nyeste** versioner og den aktive; ældre versioner slettes automatisk (når der gemmes en ny, og ved opstart), og sletningen skrives i auditloggen. Før den allerførste sletning tages en backup (*før beskæring af tegningsversioner*).
 
 ![Versioner af en tegning: Gør aktiv, upload ny version og visning af selve SVG'en](../../public/manual/tegninger-versioner.png)
 

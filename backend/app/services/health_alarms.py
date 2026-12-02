@@ -17,6 +17,7 @@ import logging
 import time
 from typing import Any, Callable
 
+from ..logthrottle import log_throttle
 from .alarms import Condition
 
 log = logging.getLogger(__name__)
@@ -45,10 +46,11 @@ class HealthAlarms:
             try:
                 details = await self.health.details(self.state, lag_window_s=self.sample_s)
                 self.update(details.get("problems", []), time.time())
+                log_throttle.ok("health_alarms.sample", log, "Måling af systemhelbred")
             except asyncio.CancelledError:
                 raise
             except Exception:
-                log.exception("Måling af systemhelbred til alarmer fejlede")
+                log_throttle.error("health_alarms.sample", "Måling af systemhelbred til alarmer fejlede", exc_info=True, logger=log)
             await asyncio.sleep(self.sample_s)
 
     def update(self, problems: list[dict[str, str]], now: float) -> None:
