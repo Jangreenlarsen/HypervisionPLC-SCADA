@@ -210,7 +210,8 @@ def test_websocket_snapshot_delta_and_plc_status(api, mock_plc):
         while True:
             msg = ws.receive_json()
             seen_plcs = seen_plcs or msg["type"] == "plcs"
-            if msg["type"] == "delta" and "Niveau" in msg["values"]:
+            # (en delta med den gamle værdi kan nå frem før ændringen, fx ved et kvalitetsskift — vent på den nye)
+            if msg["type"] == "delta" and "Niveau" in msg["values"] and msg["values"]["Niveau"]["value"] != pytest.approx(50.0):
                 assert msg["values"]["Niveau"]["value"] == pytest.approx(70.0)
                 break
         while not seen_plcs:  # PLC-status sendes senest efter ~2 s
