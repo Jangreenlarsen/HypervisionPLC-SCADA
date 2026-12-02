@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.34.1 build 0484] — 2026-12-02 — Opdateringshjælperen rydder en udpakket pakke efter en dræbt kørsel
+
+En hjælper, der blev dræbt (strømsvigt, kill) efter udpakning, efterlod `work.*` i `/var/lib/hypervisionplc-scada-update` for altid (fyldte disken, og CI-OTA-testens trin 19 tolkede den som en afvist pakke, der var pakket ud — Release v6.34.0 fejlede derfor). Hjælperen fjerner nu gamle `work.*`-mapper ved start (kun én kører ad gangen). `deploy/apply-update.sh`.
+
 ## [6.34.0 build 0483] — 2026-12-02 — Tekst: Hjælper-siden nævner signaturen; manualen: kør allow-unsigned lige før installationen
 
 Første opdatering, der installeres af den nye, signaturkrævende hjælper. `frontend/src/pages/SystemAssist.svelte`, `frontend/src/manual/13-system.md`.
