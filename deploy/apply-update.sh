@@ -75,6 +75,8 @@ chmod 2750 "$W"
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 # Databasekopier fra afbrudte opdateringer og fejlede gendannelser (vist af `scada-maint status`) ryddes efter 30 dage
 find "$W" -maxdepth 1 -type f \( -name 'interrupted-update-*' -o -name 'failed-restore-*' \) -mtime +30 -exec rm -f {} + 2>/dev/null
+# Udpakket pakke efter en dræbt hjælper (strømsvigt, kill): kun én hjælper kører ad gangen (oneshot-enhed), og $W er root's egen
+find "$W" -mindepth 1 -maxdepth 1 -type d -name 'work.*' -exec rm -rf {} + 2>/dev/null
 
 # Anmodningen tages ind i root-mappen med ÉT atomisk mv (et symlink flyttes som symlink og afvises nedenfor) — og fjernes dermed
 # fra <data>/updates, så .path-enheden ikke udløser os igen og igen. Lykkes flytningen ikke, slettes den, af samme grund.

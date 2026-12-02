@@ -2,6 +2,10 @@
 
 ---
 
+## v6.34.1 — 2026-12-02 — Oprydning efter en afbrudt opdatering
+
+- En opdatering, der blev afbrudt midt i (strømsvigt), kunne efterlade en udpakket kopi af pakken på disken. Den ryddes nu op ved næste opdatering.
+
 ## v6.34.0 — 2026-12-02 — Kun pakker fra udgiveren kan installeres
 
 - **Opdateringer og hjælperens modeller er nu signeret af udgiveren.** Serveren installerer kun en pakke, hvis signaturen passer med udgiverens nøgle på maskinen — en ændret eller fremmed pakke afvises, før noget af den køres. Det lukker den sidste vej fra en kompromitteret webtjeneste til root.
