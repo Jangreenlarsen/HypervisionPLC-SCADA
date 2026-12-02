@@ -24,6 +24,18 @@ _auth._SCRYPT = {"n": 2**10, "r": 8, "p": 1}
 _clock.sync_source = lambda: None
 
 
+@pytest.fixture(autouse=True)
+def _publisher_keys(tmp_path_factory, monkeypatch):
+    """SIK-4: tjenesten og scada-tool kontrollerer pakkers signatur mod nøglerne i SCADA_KEYS_DIR — i testene en engangsnøgle
+    (tests/sigkeys.py), aldrig udgiverens rigtige. Testene af signaturerne sætter selv mappen, hvor det betyder noget."""
+    from tests import sigkeys
+    d = tmp_path_factory.getbasetemp() / "publisher-keys"
+    if not (d / sigkeys.KEY_NAME).exists():
+        sigkeys.install_key(d)
+    monkeypatch.setenv("SCADA_KEYS_DIR", str(d))
+    return d
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"

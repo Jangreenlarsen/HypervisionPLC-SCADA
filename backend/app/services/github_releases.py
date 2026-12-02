@@ -2,7 +2,8 @@
 
 Pakken klargøres derefter præcis som en uploadet pakke (`UpdateService.stage`): samme kontrol, backup, installation og
 tilbagerulning. Kontrolsummen (`scada-*.tar.sha256`) hentes fra samme udgivelse og beskytter mod beskadigelse under
-hentningen — ikke mod en kompromitteret GitHub-konto (samme niveau som deploy/bootstrap.sh).
+hentningen. Udgiverens signatur (`scada-*.tar.sig`, SIK-4) hentes med og kontrolleres af tjenesten og af root-hjælperen —
+den beskytter også mod en kompromitteret GitHub-konto. En udgivelse uden `.sig` hentes ikke.
 """
 
 from __future__ import annotations
@@ -30,6 +31,10 @@ _SHA = re.compile(r"^([0-9a-fA-F]{64})\b")
 TIMEOUT_S = 15.0
 NOTES_MAX = 4000
 DOWNLOAD_DEADLINE_S = 10 * 60      # hele hentningen, ikke kun pr. læsning
+MAX_SIG_BYTES = 1024               # en .sig er ca. 90 bytes (base64 af 64 bytes)
+MAX_SHA_BYTES = 1024               # en .sha256 er ca. 90 bytes
+# Kun GitHub og GitHubs download-domæner — også efter omdirigeringer (samme liste bruges af services/llm_catalog.py)
+ALLOWED_HOSTS = {"api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 
 
 class GitHubReleases:
@@ -44,8 +49,26 @@ class GitHubReleases:
         return bool(_REPO.match(self.repo))
 
     def _client(self) -> httpx.Client:
-        return httpx.Client(transport=self.transport, timeout=TIMEOUT_S, follow_redirects=True, max_redirects=5,
-                            headers={"Accept": "application/vnd.github+json", "User-Agent": "HypervisionPLC-SCADA"})
+        def guard(request: httpx.Request) -> None:   # også efter omdirigeringer
+            if request.url.scheme != "https" or request.url.host not in ALLOWED_HOSTS:
+                raise ServiceError(502, f"GitHub sendte hentningen videre til en ukendt adresse ({request.url.host})")
+        # trust_env=False: ingen proxy/netrc fra tjenestens miljø
+        return httpx.Client(transport=self.transport, timeout=TIMEOUT_S, follow_redirects=True, max_redirects=5, trust_env=False,
+                            headers={"Accept": "application/vnd.github+json", "User-Agent": "HypervisionPLC-SCADA"},
+                            event_hooks={"request": [guard]})
+
+    @staticmethod
+    def _small(c: httpx.Client, url: str, limit: int, what: str) -> bytes:
+        """En lille fil (.sig, .sha256) — streamet med en størrelsesgrænse, så GitHub (eller en omdirigering) ikke kan sende vilkårligt meget."""
+        with c.stream("GET", url) as r:
+            if r.status_code != 200:
+                raise ServiceError(502, f"{what} kunne ikke hentes (fejl {r.status_code})")
+            data = b""
+            for chunk in r.iter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise ServiceError(502, f"{what} fra GitHub er ugyldig (for stor)")
+        return data
 
     def _require_enabled(self) -> None:
         if not self.enabled:
@@ -86,7 +109,7 @@ class GitHubReleases:
         if not t or t.group(1) != version:
             raise ServiceError(502, f"Udgivelsens tag ({tag[:40] or '?'}) passer ikke med pakken ({pkg['name']})")
         size = pkg.get("size")
-        info = {"tag": tag, "version": version, "build": build, "name": pkg["name"],
+        info = {"tag": tag, "version": version, "build": build, "name": pkg["name"], "signed": f"{pkg['name']}.sig" in assets,
                 "size": size if isinstance(size, int) and size >= 0 else 0, "published_at": rel.get("published_at"), "url": rel.get("html_url"),
                 "notes": str(rel.get("body") or "")[:NOTES_MAX], "repo": self.repo}
         info["relation"] = relation(self.current(), info)
@@ -95,19 +118,22 @@ class GitHubReleases:
     # ------------------------------------------------------------- hent
     def download(self, target: Path, expect_name: str | None = None) -> dict[str, Any]:
         """Hent den nyeste udgivelses pakke til `target` og kontrollér kontrolsummen. `expect_name`: den version admin
-        så — er der kommet en nyere i mellemtiden, afvises hentningen, så der ikke klargøres noget andet end det viste."""
+        så — er der kommet en nyere i mellemtiden, afvises hentningen, så der ikke klargøres noget andet end det viste.
+        → udgivelsens oplysninger + `signature` (indholdet af `<pakke>.sig`, kontrolleres af `UpdateService.stage`)."""
         info = self.latest()
         if expect_name and info["name"] != expect_name:
             raise ServiceError(409, f"Der er kommet en nyere udgivelse ({info['name']}) — søg igen og kontrollér den")
         if info["size"] > MAX_PACKAGE_BYTES:
             raise ServiceError(413, f"Pakken er for stor (max {MAX_PACKAGE_BYTES // 1024 // 1024} MB)")
+        if not info.get("signed"):
+            raise ServiceError(502, f"Udgivelsen {info['tag']} er ikke signeret af udgiveren ({info['name']}.sig mangler) — "
+                                    "den kan ikke installeres")
         base = f"https://github.com/{self.repo}/releases/download/{info['tag']}/{info['name']}"
         try:
             with self._client() as c:
-                s = c.get(base + ".sha256")
-                if s.status_code != 200:
-                    raise ServiceError(502, f"Kontrolsummen kunne ikke hentes (fejl {s.status_code})")
-                m = _SHA.match(s.text.strip())
+                info["signature"] = self._small(c, base + ".sig", MAX_SIG_BYTES, f"Signaturen ({info['name']}.sig)")
+                sha_text = self._small(c, base + ".sha256", MAX_SHA_BYTES, "Kontrolsummen").decode("ascii", "replace")
+                m = _SHA.match(sha_text.strip())
                 if not m:
                     raise ServiceError(502, "Kontrolsummen fra GitHub er ugyldig")
                 expected = m.group(1).lower()

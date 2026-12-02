@@ -113,6 +113,7 @@ def api(tmp_path, monkeypatch):
 def stage(api, model_id, size, name="Testmodel"):
     api.dir.mkdir(parents=True, exist_ok=True)
     (api.dir / "incoming.tar").write_bytes(b"x")
+    (api.dir / "incoming.tar.sig").write_text("x")       # (signaturen kontrolleres ved upload og af root-hjælperen, SIK-4)
     (api.dir / "staged.json").write_text(json.dumps({"sha256": "a" * 64, "size": 1, "manifest": {
         "model": {"id": model_id, "name": name, "size": size}}}))
 

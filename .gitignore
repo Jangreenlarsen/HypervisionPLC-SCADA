@@ -21,6 +21,11 @@ desktop.ini
 
 # Opdateringspakker bygget af deploy/make-package.sh
 scada-*.tar
+scada-*.tar.sig
+scada-llm-*.tar.sig
+# Udgiverens PRIVATE nøgle hører aldrig hjemme i repoet (kun deploy/keys/*.pem = offentlige, SIK-4)
+*.key
+signing.key
 
 # PC-test af demo-PLC'ens ST-programmer
 demo/varme-plc/test/build/

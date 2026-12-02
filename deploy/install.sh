@@ -220,7 +220,7 @@ if [ "$UPDATE" -eq 1 ] && python3 -c 'import venv, ensurepip' 2>/dev/null; then
     echo "(--update: apt springes over)"
 else
     apt-get update -qq
-    apt-get install -y -qq python3 python3-venv libgomp1 >/dev/null   # libgomp1: OpenMP til LLM-hjælperen (llama-server)
+    apt-get install -y -qq python3 python3-venv libgomp1 openssl >/dev/null   # libgomp1: OpenMP til LLM-hjælperen; openssl: signaturkontrol (SIK-4)
 fi
 PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "ukendt")
 [ "$PYV" = "3.13" ] || refuse "Python $PYV efter installationen af pakkerne — SCADA kræver Python 3.13."
@@ -228,6 +228,11 @@ PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null
 # LLM-hjælperens llama-server kræver OpenMP (libgomp1). Ved OTA (--update) kun hvis den mangler, og uden at fejle offline
 if [ "$UPDATE" -eq 1 ] && ! dpkg -s libgomp1 >/dev/null 2>&1; then
     apt-get install -y -qq libgomp1 >/dev/null 2>&1 || echo "BEMÆRK: libgomp1 mangler — LLM-hjælperen kræver 'sudo apt install libgomp1'" >&2
+fi
+
+# Opdateringshjælperen kontrollerer pakkernes signatur med openssl (SIK-4) — uden den afvises alle opdateringer
+if ! command -v openssl >/dev/null 2>&1; then
+    apt-get install -y -qq openssl >/dev/null 2>&1 || echo "ADVARSEL: openssl mangler — opdateringer afvises, til 'sudo apt install openssl' er kørt" >&2
 fi
 
 echo "== Tidssynkronisering (NTP)"
@@ -334,6 +339,83 @@ if [ -n "$NGINX_HOST" ]; then
         echo "SCADA_COOKIE_SECURE=true" >> "$ENVFILE"
     fi
 fi
+
+echo "== Udgiverens nøgler (signerede pakker, SIK-4)"
+# Opdateringshjælperen godkender kun pakker, der er signeret med en nøgle i $KEYDIR (root-ejet, læsbar for alle). Nøglerne fra
+# pakkens deploy/keys/ lægges ind ved en ny installation (eller manuel kørsel som root: man har selv lagt pakken på maskinen), første
+# gang mappen er tom (overgangen fra en version uden signaturer), og når opdateringshjælperen har godkendt pakken
+# (SCADA_KEYS_TRUSTED=1 — så kan en signeret pakke indføre en ny nøgle, fx ved nøgleskift). Nøgler fjernes ALDRIG automatisk, og en
+# eksisterende nøgle overskrives aldrig. En lækket nøgle tilbagekaldes i hånden som root ved at omdøbe den til <navn>.pem.revoked
+# (se manualen) — så lægges den aldrig ind igen, heller ikke fra en pakke, der stadig har den med. Blokken kører FØR den nye
+# opdateringshjælper installeres, så hjælperen aldrig står uden nøgler.
+KEYDIR=/etc/hypervisionplc-scada/keys
+# >>> keys (blokken testes for sig: backend/tests/test_signing.py)
+KEY_RE='^[A-Za-z0-9._-]+\.pem$'
+# En nøglefil, der er tom eller ikke kan læses som offentlig nøgle (fx efter strømsvigt lige efter installationen, før data nåede
+# disken), tæller som fraværende og må erstattes — ellers ville den låse anlægget for alle opdateringer.
+ik_valid() {
+    [ -s "$1" ] || return 1
+    command -v openssl >/dev/null 2>&1 || return 0
+    openssl pkey -pubin -in "$1" -noout >/dev/null 2>&1
+}
+install_keys() {     # kildemappe nøglemappe tilføj-altid(0/1)
+    if [ -L "$2" ] || { [ -e "$2" ] && [ ! -d "$2" ]; }; then
+        echo "ADVARSEL: $2 er ikke en almindelig mappe — udgiverens nøgler installeres ikke (opdateringer afvises)" >&2
+        return 0
+    fi
+    if [ -L "${2%/*}" ]; then
+        echo "ADVARSEL: ${2%/*} er et symlink — udgiverens nøgler installeres ikke" >&2
+        return 0
+    fi
+    mkdir -p "$2" && chown 0:0 "${2%/*}" "$2" && chmod 0755 "${2%/*}" "$2" \
+        || { echo "ADVARSEL: $2 kunne ikke oprettes som root-ejet mappe" >&2; return 0; }
+    ik_have=0
+    for ik_f in "$2"/*.pem; do
+        if [ -f "$ik_f" ] && [ ! -L "$ik_f" ] && ik_valid "$ik_f"; then ik_have=1; break; fi
+    done
+    if [ "$3" != 1 ] && [ "$ik_have" -eq 1 ]; then
+        echo "(nøglerne i $2 bevares — nye nøgler tilføjes kun fra en pakke, opdateringshjælperen har godkendt)"
+        return 0
+    fi
+    for ik_f in "$1"/*.pem; do
+        [ -f "$ik_f" ] && [ ! -L "$ik_f" ] || continue
+        ik_n=${ik_f##*/}
+        if ! printf '%s\n' "$ik_n" | grep -Eq "$KEY_RE"; then
+            echo "ADVARSEL: nøglefilen '$ik_n' har et ugyldigt navn — springes over" >&2
+            continue
+        fi
+        if [ -L "$2/$ik_n" ]; then continue; fi                                 # aldrig gennem et symlink
+        if [ -e "$2/$ik_n" ]; then                                              # aldrig overskriv en gyldig nøgle …
+            if [ -f "$2/$ik_n" ] && ! ik_valid "$2/$ik_n"; then                 # … men en tom/ulæselig (strømsvigt) erstattes
+                echo "BEMÆRK: $2/$ik_n er tom eller ulæselig — erstattes med pakkens" >&2
+            else
+                continue
+            fi
+        fi
+        if [ -e "$2/$ik_n.revoked" ] || [ -L "$2/$ik_n.revoked" ]; then       # tilbagekaldt af root (lækket nøgle): kommer aldrig igen
+            echo "BEMÆRK: udgivernøglen $ik_n er tilbagekaldt på denne maskine ($2/$ik_n.revoked) — den installeres ikke igen" >&2
+            continue
+        fi
+        if command -v openssl >/dev/null 2>&1 && ! openssl pkey -pubin -in "$ik_f" -noout >/dev/null 2>&1; then
+            echo "ADVARSEL: $ik_n er ikke en gyldig offentlig nøgle — springes over" >&2
+            continue
+        fi
+        rm -f "$2/.$ik_n.tmp"
+        if cp "$ik_f" "$2/.$ik_n.tmp" && chown 0:0 "$2/.$ik_n.tmp" && chmod 0644 "$2/.$ik_n.tmp" && mv -f "$2/.$ik_n.tmp" "$2/$ik_n"; then
+            echo "Ny udgivernøgle: $ik_n"
+        else
+            rm -f "$2/.$ik_n.tmp"
+            echo "ADVARSEL: $ik_n kunne ikke installeres" >&2
+        fi
+    done
+    return 0
+}
+# <<< keys
+TRUST_KEYS=0
+[ "$UPDATE" -eq 0 ] && TRUST_KEYS=1
+[ "${SCADA_KEYS_TRUSTED:-}" = 1 ] && [ "$OTA_HELPER" = 2 ] && TRUST_KEYS=1
+install_keys "$SRC/deploy/keys" "$KEYDIR" "$TRUST_KEYS"
+sync    # nøglerne skal være på disken, før der skiftes version (et strømsvigt må ikke efterlade en tom nøglefil)
 
 echo "== OTA-opdatering"
 # Hjælperen ligger UDEN FOR $APP (den erstattes ved hver installation) og udskiftes ved at lægge en ny fil ved siden af

@@ -11,10 +11,15 @@
 #   * modelfilens SHA256 kontrolleres mod manifestet; kun kendte handlinger; tal (tråde, MB) valideres som tal;
 #   * pakken KOPIERES til en root-ejet fil (SHA256 af præcis de skrevne bytes) — scada kan ikke ændre kopien;
 #   * efter udpakning: kun almindelige filer og mapper, ingen hardlinks;
+#   * SIGNATUR (SIK-4): lige efter SHA-kontrollen af den root-ejede kopi — før root læser NOGET i pakken (heller ikke tar-listen) —
+#     bygger hjælperen den signerede tekst af anmodningens validerede felter (arkitektur, model, llama-build; navnet afledes af dem)
+#     og SHA256 af kopien og kontrollerer udgiverens signatur (incoming.tar.sig, flyttet ind og læst én gang) med `openssl pkeyutl
+#     -verify` mod nøglerne i $KEYS. Efter udpakningen skal manifestet have præcis de signerede værdier. Uden gyldig signatur afvises
+#     pakken (ingen nødudgang her). Allerede installerede pakker kører videre — kun nye installationer kontrolleres;
 #   * en anmodning ældre end 30 minutter ignoreres (ryddelighed, ikke en sikkerhedskontrol: mtime styres af scada).
 # Tjenesten (hypervisionplc-scada-llm.service) kører som brugeren 'scada-llm' med lav prioritet og hukommelsesloft.
 #
-# Til test kan kommandoer og mapper overstyres: SYSTEMCTL, DATA, STATE, OPT, ETC, UNITDIR, PY.
+# Til test kan kommandoer og mapper overstyres: SYSTEMCTL, DATA, STATE, OPT, ETC, UNITDIR, PY, KEYS.
 set -u
 set -f
 export PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
@@ -34,6 +39,9 @@ WORK=$W/llm.work
 PKG=$W/llm.incoming.tar
 LOG=$W/llm.log
 STATUS=$W/llm.json
+KEYS=${KEYS:-/etc/hypervisionplc-scada/keys}
+SIGBIN=$W/llm.sig
+SIGMSG=$W/llm.sigmsg
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 
@@ -50,7 +58,7 @@ status() {
     mv -f "$STATUS.tmp" "$STATUS"
 }
 
-fail() { log "fejl ($action fra $by): $1"; status error "$1"; rm -f "$PKG"; exit 0; }
+fail() { log "fejl ($action fra $by): $1"; status error "$1"; rm -f "$PKG" "$SIGBIN" "$SIGMSG" "$W/llm.sig.src"; exit 0; }
 
 [ -e "$REQ" ] || [ -L "$REQ" ] || exit 0
 mkdir -p "$W"
@@ -71,6 +79,10 @@ by=$(field by | tr -cd 'A-Za-z0-9._-' | cut -c1-40)
 sha=$(field sha256 | tr -cd '0-9a-f')
 threads=$(field threads | tr -cd '0-9')
 mem_mb=$(field mem_mb | tr -cd '0-9')
+# Pakkens signerede felter (SIK-4) — valideres med faste mønstre ved installationen (aldrig filtreret til noget andet)
+r_arch=$(field arch)
+r_model=$(field model)
+r_lbuild=$(field llama_build)
 [ -n "$by" ] || by=ukendt
 rm -f "$WORK"
 
@@ -159,11 +171,59 @@ SRC2=$W/llm.src.tar
 rm -f "$PKG" "$SRC2"
 mv -f "$SRCPKG" "$SRC2" || fail "LLM-pakken kunne ikke flyttes"
 rm -f "$DATA/llm/staged.json"
+# Signaturen (SIK-4) tages ind på samme måde: flyttet, kun en almindelig fil uden hardlinks, læst ÉN gang (højst ~1 KB)
+SIGTXT=""
+SRCSIG=$DATA/llm/incoming.tar.sig
+SIGSRC=$W/llm.sig.src
+rm -f "$SIGSRC"
+if [ -e "$SRCSIG" ] || [ -L "$SRCSIG" ]; then
+    mv -f "$SRCSIG" "$SIGSRC" 2>/dev/null || fail "LLM-pakkens signatur kunne ikke flyttes"
+    if [ -L "$SIGSRC" ] || [ ! -f "$SIGSRC" ] || [ "$(stat -c %h "$SIGSRC" 2>/dev/null)" != 1 ]; then
+        rm -f "$SIGSRC"; fail "LLM-pakkens signatur er ikke en almindelig fil"
+    fi
+    SIGTXT=$(head -c 1100 "$SIGSRC" | tr -d '\r\n')
+    rm -f "$SIGSRC"
+fi
 if [ -L "$SRC2" ] || [ ! -f "$SRC2" ]; then rm -f "$SRC2"; fail "LLM-pakken er ikke en almindelig fil"; fi
 got=$( (umask 077; cat "$SRC2" | tee "$PKG" | sha256sum) | cut -c1-64 )
 rm -f "$SRC2"
 if [ -L "$PKG" ] || [ ! -f "$PKG" ]; then fail "LLM-pakken kunne ikke kopieres"; fi
 [ "$got" = "$sha" ] || fail "LLM-pakkens SHA256 passer ikke (ændret efter upload?)"
+
+# Signaturen (SIK-4), før root læser noget i pakken: teksten bygges af anmodningens validerede felter og rootens egen SHA256
+status installing "kontrollerer LLM-pakkens signatur"
+if ! printf '%s\n' "$r_arch" | grep -Eq '^(x86_64|aarch64)$' \
+    || ! printf '%s\n' "$r_model" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,60}$' \
+    || ! printf '%s\n' "$r_lbuild" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,60}$'; then
+    fail "anmodningen mangler LLM-pakkens arkitektur, model eller llama-build (opdatér SCADA'en og upload pakken igen)"
+fi
+printf '%s\n' "$SIGTXT" | grep -Eq '^[A-Za-z0-9+/=]{1,1024}$' || fail "LLM-pakken er ikke signeret af udgiveren (ingen eller ugyldig signaturfil)"
+command -v openssl >/dev/null 2>&1 || fail "LLM-pakken kan ikke kontrolleres: openssl mangler (apt install openssl)"
+if [ -L "$KEYS" ] || [ ! -d "$KEYS" ] || [ "$(stat -c %u "$KEYS" 2>/dev/null)" != "$(id -u)" ] \
+    || [ -n "$(find "$KEYS" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+    fail "LLM-pakken kan ikke kontrolleres: nøglemappen findes ikke eller er ikke root-ejet"
+fi
+rm -f "$SIGBIN"
+(umask 077; printf '%s' "$SIGTXT" | openssl base64 -d -A > "$SIGBIN") 2>/dev/null
+[ -f "$SIGBIN" ] && [ "$(wc -c < "$SIGBIN" | tr -d ' ')" = 64 ] || fail "LLM-pakken er ikke signeret af udgiveren (signaturfilen er ugyldig)"
+printf 'HVSCADA-SIG-1\nkind=llm\nname=scada-llm-%s-%s-%s.tar\nsha256=%s\nmodel=%s\nllama_build=%s\n' \
+    "$r_arch" "$r_model" "$r_lbuild" "$got" "$r_model" "$r_lbuild" > "$SIGMSG"
+sigkey=""
+for k in $(ls -A "$KEYS" 2>/dev/null); do
+    printf '%s\n' "$k" | grep -Eq '^[A-Za-z0-9._-]+\.pem$' || continue
+    [ -f "$KEYS/$k" ] && [ ! -L "$KEYS/$k" ] || continue
+    if [ "$(stat -c %u "$KEYS/$k" 2>/dev/null)" != "$(id -u)" ] || [ -n "$(find "$KEYS/$k" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+        log "nøglen $k ignoreres: ikke root-ejet eller skrivbar for andre"
+        continue
+    fi
+    if openssl pkeyutl -verify -pubin -inkey "$KEYS/$k" -rawin -in "$SIGMSG" -sigfile "$SIGBIN" >/dev/null 2>&1; then
+        sigkey=$k
+        break
+    fi
+done
+rm -f "$SIGBIN" "$SIGMSG"
+[ -n "$sigkey" ] || fail "LLM-pakken er ikke signeret af udgiveren (signaturen passer ikke med pakken eller med nøglerne)"
+log "signaturen er godkendt (udgivernøgle $sigkey)"
 
 # Kun filer og mapper under scada-llm/ — ingen absolutte stier, ingen '..', ingen links eller enheder
 # Listerne SKAL kunne læses — en fejlet listning må aldrig se ud som "intet usikkert fundet"
@@ -192,12 +252,16 @@ mo = m["model"]
 assert m.get("format") == "hv-llm" and int(m["format_version"]) == 1
 assert re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,60}", mo["id"]) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,60}", m["llama_build"])
 assert re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.gguf", mo["file"]) and re.fullmatch(r"[0-9a-f]{64}", mo["sha256"])
-print(f'{m["llama_build"]}-{mo["id"]} {mo["file"]} {mo["sha256"]}')
+assert m["arch"] in ("x86_64", "aarch64")
+print(f'{m["llama_build"]}-{mo["id"]} {mo["file"]} {mo["sha256"]} {m["arch"]}')
 EOF
 ) || { rm -rf "$TMP"; fail "manifest.json i LLM-pakken er ugyldigt"; }
 id=$(echo "$info" | cut -d' ' -f1)
 mfile=$(echo "$info" | cut -d' ' -f2)
 msha=$(echo "$info" | cut -d' ' -f3)
+march=$(echo "$info" | cut -d' ' -f4)
+# Manifestet skal have præcis de signerede værdier (arkitektur, model, llama-build)
+[ "$id" = "$r_lbuild-$r_model" ] && [ "$march" = "$r_arch" ] || { rm -rf "$TMP"; fail "manifest.json i LLM-pakken passer ikke med det signerede"; }
 status installing "kontrollerer modelfilen"
 got=$(sha256sum < "$TMP/scada-llm/model/$mfile" 2>/dev/null | cut -c1-64)
 [ "$got" = "$msha" ] || { rm -rf "$TMP"; fail "modelfilens SHA256 passer ikke med manifestet"; }

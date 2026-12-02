@@ -2,7 +2,8 @@
 
     SCADA_USER=<bruger> SCADA_PASS=<adgangskode> python deploy/ota_deploy.py https://scada.laces.dk [pakke.tar] [--no-audit]
 
-Uden pakkenavn bruges scada-<version>-b<build>.tar ud fra version.json. Trin: login, upload, apply (serveren tager backup,
+Uden pakkenavn bruges scada-<version>-b<build>.tar ud fra version.json; signaturen <pakke>.sig (SIK-4) ved siden af pakken
+uploades med. Trin: login, upload, apply (serveren tager backup,
 genstarter og ruller selv tilbage), vent til /api/health viser den nye version, og kør derefter deploy/audit_drawings.py
 (kun læsning). Kun standardbiblioteket, så scriptet virker uden venv. Adgangskoden gives kun som miljøvariabel
 (CLAUDE.md regel 3) og skrives aldrig ud. Returkode: 0 ok, 1 fejl, 2 login, 3 audit fandt problemer.
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -62,8 +64,16 @@ def main() -> int:
     except SystemExit as exc:
         print(f"Login fejlede: {exc}")
         return 2
-    info = _call(op, "POST", f"{base}/api/system/update/upload", tar.read_bytes(), "application/octet-stream")
-    print(f"Uploadet: {tar.name} ({info.get('size')} bytes), sha256 {str(info.get('sha256'))[:16]}…, {info.get('relation')}")
+    # Udgiverens signatur (SIK-4): <pakke>.sig ved siden af pakken sendes med som parameter (en ældre server ignorerer den)
+    sig_file = tar.with_name(tar.name + ".sig")
+    query = ""
+    if sig_file.is_file():
+        query = "?" + urllib.parse.urlencode({"signature": sig_file.read_text(encoding="ascii").strip()})
+    else:
+        print(f"ADVARSEL: {sig_file.name} findes ikke — serveren afviser en usigneret pakke (byg med SCADA_SIGNING_KEY sat)")
+    info = _call(op, "POST", f"{base}/api/system/update/upload{query}", tar.read_bytes(), "application/octet-stream")
+    print(f"Uploadet: {tar.name} ({info.get('size')} bytes), sha256 {str(info.get('sha256'))[:16]}…, {info.get('relation')}, "
+          f"{'signeret med ' + str(info.get('signature_key')) if info.get('signed') else 'signatur: ' + str(info.get('signed'))}")
     res = _call(op, "POST", f"{base}/api/system/update/apply",
                 json.dumps({"sha256": info["sha256"], "reinstall": False}).encode())
     print("Apply:", json.dumps(res, ensure_ascii=False)[:300])

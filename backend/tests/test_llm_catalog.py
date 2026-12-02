@@ -12,6 +12,7 @@ from app.config import Settings
 from app.main import create_app
 from app.services.errors import ServiceError
 from app.services.llm_catalog import Cancelled, LlmCatalog, asset_name, release_tag
+from tests import sigkeys
 from tests.test_assist import ADMIN_PW, hw, package
 
 BUILD = "b1"
@@ -30,13 +31,20 @@ def catalog_file(tmp_path, published=("x86_64",)):
     return p
 
 
-def github(data: bytes, parts=2, sha=None, redirect_host="objects.githubusercontent.com", fail_part=None):
-    """Falsk GitHub: releasen med delene, kontrolsummen og download-omdirigering til GitHubs CDN."""
+def github(data: bytes, parts=2, sha=None, redirect_host="objects.githubusercontent.com", fail_part=None, sig="auto"):
+    """Falsk GitHub: releasen med delene, kontrolsummen, signaturen (.sig, SIK-4; None = ingen) og download-omdirigering."""
     name = asset_name("x86_64", "lille-2b", BUILD)
     size = -(-len(data) // parts)
     chunks = [data[i * size:(i + 1) * size] for i in range(parts)]
     assets = {f"{name}.part{i + 1:02d}": c for i, c in enumerate(chunks)}
     assets[f"{name}.sha256"] = f"{sha or hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+    if sig == "auto":
+        try:
+            sig = sigkeys.llm_signature(data)
+        except Exception:      # noqa: BLE001 — testdata, der ikke er en LLM-pakke: en signatur, der ikke passer
+            sig = sigkeys.sign(b"noget andet")
+    if sig is not None:
+        assets[f"{name}.sig"] = sig.encode() + b"\n"
     calls = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -70,7 +78,7 @@ def test_download_joins_parts_and_checks_sha(tmp_path):
     transport, calls = github(data, parts=3)
     cat = LlmCatalog(catalog_file(tmp_path), REPO, transport)
     seen = []
-    sha, size = cat.download("lille-2b", "x86_64", tmp_path / "ud.tar", seen.append, lambda: None)
+    sha, size, _sig = cat.download("lille-2b", "x86_64", tmp_path / "ud.tar", seen.append, lambda: None)
     assert (tmp_path / "ud.tar").read_bytes() == data and size == len(data) and sha == hashlib.sha256(data).hexdigest()
     assert seen == [len(data)] and cat.job["parts"] == 3 and cat.job["done"] == len(data)
     assert sum("objects.githubusercontent.com" in c and ".part" in c for c in calls) == 3
@@ -140,6 +148,7 @@ def test_api_downloads_stages_and_requests_install(api):
     assert job["state"] == "done", job
     st = api.get("/api/assist/status").json()
     assert st["staged"]["sha256"] == hashlib.sha256(pkg).hexdigest() and st["pending"]["action"] == "install"
+    assert st["staged"]["signed"] is True and (api.dir / "incoming.tar.sig").read_text().strip() == sigkeys.llm_signature(pkg)
     acts = [a["action"] for a in api.get("/api/audit?limit=20").json()]
     assert "assist.download" in acts and "assist.package" in acts
     # Kan ikke vælge en model, der ikke passer til profilen, eller som ikke findes
@@ -217,3 +226,16 @@ def test_download_needs_room_for_the_install_too(api, monkeypatch):
     assert e.value.status == 507 and "Fjern den installerede model (Gammel 4B)" in e.value.message
     monkeypatch.setattr("app.services.assistant._free_bytes", lambda p: 9_000_000_000)
     svc.precheck_download(1_400_000_000)                           # nok plads
+
+
+@pytest.mark.parametrize("sig,text", [(None, ".sig mangler"), ("other", "ikke signeret af udgiveren")])
+def test_api_refuses_an_unsigned_or_wrongly_signed_llm_release(api, sig, text):
+    pkg = package(model=b"GGUF-hentet")
+    transport, calls = github(pkg, sig=sigkeys.llm_signature(pkg, sigkeys.OTHER) if sig == "other" else None)
+    api.app.state.llm_catalog.transport = transport
+    api.post("/api/assist/download", json={"model": "lille-2b", "install": False})
+    job = _wait(api)
+    assert job["state"] == "error" and text in job["error"], job
+    assert not (api.dir / "incoming.tar").exists() and not (api.dir / "incoming.tar.sig").exists()
+    if sig is None:
+        assert not any(".part" in c for c in calls)                    # intet hentet

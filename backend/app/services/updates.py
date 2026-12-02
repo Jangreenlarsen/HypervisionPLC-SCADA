@@ -10,8 +10,10 @@ Arbejdsdeling (se deploy/apply-update.sh):
   * Pakken pakkes aldrig ud her — hjælperen flytter den ind i sin egen mappe, kopierer den, tjekker kontrolsummen og pakker
     selv ud som root.
 
-Afgrænsning: kontrolsummen beskytter mod beskadigelse og mod at en anden pakke end den godkendte installeres, ikke mod en
-ondsindet admin (en admin kan via opdateringen i praksis køre kode som root). Signerede pakker kan tilføjes senere.
+Signerede pakker (SIK-4): pakken skal have udgiverens signatur (`<pakke>.sig`), som gemmes ved siden af den klargjorte pakke
+(`staged.tar.sig`). Tjenesten forhåndskontrollerer signaturen (services/signing.py), så en usigneret pakke afvises straks;
+den bindende kontrol sker i root-hjælperen, før noget fra pakken køres. Kontrolsummen beskytter mod beskadigelse og mod at en
+anden pakke end den godkendte installeres; signaturen mod en pakke, udgiveren ikke har lavet (også fra en kompromitteret tjeneste).
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from typing import Any, Callable, Iterator
 
 from ..config import read_version
 from ..safeio import read_nofollow
+from . import signing
 from .errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -171,10 +174,11 @@ def inspect_package(path: Path) -> dict[str, Any]:
 
 class UpdateService:
     def __init__(self, data_dir: Path, backups: Any, current: Callable[[], dict[str, str]] = read_version,
-                 state_dir: Path | None = None):
+                 state_dir: Path | None = None, keys_dir: Path | None = None):
         self.dir = data_dir / "updates"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.state = state_dir or DEFAULT_STATE_DIR      # ejes af root: hjælperens status og log (tjenesten kun læser)
+        self.keys_dir = keys_dir or signing.DEFAULT_KEYS_DIR   # udgiverens offentlige nøgler (root-ejet, SIK-4)
         self.backups = backups
         self.current = current
         self._receiving = threading.Lock()   # én pakke modtages ad gangen (upload eller GitHub)
@@ -240,8 +244,13 @@ class UpdateService:
             # den nye version var godkendt, DRI-1) — sig det, så ingen installerer igen eller ruller tilbage på et forkert grundlag
             last = {**last, "installed": True,
                     "message": f"{last.get('message', '')} — men {last['to']} er installeret og kører nu (se loggen)"}
+        keys, _ = signing.read_keys(self.keys_dir)
+        allowed = signing.allow_unsigned(self.state)
         return {"enabled": self.enabled, "current": current, "staged": staged, "state": state, "last": last,
-                "busy": state in ("applying", "queued"), "log": self._log_tail(source=source)}
+                "busy": state in ("applying", "queued"), "log": self._log_tail(source=source),
+                "keys": [{"name": k.name, "fingerprint": k.fingerprint} for k in keys],
+                "unsigned_allowed_until": allowed[0] if allowed else None,
+                "unsigned_allowed_sha256": allowed[1] if allowed else None}
 
     # ------------------------------------------------------------- pakke
     @contextmanager
@@ -262,23 +271,38 @@ class UpdateService:
                 path.unlink(missing_ok=True)
             self._receiving.release()
 
-    def stage(self, uploaded_by: str, source: Path | None = None) -> dict[str, Any]:
-        """Kontrollér den modtagne pakke (`source`, ellers `incoming.tar`); ved succes bliver den til den klargjorte (`staged.tar`)."""
+    def stage(self, uploaded_by: str, source: Path | None = None, signature: bytes | str | None = None) -> dict[str, Any]:
+        """Kontrollér den modtagne pakke (`source`, ellers `incoming.tar`) og dens signatur (indholdet af `<pakke>.sig`); ved succes
+        bliver den til den klargjorte (`staged.tar` + `staged.tar.sig`). Uden gyldig signatur afvises den (ServiceError), medmindre
+        root har tilladt én usigneret opdatering (`scada-tool update allow-unsigned`)."""
         self._require_enabled()
         self._require_idle()
         src = source or self.incoming
         info = inspect_package(src)
+        name = f"scada-{info['version']}-b{info['build']}.tar"
+        sig = signing.check(signing.ota_message(info["version"], info["build"], info["sha256"]), signature, self.keys_dir,
+                            self.state, f"{name}.sig", info["sha256"])
         info["relation"] = relation(self.current(), info)
         info["uploaded_by"] = uploaded_by
         info["uploaded_at"] = time.time()
+        info["signed"] = sig["signed"]
+        info["signature_key"] = sig["key"]
+        info["signature_fingerprint"] = sig["fingerprint"]
+        sig_file = self.dir / "staged.tar.sig"
+        sig_file.unlink(missing_ok=True)          # en gammel signatur må aldrig følge en ny pakke
+        if signature is not None and signature.strip():          # (også en signatur, der ikke passede, når allow-unsigned er sat)
+            tmp = self.dir / "staged.tar.sig.tmp"
+            tmp.write_text(signing.encode_signature(signing.parse_signature(signature)) + "\n", encoding="ascii")
+            tmp.replace(sig_file)
         src.replace(self.dir / "staged.tar")
         self._write("staged.json", info)
-        log.info("Opdateringspakke klargjort: %s build %s (%s) af %s", info["version"], info["build"], info["relation"], uploaded_by)
+        log.info("Opdateringspakke klargjort: %s build %s (%s) af %s — %s", info["version"], info["build"], info["relation"], uploaded_by,
+                 f"signeret ({sig['key']}, {sig['fingerprint']})" if sig["signed"] else "IKKE signeret (allow-unsigned er sat af root)")
         return info
 
     def discard(self) -> None:
         self._require_idle()
-        for name in ("staged.tar", "staged.json", "incoming.tar"):
+        for name in ("staged.tar", "staged.tar.sig", "staged.json", "incoming.tar"):
             (self.dir / name).unlink(missing_ok=True)
 
     def apply(self, sha256: str, actor: str, reinstall: bool = False) -> dict[str, Any]:
@@ -296,6 +320,10 @@ class UpdateService:
                                     "nedgradering understøttes ikke, fordi databasen kan være opgraderet")
         if rel == "same" and not reinstall:
             raise ServiceError(409, "Pakken er samme version som den installerede — bekræft at den skal geninstalleres")
+        if not (self.dir / "staged.tar.sig").is_file() and signing.allow_unsigned_until(self.state, str(staged["sha256"])) is None:
+            # (klargjort usigneret, mens root havde tilladt det — tilladelsen er udløbet eller brugt; hjælperen ville afvise den)
+            raise ServiceError(409, f"{signing.NOT_SIGNED}, og der er ikke (længere) tilladt en usigneret opdatering — "
+                                    "upload pakken igen sammen med dens .sig-fil")
         backup = self.backups.save_to_server("pre-update", actor)
         who = _USER.sub("", actor)[:64] or "ukendt"
         self._write("status.json", {"state": "queued", "message": "Anmodning sendt til opdateringstjenesten", "from": self.current()["version"],
@@ -303,8 +331,8 @@ class UpdateService:
         tmp = self.dir / "apply.request.tmp"
         tmp.write_text(f"SHA256={staged['sha256']}\nBY={who}\nVERSION={staged['version']}\nBUILD={staged['build']}\n", encoding="utf-8")
         tmp.replace(self.dir / "apply.request")      # først nu ser hjælperen den
-        log.warning("OTA-opdatering anmodet af %s: %s → %s build %s (backup %s)", who, self.current()["version"], staged["version"],
-                    staged["build"], backup)
+        log.warning("OTA-opdatering anmodet af %s: %s → %s build %s (backup %s, %s)", who, self.current()["version"], staged["version"],
+                    staged["build"], backup, f"signeret med {staged.get('signature_key')}" if staged.get("signed") else "USIGNERET")
         return {"queued": True, "backup": backup, "version": staged["version"], "build": staged["build"]}
 
     # ------------------------------------------------------------- hjælp

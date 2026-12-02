@@ -110,6 +110,8 @@ def test_update_apply_queues_a_request_with_a_backup_and_waits_for_the_helper(en
     d = env / "data" / "updates"
     (d / "enabled").write_text("", encoding="utf-8")
     pkg = package(env / "pkg.tar", "5.1.0", "0101")
+    from tests import sigkeys
+    (env / "pkg.tar.sig").write_text(sigkeys.ota_signature(pkg), encoding="ascii")      # SIK-4: signaturen ved siden af pakken
 
     def helper(_seconds):                       # opdateringstjenesten svarer: færdig
         if (d / "apply.request").exists():

@@ -5,6 +5,7 @@
   import { ask } from '../lib/ask';
   import { ApiError, del, errorText, get, post, put } from '../lib/api';
   import { formatBytes, uploadWithProgress } from '../lib/upload';
+  import { pickUpload, uploadUrl } from '../lib/updateUi';
 
   interface Profile { id: string; label: string; llm: boolean }
   interface Hw {
@@ -81,12 +82,18 @@
     info = 'Hardwareprofilen er gemt';
   });
 
-  async function upload(file: File | undefined): Promise<void> {
+  /** LLM-pakken og dens signatur (.sig) vælges sammen; signaturen sendes som parameter (SIK-4). */
+  async function upload(input: HTMLInputElement): Promise<void> {
+    const picked = pickUpload(input.files);
+    input.value = '';
+    if (picked.error) { error = picked.error; return; }
+    const file = picked.pkg;
     if (!file) return;
     await run('upload', async () => {
       progress = 0;
       try {
-        const r = await uploadWithProgress('/api/assist/package', file, (p) => (progress = p));
+        const sig = picked.sig ? await picked.sig.text() : null;
+        const r = await uploadWithProgress(uploadUrl('/api/assist/package', sig), file, (p) => (progress = p));
         if (!r.ok) throw new ApiError(r.status, errorText(r.status, r.body, 'Upload fejlede'), r.body);
         info = 'LLM-pakken er modtaget og kontrolleret — tryk Installér';
       } finally {
@@ -207,7 +214,7 @@
       <h3>LLM-pakke (lukket net)</h3>
       <p class="small muted">Uden internet: upload én fil (<code>scada-llm-&lt;arkitektur&gt;-&lt;model&gt;-&lt;build&gt;.tar</code>) med llama.cpp og
         modellen — hent den fra udgivelsen på GitHub (sæt delene sammen med <code>cat …tar.part* &gt; …tar</code>) eller byg den med
-        <code>deploy/make-llm-package.sh</code>. Den kontrolleres her og igen før installationen (SHA256).</p>
+        <code>deploy/make-llm-package.sh</code>. Vælg også signaturfilen (<code>….tar.sig</code>) fra udgivelsen. Pakken og signaturen kontrolleres her og igen før installationen.</p>
       {#if st.staged}
         {@const m = st.staged.manifest}
         <p class="notice small">Klar til installation: <strong>{m.model.name} {m.model.quant}</strong> ({m.arch}, llama.cpp {m.llama_build}, {formatBytes(st.staged.size)}, licens {m.model.license})
@@ -217,9 +224,9 @@
           <button onclick={() => run('discard', async () => { await del('/api/assist/package'); })} disabled={!!busy}>Kassér</button>
         </div>
       {:else}
-        <label class="file">Vælg LLM-pakke …
-          <input type="file" accept=".tar" disabled={!!busy || !hw.llm_allowed}
-                 onchange={(e) => upload((e.currentTarget as HTMLInputElement).files?.[0])} />
+        <label class="file">Vælg LLM-pakke og .sig …
+          <input type="file" multiple accept=".tar,.sig" disabled={!!busy || !hw.llm_allowed}
+                 onchange={(e) => upload(e.currentTarget as HTMLInputElement)} />
         </label>
       {/if}
       {#if progress !== null}<p class="small">Uploader … {Math.round(progress * 100)} % <progress max="1" value={progress}></progress></p>{/if}

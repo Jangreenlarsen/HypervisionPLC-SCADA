@@ -15,6 +15,7 @@ import pytest
 
 from app.services import updates
 from app.services.updates import latest_status
+from tests import sigkeys
 from tests.test_updates import make_tar
 
 REPO = Path(__file__).resolve().parents[2]
@@ -46,9 +47,17 @@ class Helper:
         self.updates.mkdir(parents=True)
         self.app.mkdir()
         (self.app / "version.json").write_text('{"version": "1.0.0", "build": "0001"}', encoding="utf-8")
+        self.keys = sigkeys.install_key(tmp_path / "keys")          # udgiverens nøgle (SIK-4): engangsnøglen fra tests/sigkeys.py
 
-    def run(self) -> subprocess.CompletedProcess:
-        env = {"PATH": os.environ["PATH"], "DATA": self.data.as_posix(), "STATE": self.state.as_posix(), "APP": self.app.as_posix()}
+    def sign(self, pkg: Path, key=sigkeys.KEY, kind: str = "ota") -> str:
+        """Læg signaturen ved siden af den klargjorte pakke, som tjenesten gør (staged.tar.sig)."""
+        sig = sigkeys.ota_signature(pkg, key, kind=kind)
+        (self.updates / "staged.tar.sig").write_text(sig + "\n", encoding="ascii")
+        return sig
+
+    def run(self, **extra: str) -> subprocess.CompletedProcess:
+        env = {"PATH": os.environ["PATH"], "DATA": self.data.as_posix(), "STATE": self.state.as_posix(), "APP": self.app.as_posix(),
+               "KEYS": self.keys.as_posix(), **extra}
         return subprocess.run([self.sh, str(REPO / "deploy" / "apply-update.sh")], capture_output=True, text=True, timeout=60, env=env)
 
     def request(self, text: str) -> None:
@@ -99,6 +108,7 @@ def test_an_invalid_field_rejects_the_request_with_a_fixed_text_and_is_never_ech
 
 def test_valid_fields_pass_validation_and_the_checksum_is_checked_on_the_roots_own_copy(helper):
     pkg = make_tar(helper.updates / "staged.tar", "1.2.3.4", "123456", drop=("deploy/install.sh",))
+    helper.sign(pkg)
     helper.request(req(sha256_of(pkg), by="Jan.Green@x-1_2", version="1.2.3.4", build="123456"))
     helper.run()
     st = helper.status()
@@ -110,6 +120,8 @@ def test_valid_fields_pass_validation_and_the_checksum_is_checked_on_the_roots_o
     assert not (helper.updates / "status.json").exists() and not (helper.updates / "update.log").exists()
     assert not list(helper.updates.glob("*.tmp"))
     assert not list(helper.state.glob("*.tar")) and not (helper.state / "request.work").exists()
+    assert "Signaturen er godkendt" in helper.log() and not (helper.updates / "staged.tar.sig").exists()
+    assert not list(helper.state.glob("*.sig*")) and not list(helper.state.glob("*.sigmsg"))
 
 
 def test_a_checksum_that_differs_from_the_approved_one_stops_before_unpacking(helper):
@@ -236,6 +248,7 @@ def test_queued_is_written_with_an_integer_ts_so_the_helpers_status_wins_in_the_
     svc = _svc(tmp_path)
     monkeypatch.setattr(updates.time, "time", lambda: 1_000_000.7)
     svc.state.mkdir(parents=True)
+    (svc.dir / "staged.tar.sig").write_text("x")
     (svc.dir / "staged.json").write_text(json.dumps({"version": "9.9.9", "build": "0001", "sha256": "a" * 64}), encoding="utf-8")
     (svc.dir / "staged.tar").write_bytes(b"x")
     (svc.dir / "enabled").write_text("")
@@ -283,3 +296,198 @@ def test_the_staged_marker_is_removed_as_soon_as_the_package_is_taken_and_kept_w
 def test_the_helper_checks_the_checksum_of_its_own_copy_again_because_sh_has_no_pipefail():
     text = (REPO / "deploy" / "apply-update.sh").read_text(encoding="utf-8")
     assert text.count('sha256sum "$PKG"') == 1 and text.index('sha256sum "$PKG"') < text.index('tar --force-local -xf "$PKG"')
+
+
+# ------------------------------------------------------------------ signatur og nedgraderingsværn i root-hjælperen (SIK-4)
+
+def _signed_case(helper, variant: str) -> dict:
+    """Pakke uden install.sh: når signaturen godkendes, standser hjælperen først ved 'mangler deploy/install.sh' (intet køres)."""
+    pkg = make_tar(helper.updates / "staged.tar", "1.2.3", "0002", drop=("deploy/install.sh",))
+    if variant == "signed":
+        helper.sign(pkg)
+    elif variant == "other_key":
+        helper.sign(pkg, sigkeys.OTHER)
+    elif variant == "kind_llm":
+        helper.sign(pkg, kind="llm")
+    elif variant == "changed":
+        helper.sign(make_tar(helper.state.parent / "andet.tar", "1.2.3", "0002"))     # signatur for en anden pakke
+    elif variant == "garbage":
+        (helper.updates / "staged.tar.sig").write_text("$(touch /tmp/x)", encoding="ascii")
+    helper.request(req(sha256_of(pkg), version="1.2.3", build="0002"))
+    helper.run()
+    return helper.status()
+
+
+def test_a_signed_package_passes_the_signature_check(helper):
+    st = _signed_case(helper, "signed")
+    assert st["state"] == "failed" and "install.sh" in st["message"], st
+    assert f"udgivernøgle {sigkeys.KEY_NAME}" in helper.log()
+
+
+@pytest.mark.parametrize("variant", ["unsigned", "other_key", "kind_llm", "changed", "garbage"])
+def test_a_package_without_a_valid_signature_is_refused_before_anything_is_unpacked(helper, variant):
+    st = _signed_case(helper, variant)
+    assert st["state"] == "failed" and "ikke signeret af udgiveren" in st["message"], (variant, st)
+    assert "install.sh" not in st["message"] and "touch" not in json.dumps(st) + helper.log()
+    assert not any(p.name.startswith("work.") for p in helper.state.iterdir())          # intet pakket ud
+    assert not list(helper.state.glob("*.tar")) and not (helper.updates / "staged.tar.sig").exists()
+
+
+def test_a_key_directory_that_is_missing_or_empty_refuses_everything(helper, tmp_path):
+    pkg = make_tar(helper.updates / "staged.tar", "1.2.3", "0002", drop=("deploy/install.sh",))
+    helper.sign(pkg)
+    helper.request(req(sha256_of(pkg), version="1.2.3", build="0002"))
+    helper.run(KEYS=(tmp_path / "ingen").as_posix())
+    assert "nøglemappen findes ikke" in helper.status()["message"]
+
+
+def test_a_lower_build_than_the_running_one_is_refused_even_when_signed(helper):
+    (helper.app / "version.json").write_text('{"version": "1.2.3", "build": "0005"}', encoding="utf-8")
+    pkg = make_tar(helper.updates / "staged.tar", "1.2.4", "0004")
+    helper.sign(pkg)
+    helper.request(req(sha256_of(pkg), version="1.2.4", build="0004"))
+    helper.run()
+    st = helper.status()
+    assert st["state"] == "failed" and "nedgradering afvises" in st["message"] and "rollback" in st["message"]
+    assert not any(p.name.startswith("work.") for p in helper.state.iterdir())
+
+
+def _sign_text(helper, version: str, build: str, sha: str) -> None:
+    """Signér hjælperens tekst for netop disse felter (som udgiveren gør for version/build i pakken)."""
+    from app.services import signing
+    (helper.updates / "staged.tar.sig").write_text(sigkeys.sign(signing.ota_message(version, build, sha)), encoding="ascii")
+
+
+def test_a_package_whose_version_json_differs_from_the_signed_version_is_refused_after_unpacking(helper):
+    """Signaturen binder anmodningens version/build; siger pakkens version.json noget andet, afvises den, før noget køres."""
+    pkg = make_tar(helper.updates / "staged.tar", "1.2.4", "0002")
+    _sign_text(helper, "1.2.3", "0002", sha256_of(pkg))
+    helper.request(req(sha256_of(pkg), version="1.2.3", build="0002"))
+    helper.run()
+    st = helper.status()
+    assert "Signaturen er godkendt" in helper.log() and "svarer ikke til den godkendte" in st["message"], st
+
+
+def test_a_request_with_another_build_than_the_signed_one_is_refused(helper):
+    pkg = make_tar(helper.updates / "staged.tar", "1.2.3", "0002")
+    helper.sign(pkg)                                                     # signeret for build 0002
+    helper.request(req(sha256_of(pkg), version="1.2.3", build="0003"))  # tjenesten beder om "0003"
+    helper.run()
+    assert "ikke signeret af udgiveren" in helper.status()["message"]
+
+
+def _unix_modes(tmp_path) -> bool:
+    """Kan sh se en fils rettigheder (0600)? Ikke i Git Bash på Windows — dér springes testene over (kørt i WSL og CI)."""
+    sh = Helper.__init__.__globals__["_sh"]()
+    f = tmp_path / "mode-probe"
+    f.write_text("x")
+    os.chmod(f, 0o600)
+    r = subprocess.run([sh, "-c", 'stat -c %a "$0"', f.as_posix()], capture_output=True, text=True)
+    return r.stdout.strip() == "600"
+
+
+def _allow(helper, sha: str, until: int | None = None, mode: int = 0o600) -> Path:
+    import time as _t
+    helper.state.mkdir(exist_ok=True)
+    m = helper.state / "allow-unsigned"
+    m.write_text(f"{until if until is not None else int(_t.time()) + 600} {sha}\n", encoding="ascii")
+    os.chmod(m, mode)
+    (helper.state / "allow-unsigned.info").write_text(m.read_text(), encoding="ascii")
+    return m
+
+
+def _unsigned_sha() -> str:
+    """SHA256 af pakken, _signed_case lægger klar (make_tar er deterministisk)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        return sha256_of(make_tar(Path(d) / "x.tar", "1.2.3", "0002", drop=("deploy/install.sh",)))
+
+
+def test_allow_unsigned_lets_exactly_this_one_package_through_once_and_is_logged(helper, tmp_path):
+    if not _unix_modes(tmp_path):
+        pytest.skip("sh kan ikke se filrettigheder her (testes i WSL/CI)")
+    _allow(helper, _unsigned_sha())
+    st = _signed_case(helper, "unsigned")
+    assert "install.sh" in st["message"], st                                            # forbi signaturkontrollen
+    assert "IKKE godkendt af en udgivernøgle" in helper.log() and "allow-unsigned" in helper.log()
+    assert not (helper.state / "allow-unsigned").exists() and not (helper.state / "allow-unsigned.info").exists()
+    st = _signed_case(helper, "unsigned")                                               # næste gang: afvist igen
+    assert "ikke signeret" in st["message"]
+
+
+def test_allow_unsigned_for_another_package_is_not_used_but_deleted(helper, tmp_path):
+    if not _unix_modes(tmp_path):
+        pytest.skip("sh kan ikke se filrettigheder her (testes i WSL/CI)")
+    _allow(helper, "f" * 64)
+    st = _signed_case(helper, "unsigned")
+    assert "ikke signeret" in st["message"] and "gælder en anden pakke" in helper.log()
+    assert not (helper.state / "allow-unsigned").exists()
+
+
+def test_allow_unsigned_is_deleted_even_when_the_package_is_signed(helper, tmp_path):
+    _allow(helper, _unsigned_sha())
+    st = _signed_case(helper, "signed")
+    assert "install.sh" in st["message"] and not (helper.state / "allow-unsigned").exists()
+
+
+@pytest.mark.parametrize("bad", ["mode_644", "expired", "far_future", "garbage", "symlink"])
+def test_a_bogus_allow_unsigned_marker_is_deleted_and_not_used(helper, tmp_path, bad):
+    import time as _t
+    sha = _unsigned_sha()
+    if bad == "mode_644":
+        _allow(helper, sha, mode=0o644)                                 # (også: ikke root-ejet → samme gren i hjælperen)
+    elif bad == "expired":
+        _allow(helper, sha, until=int(_t.time()) - 5)
+    elif bad == "far_future":
+        _allow(helper, sha, until=int(_t.time()) + 99999)
+    elif bad == "garbage":
+        _allow(helper, sha).write_text("$(touch /tmp/x)", encoding="ascii")
+    else:
+        target = tmp_path / "andet"
+        target.write_text(f"{int(_t.time()) + 600} {sha}\n")
+        helper.state.mkdir(exist_ok=True)
+        try:
+            (helper.state / "allow-unsigned").symlink_to(target)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks kræver rettigheder her (testet i WSL)")
+    st = _signed_case(helper, "unsigned")
+    assert "ikke signeret" in st["message"] and not (helper.state / "allow-unsigned").exists()
+    assert "touch" not in helper.log()
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "hardlink", "dir"])
+def test_a_signature_file_that_is_not_a_plain_file_is_refused(helper, tmp_path, kind):
+    pkg = make_tar(helper.updates / "staged.tar", "1.2.3", "0002", drop=("deploy/install.sh",))
+    real = tmp_path / "rigtig.sig"
+    good = sigkeys.ota_signature(pkg)
+    real.write_text(good, encoding="ascii")
+    sig = helper.updates / "staged.tar.sig"
+    try:
+        if kind == "symlink":
+            sig.symlink_to(real)
+        elif kind == "fifo":
+            os.mkfifo(sig)
+        elif kind == "hardlink":
+            os.link(real, sig)
+        else:
+            sig.mkdir()
+    except (OSError, NotImplementedError, AttributeError):
+        pytest.skip(f"{kind} kan ikke oprettes her (testet i WSL)")
+    helper.request(req(sha256_of(pkg), version="1.2.3", build="0002"))
+    helper.run()
+    st = helper.status()
+    assert st["state"] == "failed" and "signatur" in st["message"] and ("almindelig fil" in st["message"] or "hardlink" in st["message"]), st
+    assert real.read_text(encoding="ascii") == good                                     # intet fulgt eller ændret
+    assert not any(p.name.startswith("work.") for p in helper.state.iterdir())
+
+
+def test_the_signature_and_downgrade_checks_come_before_root_reads_anything_in_the_package():
+    text = (REPO / "deploy" / "apply-update.sh").read_text(encoding="utf-8")
+    sha_check = text.index('[ "$GOT" = "$SHA" ] || fail "Pakkens kopi har ikke den godkendte kontrolsum')
+    first_tar = text.index("tar --force-local")
+    assert sha_check < text.index("if verify_sig; then") < first_tar and text.index("nedgradering afvises") < first_tar
+    assert "-xOf" not in text                                            # root læser intet i pakken før signaturen
+    assert "SCADA_KEYS_TRUSTED=1" in text and "openssl pkeyutl -verify -pubin" in text
+    llm = (REPO / "deploy" / "apply-llm.sh").read_text(encoding="utf-8")
+    assert llm.index('LLM-pakkens SHA256 passer ikke') < llm.index("openssl pkeyutl -verify") < llm.index("tar --force-local")
+    assert "-xOf" not in llm

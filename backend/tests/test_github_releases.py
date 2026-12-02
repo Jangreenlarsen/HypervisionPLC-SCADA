@@ -7,15 +7,22 @@ import pytest
 
 from app.services.errors import ServiceError
 from app.services.github_releases import GitHubReleases
+from tests import sigkeys
 from tests.test_updates import api, enable, make_tar  # noqa: F401  (fixture)
 
 REPO = "ejer/repo"
 CUR = {"version": "3.13.1", "build": "0304"}
 
 
-def fake_github(pkg: bytes, *, name="scada-99.0.0-b9999.tar", sha=None, status=200, assets=None, fail=None):
-    """MockTransport der svarer som GitHub: API'et for nyeste udgivelse og download-adresserne."""
+def fake_github(pkg: bytes, *, name="scada-99.0.0-b9999.tar", sha=None, status=200, assets=None, fail=None, sig="auto"):
+    """MockTransport der svarer som GitHub: API'et for nyeste udgivelse og download-adresserne. `sig`: indholdet af <pakke>.sig
+    ("auto" = signeret med testens engangsnøgle, når pakken er en rigtig tar; None = udgivelsen har ingen .sig)."""
     sha = sha if sha is not None else hashlib.sha256(pkg).hexdigest()
+    if sig == "auto":
+        try:
+            sig = sigkeys.ota_signature(pkg)
+        except Exception:      # noqa: BLE001 — testpakker, der ikke er tar (b"x"): en signatur, der ikke passer
+            sig = sigkeys.sign(b"noget andet")
     calls = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -25,8 +32,11 @@ def fake_github(pkg: bytes, *, name="scada-99.0.0-b9999.tar", sha=None, status=2
         if req.url.host == "api.github.com":
             if status != 200:
                 return httpx.Response(status, json={"message": "x"})
-            a = assets if assets is not None else [{"name": name, "size": len(pkg)}, {"name": name + ".sha256", "size": 90}]
+            a = assets if assets is not None else [{"name": name, "size": len(pkg)}, {"name": name + ".sha256", "size": 90}] + (
+                [{"name": name + ".sig", "size": 89}] if sig is not None else [])
             return httpx.Response(200, json={"tag_name": "v99.0.0", "body": "Noter", "html_url": "https://x", "assets": a})
+        if req.url.path.endswith(".sig"):
+            return httpx.Response(200, text=(sig or "") + "\n") if sig is not None else httpx.Response(404)
         if req.url.path.endswith(".sha256"):
             return httpx.Response(200, text=f"{sha} *{name}\n")
         if req.url.path.endswith(".tar"):
@@ -109,7 +119,7 @@ def test_too_large_package_is_refused_while_streaming(tmp_path, monkeypatch):
     t, _ = fake_github(b"x" * 5, assets=[{"name": "scada-99.0.0-b9999.tar", "size": 5},
                                          {"name": "scada-99.0.0-b9999.tar.sha256"}])
     monkeypatch.setattr("app.services.github_releases.GitHubReleases.latest",
-                        lambda self: {"tag": "v99.0.0", "name": "scada-99.0.0-b9999.tar", "size": 5})
+                        lambda self: {"tag": "v99.0.0", "name": "scada-99.0.0-b9999.tar", "size": 5, "signed": True})
     big, _ = fake_github(b"y" * 50)
     with pytest.raises(ServiceError) as e:
         gh(big).download(tmp_path / "in.tar")
@@ -190,3 +200,36 @@ def test_only_one_package_is_received_at_a_time(api, tmp_path):  # noqa: F811
         assert r.status_code == 409
     assert not first.exists()
     assert not list(api.updates.glob("incoming-*"))
+
+
+# ------------------------------------------------------------------ signatur (SIK-4)
+
+def test_a_release_without_a_signature_is_shown_but_not_downloaded(tmp_path):
+    pkg = make_tar(tmp_path / "p.tar").read_bytes()
+    t, calls = fake_github(pkg, sig=None)
+    assert gh(t).latest()["signed"] is False
+    with pytest.raises(ServiceError) as e:
+        gh(t).download(tmp_path / "in.tar", "scada-99.0.0-b9999.tar")
+    assert e.value.status == 502 and "ikke signeret" in e.value.message and ".sig mangler" in e.value.message
+    assert not (tmp_path / "in.tar").exists() and not any(c.endswith(".tar") for c in calls)
+
+
+def test_download_returns_the_signature_and_the_api_stages_it(api, tmp_path):  # noqa: F811
+    enable(api)
+    pkg = make_tar(tmp_path / "p.tar").read_bytes()
+    t, _ = fake_github(pkg)
+    assert gh(t).download(tmp_path / "in.tar")["signature"].strip() == sigkeys.ota_signature(pkg).encode()
+    api.app.state.github_releases = GitHubReleases(REPO, transport=t)
+    r = api.post("/api/system/update/github/download", json={"name": "scada-99.0.0-b9999.tar"})
+    assert r.status_code == 200 and r.json()["signed"] is True, r.text
+    assert (api.updates / "staged.tar.sig").read_text(encoding="ascii").strip() == sigkeys.ota_signature(pkg)
+
+
+def test_a_release_signed_with_an_unknown_key_is_refused_by_the_api(api, tmp_path):  # noqa: F811
+    enable(api)
+    pkg = make_tar(tmp_path / "p.tar").read_bytes()
+    t, _ = fake_github(pkg, sig=sigkeys.ota_signature(pkg, sigkeys.OTHER))
+    api.app.state.github_releases = GitHubReleases(REPO, transport=t)
+    r = api.post("/api/system/update/github/download", json={"name": "scada-99.0.0-b9999.tar"})
+    assert r.status_code == 400 and "ikke signeret af udgiveren" in r.json()["error"]
+    assert api.get("/api/system/update").json()["staged"] is None and not (api.updates / "staged.tar").exists()

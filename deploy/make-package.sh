@@ -1,6 +1,7 @@
 #!/bin/sh
 # Byg en opdateringspakke (til OTA under System › Opdatering, eller scp + install.sh) af det der er COMMITTET:
 #   sh deploy/make-package.sh            → scada-<version>-b<build>.tar i projektets rod
+#   SCADA_SIGNING_KEY=<privat nøgle> sh deploy/make-package.sh   → også scada-<version>-b<build>.tar.sig (SIK-4, deploy/sign-package.sh)
 # git archive giver LF-linjeskift uanset arbejdsmappen; frontend bygges først og lægges med som frontend/dist.
 # De låste Python-biblioteker (backend/requirements.lock, SIK-8) lægges med som hjul i wheels/ — til x86_64 og aarch64, Python 3.13
 # (deploy/fetch-wheels.sh). Mangler et hjul, fejler bygningen her og ikke på anlægget. PY= vælger Python med pip (standard: backend/.venv).
@@ -37,3 +38,11 @@ cp -rp "$WTMP/wheels" "$WTMP/stage/scada/"
 tar --force-local --format=pax --owner=0 --group=0 --numeric-owner -cf "$OUT" -C "$WTMP/stage" scada
 echo "Pakke: $OUT ($(wc -c < "$OUT") bytes)"
 command -v sha256sum >/dev/null && sha256sum "$OUT" || true
+# Udgiverens signatur (SIK-4): SCADA_SIGNING_KEY = stien til den private nøgle (aldrig i repoet). En gammel .sig må aldrig blive
+# liggende ved siden af en ny pakke med samme navn.
+rm -f "$OUT.sig"
+if [ -n "${SCADA_SIGNING_KEY:-}" ]; then
+    sh deploy/sign-package.sh "$OUT" ota
+else
+    echo "ADVARSEL: SCADA_SIGNING_KEY er ikke sat — usigneret pakke — kan kun installeres på en ny maskine eller med allow-unsigned" >&2
+fi

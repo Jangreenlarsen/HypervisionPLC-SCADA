@@ -12,18 +12,26 @@
 #   * anmodningen læses ÉN gang ind i en variabel, og hvert felt valideres med et fast mønster, før det bruges eller logges —
 #     ingen rå værdi fra anmodningen når loggen, statusfilen eller et shell;
 #   * pakken KOPIERES til en root-ejet fil, og SHA256 beregnes af præcis de bytes, der skrives i kopien (tjenesten kan stadig have
-#     filen åben efter flytningen: samme inode) — udpakning og installation sker kun fra kopien. Det lukker TOCTOU mellem kontrol og brug.
-# Afgrænsning: kontrolsummen binder mod udskiftning mellem kontrol og brug, ikke mod en kompromitteret tjeneste, der selv leverer både
-# pakke og kontrolsum (det kræver signerede pakker).
+#     filen åben efter flytningen: samme inode) — udpakning og installation sker kun fra kopien. Det lukker TOCTOU mellem kontrol og brug;
+#   * SIGNATUR (SIK-4): kontrolsummen alene beskytter ikke mod en kompromitteret tjeneste, der selv leverer både pakke og kontrolsum.
+#     Derfor skal pakken være signeret af udgiveren: lige efter SHA-kontrollen af den root-ejede kopi — før root læser NOGET i pakken
+#     (heller ikke med tar) — bygger hjælperen selv den signerede tekst (navnet afledes af den validerede version/build fra anmodningen,
+#     SHA256 af kopien) og kontrollerer signaturen (staged.tar.sig, flyttet ind og læst én gang) med `openssl pkeyutl -verify` mod hver
+#     nøgle i $KEYS (root-ejet, ikke skrivbar for andre). Én gyldig nøgle er nok. Efter udpakningen kontrolleres, at pakkens version.json
+#     er den signerede version/build. Uden gyldig signatur afvises pakken — medmindre root har tilladt netop DENNE pakke usigneret
+#     (`scada-tool update allow-unsigned FIL.tar`: root-ejet markør $W/allow-unsigned, 0600, "<udløb> <sha256>"; den slettes ved
+#     enhver anmodning, der når signaturtrinnet, uanset udfaldet, og brugen logges);
+#   * NEDGRADERINGSVÆRN: en pakke med lavere build end den kørende afvises (også signeret) — tilbage går man med scada-tool update rollback.
 #
-# Trin: flyt anmodningen ind → valider felterne → flyt og kopiér pakken → kontrollér kontrolsummen → pak ud → kopi af databasen
+# Trin: flyt anmodningen ind → valider felterne → flyt og kopiér pakken → kontrollér kontrolsummen → nedgraderingsværn → signatur → pak ud
+# → version.json = den signerede → kopi af databasen
 # (scada-tool, som tjenestens bruger) og tilstand til genopretningen → install.sh --update (bygger den nye version i sin egen
 # release-mappe og skifter symlinket atomisk) → tjek /api/health (skal melde den nye version) → .ok → ved fejl: symlinket tilbage
 # til den forrige version (med dens venv) og databasekopien tilbage, hvis den nye version har hævet schema_version (DRI-1).
 # Dør maskinen undervejs, genopretter recover.sh (hypervisionplc-scada-recover.service) ved næste opstart ud fra $W/update.state.
 # Status: $W/status.json, log: $W/update.log (tjenesten falder tilbage til <data>/updates/ for ældre versioners hjælper).
 #
-# Til test kan mapper overstyres: DATA, STATE, APP, RELEASES, ENVFILE, RECOVER, og tiderne NEW_TIMEOUT og STABLE_S.
+# Til test kan mapper overstyres: DATA, STATE, APP, RELEASES, ENVFILE, RECOVER, KEYS, og tiderne NEW_TIMEOUT og STABLE_S.
 set -u
 set -f
 export PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
@@ -46,6 +54,13 @@ LOG=$W/update.log
 WORKREQ=$W/request.work
 PKGSRC=$W/staged.src
 PKG=$W/pkg.tar
+SRCSIG=$U/staged.tar.sig             # udgiverens signatur, lagt ved siden af pakken af tjenesten (SIK-4)
+SIGSRC=$W/staged.sig.src
+SIGBIN=$W/pkg.sig
+SIGMSG=$W/pkg.sigmsg
+ALLOW=$W/allow-unsigned              # root's tilladelse til ÉN bestemt usigneret pakke (scada-tool update allow-unsigned FIL.tar)
+ALLOWINFO=$W/allow-unsigned.info     # samme indhold, læsbar for tjenesten (kun til visning og forhåndskontrol — aldrig til godkendelse)
+KEYS=${KEYS:-/etc/hypervisionplc-scada/keys}
 ENVFILE=${ENVFILE:-/etc/hypervisionplc-scada.env}
 
 [ -e "$REQ" ] || [ -L "$REQ" ] || exit 0
@@ -63,7 +78,7 @@ find "$W" -maxdepth 1 -type f \( -name 'interrupted-update-*' -o -name 'failed-r
 
 # Anmodningen tages ind i root-mappen med ÉT atomisk mv (et symlink flyttes som symlink og afvises nedenfor) — og fjernes dermed
 # fra <data>/updates, så .path-enheden ikke udløser os igen og igen. Lykkes flytningen ikke, slettes den, af samme grund.
-rm -rf "$WORKREQ" "$PKGSRC" "$PKG"
+rm -rf "$WORKREQ" "$PKGSRC" "$PKG" "$SIGSRC" "$SIGBIN" "$SIGMSG"
 # <data>/updates ejes af tjenesten: er den byttet ud med et symlink, flyttes/slettes der intet (mv/rm ville ramme et andet sted)
 if [ -L "$U" ]; then
     : > "$LOG"; chmod 0640 "$LOG"
@@ -94,7 +109,7 @@ status() {
 WORK=""
 cleanup() {
     [ -n "$WORK" ] && rm -rf "$WORK"
-    rm -rf "$WORKREQ" "$PKGSRC" "$PKG"
+    rm -rf "$WORKREQ" "$PKGSRC" "$PKG" "$SIGSRC" "$SIGBIN" "$SIGMSG"
 }
 trap cleanup EXIT
 
@@ -280,6 +295,16 @@ mv -T "$SRCPKG" "$PKGSRC" 2>/dev/null || fail "Den klargjorte pakke kunne ikke f
 # Pakken er forbrugt fra nu af (flyttet): markøren fjernes straks, så UI'et aldrig viser en pakke, der ikke findes mere — heller ikke
 # efter en fejl eller en tilbagerulning. Fejl FØR flytningen lader både pakke og markør stå, så den kan forsøges igen.
 rm -f "$U/staged.json"
+# Signaturen (SIK-4) følger pakken og tages ind på samme måde: flyttet, kun en almindelig fil, læst ÉN gang (højst ~1 KB) ind i en
+# variabel, som valideres (kun base64-tegn) i verify_sig. En manglende signatur afgøres af kontrollen nedenfor.
+SIGTXT=""
+if [ -e "$SRCSIG" ] || [ -L "$SRCSIG" ]; then
+    mv -T "$SRCSIG" "$SIGSRC" 2>/dev/null || fail "Pakkens signatur kunne ikke flyttes"
+    { [ -L "$SIGSRC" ] || [ ! -f "$SIGSRC" ]; } && fail "Pakkens signatur (staged.tar.sig) er ikke en almindelig fil"
+    [ "$(stat -c %h "$SIGSRC" 2>/dev/null)" = 1 ] || fail "Pakkens signatur (staged.tar.sig) er et hardlink"
+    SIGTXT=$(head -c 1100 "$SIGSRC" | tr -d '\r\n')
+    rm -f "$SIGSRC"
+fi
 { [ -L "$PKGSRC" ] || [ ! -f "$PKGSRC" ]; } && fail "Den klargjorte pakke er ikke en almindelig fil"
 [ "$(stat -c %h "$PKGSRC" 2>/dev/null)" = 1 ] || fail "Den klargjorte pakke er et hardlink"
 GOT=$( (umask 077; cat "$PKGSRC" | tee "$PKG" | sha256sum) | cut -c1-64 )
@@ -291,12 +316,101 @@ rm -f "$PKGSRC"
 GOT=$(sha256sum "$PKG" 2>/dev/null | cut -c1-64)
 [ "$GOT" = "$SHA" ] || fail "Pakkens kopi har ikke den godkendte kontrolsum (fuld disk?)"
 
+# ---------------------------------------------------------------- nedgraderingsværn og signatur (SIK-4) — før root læser noget i pakken
+# Version og build er anmodningens felter, valideret med faste mønstre ovenfor. De binder signaturen (navnet afledes af dem) og
+# kontrolleres mod pakkens version.json efter udpakningen — en pakke, der siger noget andet end det signerede, afvises dér.
+
+# Nedgraderingsværn: en ældre (også signeret) version med en kendt fejl må ikke kunne installeres igen. Tilbage går man med
+# `scada-tool update rollback` (de lokale release-mapper), ikke med en pakke. Samme build (geninstallation) er tilladt.
+num() { n=$(printf '%s' "$1" | sed 's/^0*//'); printf '%s' "${n:-0}"; }      # (uden foranstillede nuller: aldrig oktal)
+if valid '^[0-9]{1,6}$' "$FROMB"; then
+    [ "$(num "$BUILD")" -ge "$(num "$FROMB")" ] \
+        || fail "Pakken (build $BUILD) er ældre end den kørende version (build $FROMB) - nedgradering afvises; gå tilbage med scada-tool update rollback"
+else
+    log "BEMÆRK: den kørende versions build kan ikke læses ($APP/version.json) - nedgraderingsværnet springes over"
+fi
+
+# Signaturen: teksten bygges HER (navn fra version/build, SHA256 af den root-ejede kopi). SIGWHY er altid en af vores egne konstanter.
+SIGKEY=""; SIGWHY=""
+verify_sig() {
+    if [ -z "$SIGTXT" ]; then SIGWHY="ingen signaturfil"; return 1; fi
+    if ! valid '^[A-Za-z0-9+/=]{1,1024}$' "$SIGTXT"; then SIGWHY="signaturfilen har et ugyldigt format"; return 1; fi
+    if ! command -v openssl >/dev/null 2>&1; then SIGWHY="openssl mangler - apt install openssl"; return 1; fi
+    if [ -L "$KEYS" ] || [ ! -d "$KEYS" ] || [ "$(stat -c %u "$KEYS" 2>/dev/null)" != "$(id -u)" ] \
+        || [ -n "$(find "$KEYS" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+        SIGWHY="nøglemappen findes ikke eller er ikke root-ejet"; return 1
+    fi
+    rm -f "$SIGBIN"
+    (umask 077; printf '%s' "$SIGTXT" | openssl base64 -d -A > "$SIGBIN") 2>/dev/null
+    if [ ! -f "$SIGBIN" ] || [ "$(wc -c < "$SIGBIN" | tr -d ' ')" != 64 ]; then SIGWHY="signaturfilen er ikke en ed25519-signatur"; return 1; fi
+    printf 'HVSCADA-SIG-1\nkind=ota\nname=scada-%s-b%s.tar\nsha256=%s\nversion=%s\nbuild=%s\n' "$TO" "$BUILD" "$GOT" "$TO" "$BUILD" > "$SIGMSG"
+    nk=0
+    for k in $(ls -A "$KEYS" 2>/dev/null); do
+        valid '^[A-Za-z0-9._-]+\.pem$' "$k" || continue
+        [ -f "$KEYS/$k" ] && [ ! -L "$KEYS/$k" ] || continue
+        if [ "$(stat -c %u "$KEYS/$k" 2>/dev/null)" != "$(id -u)" ] || [ -n "$(find "$KEYS/$k" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+            log "Nøglen $k ignoreres: ikke root-ejet eller skrivbar for andre"
+            continue
+        fi
+        nk=$((nk + 1))
+        if openssl pkeyutl -verify -pubin -inkey "$KEYS/$k" -rawin -in "$SIGMSG" -sigfile "$SIGBIN" >/dev/null 2>&1; then
+            SIGKEY=$k
+            return 0
+        fi
+    done
+    if [ "$nk" -eq 0 ]; then SIGWHY="ingen udgivernøgle i nøglemappen"; else SIGWHY="signaturen passer ikke med pakken eller med nøglerne"; fi
+    return 1
+}
+# Root's tilladelse til én usigneret pakke: læses og SLETTES her ved enhver anmodning, der når signaturtrinnet — uanset udfaldet.
+# Den gælder kun, hvis markøren er en root-ejet fil med rettighederne 0600 (ingen hardlinks), ikke er udløbet (højst 1 time frem) og
+# har netop denne pakkes SHA256.
+AU_OK=0; AU_WHY=""
+if [ -e "$ALLOW" ] || [ -L "$ALLOW" ]; then
+    au=""
+    if [ ! -L "$ALLOW" ] && [ -f "$ALLOW" ] && [ "$(stat -c %u "$ALLOW" 2>/dev/null)" = "$(id -u)" ] \
+        && [ "$(stat -c %a "$ALLOW" 2>/dev/null)" = 600 ] && [ "$(stat -c %h "$ALLOW" 2>/dev/null)" = 1 ]; then
+        au=$(head -c 128 "$ALLOW" | tr -d '\r\n')
+    else
+        AU_WHY="markøren er ikke en root-ejet fil med rettighederne 0600"
+    fi
+    rm -f "$ALLOW" "$ALLOWINFO"
+    au_now=$(date +%s)
+    if [ -n "$AU_WHY" ]; then
+        :
+    elif ! valid '^[0-9]{1,12} [0-9a-f]{64}$' "$au"; then
+        AU_WHY="markøren har et ugyldigt format"
+    elif [ "${au%% *}" -le "$au_now" ] || [ "${au%% *}" -gt $((au_now + 3660)) ]; then
+        AU_WHY="tilladelsen er udløbet"
+    elif [ "${au#* }" != "$GOT" ]; then
+        AU_WHY="tilladelsen gælder en anden pakke (SHA256)"
+    else
+        AU_OK=1
+    fi
+    [ "$AU_OK" = 1 ] || log "Tilladelsen til en usigneret opdatering bruges ikke ($AU_WHY) - den er slettet"
+fi
+rm -f "$ALLOWINFO"
+status applying "Kontrollerer pakkens signatur"
+if verify_sig; then
+    log "Signaturen er godkendt (udgivernøgle $SIGKEY)"
+    [ "$AU_OK" = 1 ] && log "(root's tilladelse til en usigneret opdatering var ikke nødvendig - den er slettet)"
+elif [ "$AU_OK" = 1 ]; then
+    log "ADVARSEL: pakken er IKKE godkendt af en udgivernøgle ($SIGWHY) - installeres alligevel, fordi root har tilladt netop denne pakke (scada-tool update allow-unsigned, SHA256 $GOT). Tilladelsen er nu brugt og slettet."
+    command -v logger >/dev/null 2>&1 && logger -t hypervisionplc-scada-update "Usigneret opdatering til $TO build $BUILD (SHA256 $GOT) installeres (allow-unsigned, anmodet af $BY) - tilladelsen er brugt"
+else
+    log "Signaturen kunne ikke godkendes: $SIGWHY"
+    fail "Pakken er ikke signeret af udgiveren ($SIGWHY) - afvist, intet er ændret"
+fi
+rm -f "$SIGBIN" "$SIGMSG"
+
 WORK=$(mktemp -d "$W/work.XXXXXX") || fail "Kan ikke oprette en arbejdsmappe"
 tar --force-local -xf "$PKG" -C "$WORK" --no-same-owner --no-same-permissions >> "$LOG" 2>&1 || fail "Pakken kunne ikke pakkes ud"
 rm -f "$PKG"
 [ -f "$WORK/scada/deploy/install.sh" ] || fail "Pakken mangler deploy/install.sh"
+# Pakkens version.json skal være den signerede/godkendte version og build (ellers afvises den, før noget fra den køres)
+{ [ -L "$WORK/scada/version.json" ] || [ ! -f "$WORK/scada/version.json" ]; } && fail "Pakken mangler version.json"
 NEWV=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$WORK/scada/version.json" | head -n 1)
-[ "$NEWV" = "$TO" ] || fail "Pakkens version svarer ikke til den godkendte ($TO)"
+NEWB=$(sed -n 's/.*"build": *"\([^"]*\)".*/\1/p' "$WORK/scada/version.json" | head -n 1)
+[ "$NEWV" = "$TO" ] && [ "$NEWB" = "$BUILD" ] || fail "Pakkens version svarer ikke til den godkendte ($TO build $BUILD)"
 # En pakke fra før release-mapperne (v6.30.0) ville lægge den gamle hjælper og en install.sh uden genopretning tilbage — afvises
 [ -f "$WORK/scada/deploy/recover.sh" ] && [ -f "$WORK/scada/backend/requirements.lock" ] \
     || fail "Pakken er fra en version før v6.30.0 (mangler deploy/recover.sh eller backend/requirements.lock) - afvist, intet er ændret"
@@ -388,7 +502,8 @@ sync
 
 status applying "Installerer"
 log "Kører install.sh --update"
-SCADA_OTA_HELPER=2 sh "$WORK/scada/deploy/install.sh" --update >> "$LOG" 2>&1
+# SCADA_KEYS_TRUSTED=1: pakken er godkendt (signatur, eller root's tilladelse) — install.sh må tilføje nye udgivernøgler fra den (aldrig fjerne)
+SCADA_OTA_HELPER=2 SCADA_KEYS_TRUSTED=1 sh "$WORK/scada/deploy/install.sh" --update >> "$LOG" 2>&1
 RC=$?
 NEW_REL=$(link_name "$APP")
 # Overgang fra en almindelig mappe: den gamle version er nu release-mappen, som `previous` peger på
