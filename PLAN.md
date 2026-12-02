@@ -1,71 +1,54 @@
-# Plan: Atomar OTA (DRI-1) med låste afhængigheder (SIK-8) — 2026-12-01 — afventer Jans OK
+# Plan: Selvhelende SCADA-tjeneste (DRI-5) — 2026-12-02 — godkendt af Jan 2026-12-02 (Pi 4 ikke afgørende: målet er VM med rigeligt RAM)
 
-Kilde: `docs/ANALYSE_2026-11-29.md`, bølge 4 (fund D-01, D-04, D-05, D-13, S-08). Jans beslutninger 2026-12-01: SIK-4 (signering) venter; pip-tools godkendt (BSD-3, kun udvikling/CI); målet er **Python 3.13** (Debian 13 trixie / Raspberry Pi OS trixie).
+Kilde: `docs/ANALYSE_2026-11-29.md` bølge 4, DRI-5 (fund D-09, D-18, P-22; kriterier F1, F4). Ingen nye afhængigheder.
 
-## Mål
+## Nuværende tilstand (verificeret)
 
-1. En opdatering kan afbrydes hvor som helst (strømsvigt, fuld disk, fejl i install.sh), og serveren starter bagefter på en hel version — enten den gamle eller den nye, aldrig en blanding.
-2. Tilbagerulning tager koden, Python-bibliotekerne og (ved skemaændring) databasen med tilbage.
-3. Python-bibliotekerne er præcis dem, der er testet: låst version + SHA256, installeret offline fra hjul i OTA-pakken.
-
-## Nuværende tilstand (verificeret i koden)
-
-- `install.sh:101-114` bygger `$APP.new`, flytter det gamle venv ind, `rm -rf $APP`, `mv $APP.new $APP` — strømsvigt mellem `rm` og `mv` efterlader ingen kode. `pip install -r requirements.txt` (`:120`) henter fra PyPI med intervaller (`>=…,<…`) og kører *efter* den gamle kode er væk.
-- `apply-update.sh:179-183` kopierer `backend`/`frontend`/`version.json` til `$APP.prev` — **ikke venv'et**, så en tilbagerulning kører gammel kode med nye biblioteker. Ingen kopi af databasen; en migrering (`SCHEMA_VERSION` 23) bliver stående efter tilbagerulning.
-- `scada-tool update rollback` (`tool.py:515`) bruger samme `.prev`.
-- Ingen genopretning ved opstart: dør maskinen midt i `apply-update.sh`, står status på "applying" og koden kan være halv.
-- Tidsgrænse for ny version: 90 s (`apply-update.sh:196`) — knapt på en Pi 4 med migrering.
+- `deploy/hypervisionplc-scada.service`: `Type=simple`, `Restart=always`, `RestartSec=3`. Der er ingen watchdog, intet hukommelsesloft og ingen `TimeoutStopSec`. En event-loop, der hænger (fx i et blokerende kald), bliver aldrig genstartet. Tjenesten svarer så ikke, men systemd ser den som kørende.
+- `app/__main__.py`: `uvicorn.run(...)` kører uden `timeout_graceful_shutdown`. Åbne WebSockets kan få nedlukningen til at vente, til systemd sender SIGKILL efter 90 s, og så risikerer trend-flush og `db.close()` i lifespan at blive afbrudt.
+- `HealthService.run_lag_probe` (`services/health.py:282`) måler loop-lag hvert 0,5 s. Det er det naturlige sted til et livstegn.
+- `/api/health` (`api/routes.py:116`) melder altid "ok". Den tjekker hverken databasen eller loopet. OTA-hjælperens `.ok` hviler på den.
+- LLM-tjenesten har `MemoryMax=6G` og `OOMScoreAdjust=500`. SCADA har ingen af delene, så OOM-killeren kan ramme SCADA før LLM'en.
 
 ## Design
 
-**Mappestruktur** (al eksisterende kode, units og hjælpere bruger `/opt/hypervisionplc-scada/...` uændret):
-
-```
-/opt/hypervisionplc-scada            → symlink til releases/<ver>-b<build>   (skiftes atomisk: ln -sfn tmp + mv -T)
-/opt/hypervisionplc-scada-releases/
-    6.29.0-b0473/   backend frontend version.json LICENSE llm-models.json venv/  .ok
-    6.30.0-b0474/   …
-    previous        → symlink til den forrige release
-```
-
-- Ny version bygges **færdig i sin egen mappe** (kode, venv, `compileall`) mens den gamle kører; først derefter skiftes symlinket og tjenesten genstartes. Fejler noget før skiftet, er intet rørt.
-- `.ok` skrives i release-mappen, når `/api/health` har meldt versionen — en release uden `.ok` er aldrig gået godt.
-- Der beholdes **2 releases** (aktuel + forrige); ældre slettes efter en vellykket opdatering. Anslået 150–250 MB pr. release.
-- **Overgang fra i dag:** første gang den nye `install.sh` kører, og `/opt/hypervisionplc-scada` er en almindelig mappe, flyttes den til `releases/<gammel version>` (`mv` på samme filsystem) og erstattes af symlinket. Det korte vindue mellem de to trin dækkes af genopretningen ved opstart. Den gamle `apply-update.sh`, der kører denne ene overgang, kan stadig rulle tilbage (dens kopi i `.prev` virker gennem symlinket); fra næste opdatering bruges den nye.
-
-**Afhængigheder (SIK-8):**
-
-- `backend/requirements.in` = de nuværende runtime-intervaller; `backend/requirements.lock` = `pip-compile --generate-hashes` (nøjagtige versioner, alle transitive, SHA256 for alle hjul). Låsefilen genereres på **Linux + Python 3.13** (CI-job `lock`, manuelt startet, lægger filen som artefakt), fordi lokalt venv er Windows/3.12; et CI-tjek fejler, hvis `requirements.in` og låsefilen er ude af trit.
-- `make-package.sh` henter hjulene med `pip download --require-hashes --only-binary=:all: --python-version 3.13 --platform manylinux…` for **x86_64 og aarch64** til `wheels/` i pakken (virker fra Windows). Pakken vokser anslået 15–30 MB.
-- `install.sh`: `pip install --no-index --find-links wheels/ --require-hashes -r requirements.lock` i den nye release-mappes venv — offline, og en ændret fil afvises.
-- **Platformtjek først**: `install.sh` afviser med tydelig besked, hvis `python3` ikke er 3.13 (Debian 12/bookworm understøttes ikke længere) — *før* noget røres, så OTA'en blot melder fejl.
-- CI: unit-tests på 3.13; installationstesten kun `debian:13`, og den installerer fra hjulene uden net (`--network none` er ikke muligt i job-containeren, så `--no-index` er beviset). `PLATFORM_OG_KRAV.md`, README og CLAUDE.md' stack-linje rettes til 3.13 / Debian 13.
-
-**Database (D-04):**
-
-- Før skiftet tager root-hjælperen en konsistent kopi af `scada.db` med `sqlite3.backup` via `scada-tool backup` (findes, kører som tjenestens bruger) og noterer `schema_version`.
-- Ved tilbagerulning: er `schema_version` i databasen nu højere end i kopien (den nye version har migreret), stoppes tjenesten, og kopien gendannes før den gamle version startes. Er skemaet uændret, beholdes databasen (ingen tab af alarmer/audit fra minutterne efter opdateringen). `trends.db` røres ikke (eget skema, stor fil).
-- Opstart: `PRAGMA quick_check` på `scada.db`; fejl logges kritisk og vises på Status (tjenesten starter alligevel — et automatisk restore er farligere end at melde det).
-
-**Genopretning ved opstart (strømsvigt):**
-
-- Ny oneshot `hypervisionplc-scada-recover.service` (`Before=hypervisionplc-scada.service`, root): står opdateringen som "applying" i `$W/status.json`, peger symlinket på en release uden `.ok`, eller er symlinket væk/brudt → skift til seneste release med `.ok`, gendan databasekopien efter reglen ovenfor, status `rolled_back` "Opdateringen blev afbrudt (strømsvigt eller genstart) — forrige version er gendannet". Logger altid hvad den gjorde.
-
-**Øvrigt fra DRI-1:** tidsgrænsen for ny version 90 → 240 s; LLM-tjenesten genstartes kun, når dens filer er ændret (`install.sh:276`); `scada-tool update rollback` skifter symlinket til `previous` i stedet for at kopiere.
+1. **Watchdog** (`Type=notify`, `NotifyAccess=main`, `WatchdogSec=30`, `TimeoutStartSec=300`):
+   - Ny lille modul `app/sdnotify.py` (stdlib `socket`, AF_UNIX datagram, også abstrakt `@`-adresse). Uden `NOTIFY_SOCKET` gør den ingenting, så tests, CI og dev er uændrede.
+   - `READY=1` sendes, når lifespan-opstarten er færdig. `STOPPING=1` sendes ved nedlukning.
+   - `WATCHDOG=1` sendes fra lag-proben højst hvert 10. sekund. Når loopet hænger, stopper pingene, og systemd genstarter tjenesten efter 30 s.
+   - En død baggrundsopgave (trends, alarmer) giver **ikke** en genstart. Den logges og vises på Status. Det undgår genstart-løkker på grund af én fejlende del.
+2. **Hukommelse**:
+   - `MemoryHigh=1536M` (systemd begynder at presse hukommelsen tilbage), `MemoryMax=2G` (hårdt loft, så tjenesten bliver dræbt og genstartet), `OOMScoreAdjust=-200`. Ved mangel på RAM rammes LLM'en (+500) først.
+   - Processens RSS (fra `/proc/self/status`) tilføjes til `/api/health/details` og Status, så loftet kan efterprøves på demoen. Værdien måles efter første deploy, og loftet justeres i en senere build, hvis det er nødvendigt.
+3. **Genstart uden at give op**:
+   - `StartLimitIntervalSec=0` (systemd opgiver aldrig).
+   - Voksende ventetid mellem forsøg: `RestartSec=3`, `RestartSteps=5`, `RestartMaxDelaySec=60` (systemd ≥ 254; Debian 13 har 257).
+   - En SCADA skal blive ved med at forsøge. Ventetiden forhindrer, at en fejlløkke fylder journalen.
+4. **Pæn nedlukning**:
+   - `timeout_graceful_shutdown=10` i uvicorn: åbne forbindelser lukkes efter 10 s.
+   - `TimeoutStopSec=45`: lifespan kan bruge op til 20 s på at afbryde en LLM-hentning og skal derefter nå at gemme trends og lukke databasen.
+5. **Dyb health**: `GET /api/health?deep=1` (offentlig ligesom i dag, men uden detaljer i svaret):
+   - Tjekker `SELECT 1` på `scada.db` og `trends.db`, at loop-laget er under 1 s, og at de kritiske baggrundsopgaver (trends, alarmer, lag-probe) lever.
+   - Er alt i orden, svarer den 200 `{"status":"ok", …}`. Ellers svarer den 503 `{"status":"degraded","failed":["db",…]}` med kun koder, ingen fejltekster.
+   - Uden `deep` er svaret uændret.
+   - En PLC, der ikke svarer, tæller **ikke** med. Det er ikke serverens fejl og må ikke udløse tilbagerulning.
+   - `apply-update.sh` og `install.sh` bruger `?deep=1` i godkendelsen. Den gamle version ignorerer parameteren, så tilbagerulning til den virker stadig.
 
 ## Trin og filer
 
-1. **SIK-8 grundlag**: `requirements.in`, `requirements.lock`, `requirements-dev.txt` (pip-tools), CI-job `lock` + tjek, CI på 3.13, `make-package.sh` (hjul). — `backend/requirements.*`, `.github/workflows/ci.yml`, `deploy/make-package.sh`
-2. **Release-mapper og atomart skift**: `install.sh` (platformtjek, byg i release-mappe, venv fra hjul, compileall, symlink, overgang, oprydning til 2), `apply-update.sh` (DB-kopi, ingen `.prev`, `.ok`, tilbagerulning med symlink + DB-regel, 240 s), `tool.py` (rollback, `status` viser releases). — `deploy/install.sh`, `deploy/apply-update.sh`, `backend/app/tool.py`
-3. **Genopretning**: `deploy/recover.sh` + `hypervisionplc-scada-recover.service`, installeret af `install.sh`; `quick_check` ved opstart → Status. — `deploy/`, `backend/app/main.py` (eller `services/health.py`)
-4. **Test**: CI-installationstest udvidet: installér version A, opdatér til B, simulér fejl (health svarer ikke) → tilbage på A med A's venv; simulér strømsvigt (dræb `apply-update.sh` efter skiftet) → `recover.sh` → A; DB-regel med højere `schema_version`. Backend-tests for `tool.py` rollback og `quick_check`-fejl. Til sidst rigtig OTA på demoen (overgangen) og en opdatering mere (første med den nye hjælper).
-5. **Dokumentation**: FEATURES (DRI-1, SIK-8), BUGS (D-01/D-04/D-05 løst), CHANGELOG, RELEASE_NOTES, manual `13-system.md` (opdatering/tilbagerulning), `PLATFORM_OG_KRAV.md`, `KATASTROFEOEVELSE` hvis den nævner `.prev`.
-6. **reviewer** (opus, high — root-hjælper, data-integritet) før commit. Release som MINOR (v6.30.0).
+1. `backend/app/sdnotify.py` (ny), `backend/app/__main__.py`, `backend/app/main.py` (READY/STOPPING, opgavehåndtag til deep-tjek), `backend/app/services/health.py` (watchdog-ping i proben, RSS, `deep_check`), `backend/app/api/routes.py` (`?deep=1`).
+2. `deploy/hypervisionplc-scada.service` (punkt 1–4), `deploy/apply-update.sh` og `deploy/install.sh` (`?deep=1`). Unit-filen installeres allerede af `install.sh` ved hver opdatering; det tjekkes.
+3. Tests:
+   - sdnotify mod en rigtig AF_UNIX-socket (på Linux i CI; springes over på Windows).
+   - Ping-interval og at ping stopper, når loopet står.
+   - `deep` med død opgave og databasefejl giver 503.
+   - Svaret uden `deep` er uændret.
+4. Doku: FEATURES (DRI-5), CHANGELOG, RELEASE_NOTES, manual `13-system.md` (Status: hukommelse; genstart), `PLATFORM_OG_KRAV.md` (hukommelsesloft), `docs/KATASTROFEOEVELSE.md` hvis relevant.
+5. `reviewer` (opus, high: driftssikkerhed og OTA-godkendelse), derefter release som MINOR (v6.31.0) og deploy til demoen. På demoen verificeres `systemctl show` (Type, WatchdogUSec, MemoryMax) via OTA-loggen eller status. Dette bliver også første opdatering, som den nye hjælper fra v6.30.0 kører.
 
 ## Risici
 
-- **Demoens OS er ukendt** (SSH-login virkede ikke); 10.1.1.31 kører Debian 13 / Python 3.13.5. Står demoen på Debian 12, afviser platformtjekket opdateringen, og demoen bliver på v6.29.0, indtil den er opgraderet. Tjekkes via OTA-loggen ved første deploy.
-- **Overgangen køres af den gamle hjælper** — testes i CI (A = v6.29.0-pakken, B = ny) før demoen.
-- **Hjul der ikke findes til aarch64/3.13** (fx et bibliotek kun som sdist) får `pip download` til at fejle ved bygning — det opdages på udviklingsmaskinen, ikke på anlægget.
-- Låsefilen kræver CI til at blive genereret; en biblioteksopdatering er derfor et bevidst skridt (sårbarheder fanges af QA-1).
-- Diskplads: to releases + DB-kopi; pladstjek før opdatering (afvis under 1 GB fri) — rører DRI-3.
+- **`Type=notify` uden READY** (fx et undtagelsesspor før `yield`): systemd dræber tjenesten efter `TimeoutStartSec=300` og genstarter den. Det er det samme som i dag, bare langsommere opdaget. En lang migrering på en Pi 4 skal nå at blive færdig inden for 300 s; OTA-hjælperen venter 240 s.
+- **Falsk watchdog-genstart**: et legitimt blokerende kald over 30 s på loopet, fx en stor backup. Det ville allerede i dag være en fejl (P-22), men nu bliver det synligt som en genstart. Det mindskes ved at loggen ved genstart viser seneste lag, og ved at loop-lag over 5 s logges som fejl.
+- **MemoryMax uden måling**: 2 GB er et skøn. Hvis tjenesten bruger mere, bliver den dræbt i en løkke. Derfor kommer RSS med på Status, og demoen tjekkes efter deploy.
+- **OTA-testen i CI** kører uden systemd (stub). Watchdog og notify kan derfor først efterprøves på demoen.
