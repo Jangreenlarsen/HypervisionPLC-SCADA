@@ -326,6 +326,7 @@ systemctl stop hypervisionplc-scada
 rm -f "$REL/$C/.ok"
 "$RECOVER" | tee "$T/recover10.txt"
 [ "$(cur)" = "$C" ] && grep -q 'ADVARSEL' "$T/recover10.txt" || die "recover skiftede væk fra en hel version uden afbrudt opdatering"
+systemctl start hypervisionplc-scada        # recover.sh starter kun efter et skift eller ved opstart — en bevidst stoppet tjeneste forbliver stoppet
 : > "$REL/$C/.ok"
 health_is "$NV" "$CB" || die "$C svarer ikke"
 

@@ -259,7 +259,7 @@ elif [ "$STALE" -eq 1 ]; then
 elif [ "$INTERRUPTED" -eq 0 ]; then
     # Hel, men aldrig godkendt, uden en afbrudt opdatering (fx installeret i hånden, eller svarede for sent): den startes, som den er.
     # Et skift her kunne sætte en ældre version på en database, den nye har migreret (og gammel kode skriver schema_version ned).
-    log "ADVARSEL: $CUR er ikke godkendt (.ok mangler), men er hel og ikke en del af en afbrudt opdatering - den startes"
+    log "ADVARSEL: $CUR er ikke godkendt (.ok mangler), men er hel og ikke en del af en afbrudt opdatering - den beholdes"
     finish 0
 else
     WHY="$CUR er aldrig godkendt (.ok mangler)"

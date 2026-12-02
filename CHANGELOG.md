@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.30.0 build 0477] — 2026-12-02 — recover.sh: rigtig tekst for en hel version uden .ok; OTA-testens trin 10 starter selv tjenesten
+
+`deploy/recover.sh` ("den beholdes" i stedet for "den startes": uden afbrudt opdatering startes en bevidst stoppet tjeneste ikke), `.github/ci/ota-test.sh` (trin 10).
+
 ## [6.30.0 build 0476] — 2026-12-02 — CI: OTA-testens strømsvigt dræber hjælperen helt; platformtjekket tåler sh -e
 
 `.github/ci/ota-test.sh` (`kill_everything`: hjælper, install.sh og børn dræbes og ventes væk — en overlevende hjælper skrev status efter recover.sh), `.github/workflows/ci.yml` (Debian 12-tjekket: `|| rc=$?` under `sh -e`). Ingen ændring i det installerede.
