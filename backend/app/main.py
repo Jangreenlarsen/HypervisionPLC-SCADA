@@ -179,13 +179,15 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
                                                  keep=max(1, settings.backup_keep),
                                                  trend_keep=max(0, settings.trend_backup_keep))
         app.state.drawing_service.backups = app.state.backup_service   # backup før første beskæring af tegningsversioner (DRI-3)
-        app.state.update_service = UpdateService(settings.data_dir, app.state.backup_service, state_dir=settings.update_state_dir)
+        app.state.update_service = UpdateService(settings.data_dir, app.state.backup_service, state_dir=settings.update_state_dir,
+                                                 keys_dir=settings.keys_dir)
         app.state.github_releases = GitHubReleases(settings.update_repo)
         app.state.network_service = NetworkService(settings.data_dir, settings.net_state_dir)
         app.state.power_service = PowerService(settings.data_dir, settings.net_state_dir)
         app.state.hw_profile = HwProfileService(settings.data_dir)
         app.state.assistant = AssistantService(settings.data_dir, app.state.hw_profile,
-                                               LlmClient(f"http://127.0.0.1:{settings.llm_port}"), settings.net_state_dir)
+                                               LlmClient(f"http://127.0.0.1:{settings.llm_port}"), settings.net_state_dir,
+                                               keys_dir=settings.keys_dir)
         app.state.trend_view_service = TrendViewService(db)
         await manager.start_all()
         app.state.alarm_service = AlarmService(manager, db, tick_s=settings.alarm_tick_s,

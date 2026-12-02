@@ -82,6 +82,8 @@ class Settings:
     net_state_dir: Path = field(default_factory=lambda: Path(os.environ.get("SCADA_NET_STATE_DIR", "/var/lib/hypervisionplc-scada-net")))
     # Root-ejet mappe med status/log for OTA-opdateringer (deploy/apply-update.sh); tjenesten kun læser den
     update_state_dir: Path = field(default_factory=lambda: Path(os.environ.get("SCADA_UPDATE_STATE_DIR", "/var/lib/hypervisionplc-scada-update")))
+    # Udgiverens offentlige nøgler (SIK-4, root-ejet): forhåndskontrol af signerede pakker — selve kontrollen sker i root-hjælperne
+    keys_dir: Path = field(default_factory=lambda: Path(os.environ.get("SCADA_KEYS_DIR", "/etc/hypervisionplc-scada/keys")))
     # LLM-hjælperen (v3.37.0): llama-server lytter kun på 127.0.0.1:<port> (deploy/hypervisionplc-scada-llm.service)
     llm_port: int = field(default_factory=lambda: int(os.environ.get("SCADA_LLM_PORT", "8091")))
     # Betroede reverse proxyer (IP/CIDR, kommasepareret): kun fra dem læses klientens adresse af X-Real-IP/X-Forwarded-For (SIK-3).

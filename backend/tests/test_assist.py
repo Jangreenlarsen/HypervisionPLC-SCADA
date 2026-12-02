@@ -19,6 +19,7 @@ from app.config import Settings
 from app.llm.client import LlmClient, LlmError
 from app.main import create_app
 from app.services import assistant, hwprofile
+from tests import sigkeys
 
 ADMIN_PW = "test-admin-pw-1"
 SH = shutil.which("sh")
@@ -45,6 +46,17 @@ def package(arch="x86_64", model=b"GGUF-test-model", extra=None, manifest=None, 
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
+
+
+def post_pkg(api, data: bytes, signature: str | None = "auto"):
+    """Upload som siden: pakken som indhold, signaturen (<pakke>.sig, SIK-4) som parameter — "auto" = testens engangsnøgle."""
+    if signature == "auto":
+        try:
+            signature = sigkeys.llm_signature(data)
+        except Exception:      # noqa: BLE001 — ugyldige pakker afvises før signaturen
+            signature = None
+    return api.post("/api/assist/package", content=data, params={"signature": signature} if signature else None,
+                    headers={"Content-Type": "application/octet-stream"})
 
 
 @pytest.fixture
@@ -169,16 +181,16 @@ def test_package_upload_checks_and_stages(api):
         "notar": (b"ikke en tar", "tar-pakke"),
     }
     for key, (data, msg) in bad.items():
-        r = api.post("/api/assist/package", content=data, headers={"Content-Type": "application/octet-stream"})
+        r = post_pkg(api, data)
         assert r.status_code == 400 and msg in r.json()["error"], (key, r.text)
     data = package()
-    r = api.post("/api/assist/package", content=data, headers={"Content-Type": "application/octet-stream"})
+    r = post_pkg(api, data)
     assert r.status_code == 200, r.text
     assert r.json()["sha256"] == hashlib.sha256(data).hexdigest() and r.json()["manifest"]["model"]["name"] == "Test 4B"
     assert (api.dir / "incoming.tar").read_bytes() == data and api.get("/api/assist/status").json()["staged"]["size"] == len(data)
     assert api.delete("/api/assist/package").status_code == 204 and not (api.dir / "incoming.tar").exists()
     api.put("/api/assist/profile", json={"profile": "pi4"})
-    r = api.post("/api/assist/package", content=data, headers={"Content-Type": "application/octet-stream"})
+    r = post_pkg(api, data)
     assert r.status_code == 409 and "tillader ikke" in r.json()["error"]
 
 
@@ -189,7 +201,7 @@ def test_service_requests_for_the_root_helper(api):
     assert api.post("/api/assist/service", json={"action": "install"}).json()["error"] == "Upload en LLM-pakke først"
     assert "Ingen LLM-pakke" in api.post("/api/assist/service", json={"action": "start"}).json()["error"]
     data = package()
-    api.post("/api/assist/package", content=data, headers={"Content-Type": "application/octet-stream"})
+    post_pkg(api, data)
     assert api.post("/api/assist/service", json={"action": "install"}).status_code == 200
     req = dict(l.split("=", 1) for l in (api.dir / "llm.request").read_text().splitlines())
     assert req["action"] == "install" and req["sha256"] == hashlib.sha256(data).hexdigest()
@@ -215,11 +227,21 @@ def _helper_env(tmp_path):
     fake.chmod(0o755)
     py = shutil.which("python3") or shutil.which("python")
     p = lambda d: (tmp_path / d).as_posix()   # msys-tar på Windows kan ikke bruge "C:\..." med -C
+    sigkeys.install_key(tmp_path / "keys")      # udgiverens nøgle (SIK-4): testens engangsnøgle
     return {**os.environ, "DATA": p("data"), "STATE": p("state"), "OPT": p("opt"), "ETC": p("etc"), "UNITDIR": p("units"),
-            "SYSTEMCTL": f"sh {fake.as_posix()}", "PY": py, "SKIP_DEPS": "1"}, calls
+            "SYSTEMCTL": f"sh {fake.as_posix()}", "PY": py, "SKIP_DEPS": "1", "KEYS": p("keys")}, calls
+
+
+def _stage_llm(tmp_path, data: bytes, key=sigkeys.KEY) -> None:
+    """Læg pakken og dens signatur klar, som tjenesten gør (incoming.tar + incoming.tar.sig)."""
+    (tmp_path / "data/llm/incoming.tar").write_bytes(data)
+    if key is not None:
+        (tmp_path / "data/llm/incoming.tar.sig").write_text(sigkeys.llm_signature(data, key), encoding="ascii")
 
 
 def _request(tmp_path, **fields):
+    if fields.get("action") == "install":      # pakkens signerede felter (SIK-4), som tjenesten skriver dem — testpakken fra package()
+        fields = {"arch": "x86_64", "model": "test-4b", "llama_build": "b1", **fields}
     (tmp_path / "data/llm/llm.request").write_text("".join(f"{k}={v}\n" for k, v in fields.items()), newline="\n")
 
 
@@ -236,13 +258,13 @@ def _status(tmp_path):
 def test_helper_installs_checks_and_controls(tmp_path):
     env, calls = _helper_env(tmp_path)
     data = package()
-    (tmp_path / "data/llm/incoming.tar").write_bytes(data)
+    _stage_llm(tmp_path, data)
     _request(tmp_path, action="install", by="admin", sha256="0" * 64, threads="3", mem_mb="9000")
     _run(env)
     st = _status(tmp_path)
     assert st["state"] == "error" and "SHA256" in st["message"] and not (tmp_path / "opt/current").exists()
 
-    (tmp_path / "data/llm/incoming.tar").write_bytes(data)
+    _stage_llm(tmp_path, data)
     _request(tmp_path, action="install", by="admin", sha256=hashlib.sha256(data).hexdigest(), threads="3", mem_mb="9000")
     _run(env)
     st = _status(tmp_path)
@@ -270,7 +292,7 @@ def test_helper_installs_checks_and_controls(tmp_path):
 def test_helper_rejects_unsafe_packages_and_requests(tmp_path):
     env, _ = _helper_env(tmp_path)
     data = package(extra={"scada-llm/../../evil": b"x"})
-    (tmp_path / "data/llm/incoming.tar").write_bytes(data)
+    _stage_llm(tmp_path, data)          # signeret (en signeret, men usikker pakke afvises stadig af tar-kontrollen)
     _request(tmp_path, action="install", by="admin", sha256=hashlib.sha256(data).hexdigest())
     _run(env)
     assert _status(tmp_path)["state"] == "error" and "usikker sti" in _status(tmp_path)["message"]
@@ -289,7 +311,7 @@ def test_upload_refused_before_streaming_when_disk_is_short(api, monkeypatch):
     from app.services import assistant
     monkeypatch.setattr(assistant, "_free_bytes", lambda p: 1024 ** 3)       # 1 GB fri < pakke + 2 GB reserve
     data = package()
-    r = api.post("/api/assist/package", content=data, headers={"Content-Type": "application/octet-stream"})
+    r = post_pkg(api, data)
     assert r.status_code == 507 and "diskplads" in r.json()["error"]
     assert not (api.dir / "incoming.tar").exists() and not (api.dir / "receiving.tar").exists()
 
@@ -433,3 +455,76 @@ def test_old_arm_package_without_glibc_field_is_rejected_on_bookworm(tmp_path):
     with pytest.raises(Exception, match="glibc 2.38"):
         assistant.inspect_package(pkg, "x" * 64, "aarch64", (2, 36))
     assert assistant.inspect_package(pkg, "x" * 64, "aarch64", (2, 41))["manifest"]["glibc"] is None
+
+
+# ------------------------------------------------------------------ signerede LLM-pakker (SIK-4)
+
+def test_llm_upload_requires_the_publishers_signature(api):
+    data = package()
+    r = post_pkg(api, data, signature=None)
+    assert r.status_code == 400 and "ikke signeret af udgiveren" in r.json()["error"]
+    assert "scada-llm-x86_64-test-4b-b1.tar.sig" in r.json()["error"]
+    r = post_pkg(api, data, signature=sigkeys.llm_signature(data, sigkeys.OTHER))
+    assert r.status_code == 400 and "passer ikke" in r.json()["error"]
+    other = package(model=b"en anden model")
+    r = post_pkg(api, data, signature=sigkeys.llm_signature(other))      # signatur for en anden pakke
+    assert r.status_code == 400
+    assert not (api.dir / "incoming.tar").exists() and not (api.dir / "incoming.tar.sig").exists()
+    r = post_pkg(api, data)
+    assert r.status_code == 200 and r.json()["signed"] is True and r.json()["signature_key"] == sigkeys.KEY_NAME
+    assert (api.dir / "incoming.tar.sig").read_text().strip() == sigkeys.llm_signature(data)
+    assert api.delete("/api/assist/package").status_code == 204 and not (api.dir / "incoming.tar.sig").exists()
+
+
+def test_install_request_needs_the_signature_next_to_the_package(api):
+    (api.state / "llm-enabled").write_text("")
+    data = package()
+    assert post_pkg(api, data).status_code == 200
+    (api.dir / "incoming.tar.sig").unlink()                              # (klargjort af en version før SIK-4)
+    r = api.post("/api/assist/service", json={"action": "install"})
+    assert r.status_code == 409 and "ikke signeret" in r.json()["error"] and not (api.dir / "llm.request").exists()
+
+
+@needs_sh
+@pytest.mark.parametrize("variant", ["unsigned", "other_key", "ota_sig"])
+def test_helper_refuses_an_llm_package_without_a_valid_signature_before_unpacking(tmp_path, variant):
+    env, _ = _helper_env(tmp_path)
+    data = package()
+    _stage_llm(tmp_path, data, key=None if variant == "unsigned" else sigkeys.OTHER if variant == "other_key" else sigkeys.KEY)
+    if variant == "ota_sig":                                             # en OTA-signatur (kind=ota) over samme SHA256
+        from app.services import signing
+        msg = signing.ota_message("1.0.0", "0001", hashlib.sha256(data).hexdigest())
+        (tmp_path / "data/llm/incoming.tar.sig").write_text(sigkeys.sign(msg), encoding="ascii")
+    _request(tmp_path, action="install", by="admin", sha256=hashlib.sha256(data).hexdigest(), threads="3", mem_mb="9000")
+    _run(env)
+    st = _status(tmp_path)
+    assert st["state"] == "error" and "ikke signeret af udgiveren" in st["message"], st
+    assert not (tmp_path / "opt/current").exists() and not (tmp_path / "opt/.installing").exists()
+    assert not (tmp_path / "data/llm/incoming.tar.sig").exists() and not list((tmp_path / "state").glob("llm.sig*"))
+
+
+@needs_sh
+def test_helper_checks_the_signed_fields_from_the_request_and_then_the_manifest(tmp_path):
+    from app.services import signing
+    env, _ = _helper_env(tmp_path)
+    data = package()
+    sha = hashlib.sha256(data).hexdigest()
+    _stage_llm(tmp_path, data, key=None)
+    (tmp_path / "data/llm/incoming.tar.sig").write_text(sigkeys.sign(signing.llm_message("x86_64", "andet-4b", "b1", sha)), encoding="ascii")
+    _request(tmp_path, action="install", by="admin", sha256=sha, model="andet-4b")         # signeret for en anden model end manifestet
+    _run(env)
+    st = _status(tmp_path)
+    assert "signaturen er godkendt" in (tmp_path / "state/llm.log").read_text()
+    assert st["state"] == "error" and "passer ikke med det signerede" in st["message"] and not (tmp_path / "opt/current").exists()
+    _stage_llm(tmp_path, data)
+    _request(tmp_path, action="install", by="admin", sha256=sha, arch="", model="test-4b")  # (en gammel tjeneste uden felterne)
+    _run(env)
+    assert "mangler LLM-pakkens arkitektur" in _status(tmp_path)["message"]
+
+
+def test_install_request_carries_the_signed_fields(api):
+    (api.state / "llm-enabled").write_text("")
+    assert post_pkg(api, package()).status_code == 200
+    assert api.post("/api/assist/service", json={"action": "install"}).status_code == 200
+    req = dict(line.split("=", 1) for line in (api.dir / "llm.request").read_text().splitlines())
+    assert (req["arch"], req["model"], req["llama_build"]) == ("x86_64", "test-4b", "b1")

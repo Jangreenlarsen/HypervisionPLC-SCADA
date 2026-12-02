@@ -13,7 +13,8 @@ Formål (produktionsanalysen, afsnit C): bevise, at en ny maskine kan overtage f
 ## Forberedelse (én gang)
 - Gem `secrets.json` et sikkert sted (adgangskodehvælv, ikke i git): `cp /var/lib/hypervisionplc-scada/secrets.json …`.
 - Hav en nylig backup liggende uden for maskinen (System › Backup › *Hent*, eller et backup-mål under *Backup*).
-- Hav den seneste OTA-pakke (`scada-<version>-b<build>.tar`).
+- Hav den seneste OTA-pakke (`scada-<version>-b<build>.tar`) og dens signatur (`….tar.sig`). En ny installation stoler på nøglerne i pakken (`deploy/keys/`), så de næste opdateringer kontrolleres med dem.
+- Hav en sikkerhedskopi af udgiverens **private nøgle** (SIK-4) uden for udviklingsmaskinen. Er den mistet eller lækket, så følg manualen, kap. 13 › *Signerede pakker og udgiverens nøgle* (afsnittene *Hvis den private nøgle er mistet* / *… er lækket*) og `docs/UDGIVELSESPROCES.md` › *Nøgleskift*.
 
 ## Øvelsen
 1. **Ny maskine** (Raspberry Pi eller VM) med Raspberry Pi OS / Debian 13 *trixie*, 64-bit (Python 3.13 — fra v6.30.0 afviser `install.sh` Debian 12). Giv den adgang til PLC'erne.
@@ -22,7 +23,7 @@ Formål (produktionsanalysen, afsnit C): bevise, at en ny maskine kan overtage f
 4. **Gendan backup:** System › Backup › *Gendan* (JSON). Alternativt, på maskinen: stop tjenesten og brug `scada-tool backup restore FIL.db`.
 5. **Hemmeligheder:** læg `secrets.json` tilbage (ejer `scada`, rettigheder `0600`), `scada-tool restart`. Uden den skal PLC-adgangskoder og tokens sættes igen under PLC'er.
 6. **Tjek:**
-   - [ ] `scada-tool check` — alt OK.
+   - [ ] `scada-tool check` — alt OK; `scada-tool update status` viser udgiverens nøgle(r).
    - [ ] Brugerne kan logge ind (roller og tegningsadgang er som før).
    - [ ] Tags kan læses fra PLC'erne (Status: ingen *kommunikation tabt*).
    - [ ] Overview viser tegningerne med live-værdier; en signalvej løber.

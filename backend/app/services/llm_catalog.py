@@ -7,8 +7,8 @@ projektets GitHub-udgivelser — administratoren skal ikke selv hente noget fra 
 - **Pakken** (`scada-llm-<arkitektur>-<model-id>-<llama-build>.tar`) ligger i dele (`.part01` …, højst 2 GiB pr. fil på
   GitHub) med `.sha256` for hele pakken. Delene skrives direkte i én fil, mens SHA256 beregnes; passer den ikke, slettes
   filen. Derefter klargøres den som en uploadet pakke (samme kontrol), og root-hjælperen tjekker SHA256 igen ved
-  installationen. Samme sikkerhedsniveau som OTA fra GitHub (kontrolsummen beskytter mod fejl, ikke mod en kompromitteret
-  GitHub-konto).
+  installationen. Udgiverens signatur (`scada-llm-….tar.sig`, SIK-4) hentes med og kontrolleres af tjenesten og af
+  root-hjælperen — en udgivelse uden `.sig` hentes ikke (eksisterende udgivelser signeres med deploy/sign-llm-release.sh).
 - **Netværk:** kun `api.github.com`, `github.com` og GitHubs download-domæner; ingen proxy/netrc fra miljøet (`trust_env=False`).
 """
 
@@ -25,20 +25,20 @@ from typing import Any, Callable
 import httpx
 
 from .errors import ServiceError
-from .github_releases import _REPO
+from .github_releases import ALLOWED_HOSTS, _REPO
 from .assistant import glibc_problem, parse_glibc
 from .hwprofile import PROFILES
 
 log = logging.getLogger("scada.assist")
 
 API = "https://api.github.com"
-ALLOWED_HOSTS = {"api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,60}\Z")
 _SHA = re.compile(r"^([0-9a-fA-F]{64})\b")
 _PART = re.compile(r"\.part(\d{2})\Z")
 CHUNK = 4 * 1024 * 1024
 MAX_PACKAGE_BYTES = 16 * 1024 ** 3   # som upload (services/assistant.py)
 READ_TIMEOUT_S = 60.0
+MAX_SIG_BYTES = 1024   # en .sig er ca. 90 bytes
 PEAK_FACTOR = 2.1   # spids (VmHWM) ÷ filstørrelse: højeste målte faktor (docs/LLM_ANALYSE.md) — bruges for umålte modeller
 
 
@@ -234,6 +234,8 @@ class LlmCatalog:
             raise ServiceError(502, f"Udgivelsen {tag} mangler en del af pakken")
         if base + ".sha256" not in assets:
             raise ServiceError(502, f"Udgivelsen {tag} mangler kontrolsummen ({base}.sha256)")
+        if base + ".sig" not in assets:
+            raise ServiceError(502, f"Udgivelsen {tag} er ikke signeret af udgiveren ({base}.sig mangler) — den hentes ikke")
         try:
             r = c.get(assets[base + ".sha256"]["url"])
             m_sha = _SHA.match(r.text.strip()) if r.status_code == 200 else None
@@ -247,8 +249,14 @@ class LlmCatalog:
         total = sum(assets[n]["size"] for n in parts)
         if total > MAX_PACKAGE_BYTES:
             raise ServiceError(413, f"Pakken i {tag} er for stor ({total / 1e9:.1f} GB)")
+        try:
+            g = c.get(assets[base + ".sig"]["url"])
+        except httpx.HTTPError as exc:
+            raise ServiceError(502, "Signaturen kunne ikke hentes fra GitHub") from exc
+        if g.status_code != 200 or len(g.content) > MAX_SIG_BYTES:
+            raise ServiceError(502, f"Signaturen i {tag} kan ikke hentes eller læses ({base}.sig)")
         return {"tag": tag, "name": base, "parts": [(n, assets[n]["url"], assets[n]["size"]) for n in parts],
-                "total": sum(assets[n]["size"] for n in parts), "sha256": m_sha.group(1).lower()}
+                "total": sum(assets[n]["size"] for n in parts), "sha256": m_sha.group(1).lower(), "signature": g.content}
 
     # ------------------------------------------------------------------ hent (kører i en tråd)
     def busy(self) -> bool:
@@ -269,8 +277,9 @@ class LlmCatalog:
         return self._cancel.is_set()
 
     def download(self, model_id: str, arch: str, target: Path, precheck: Callable[[int], None],
-                 space_check: Callable[[], None]) -> tuple[str, int]:
-        """Hent pakken til `target`. → (sha256, størrelse). Kaster ServiceError eller Cancelled. Opdaterer `self.job`."""
+                 space_check: Callable[[], None]) -> tuple[str, int, bytes]:
+        """Hent pakken til `target`. → (sha256, størrelse, signaturen fra `<pakke>.sig`). Kaster ServiceError eller Cancelled.
+        Opdaterer `self.job`. Signaturen kontrolleres af `AssistantService.stage` (og af root-hjælperen)."""
         with self._client() as c:
             plan = self.plan(c, model_id, arch)
             precheck(plan["total"])
@@ -308,4 +317,4 @@ class LlmCatalog:
         sha = digest.hexdigest()
         if sha != plan["sha256"]:
             raise ServiceError(502, "Den hentede pakke passer ikke med kontrolsummen (SHA256) — den er kasseret")
-        return sha, size
+        return sha, size, plan["signature"]

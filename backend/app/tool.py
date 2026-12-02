@@ -7,6 +7,7 @@ Køres på maskinen som root via `scada-tool` (deploy/scada-tool.sh) — virker 
     scada-tool logs [-n N] [-f] [--fejl] [--tjeneste scada|update|nginx|llm]
     scada-tool start | stop | restart
     scada-tool update status | reset | apply FIL.tar | rollback     (rollback: symlinket tilbage til den forrige version, DRI-1)
+    scada-tool update allow-unsigned FIL.tar | --sha256 HEX | --off   tillad ÉN bestemt usigneret pakke i 1 time (SIK-4; kun root)
     scada-tool backup list | create | restore FIL.db
     scada-tool user list | reset NAVN
     scada-tool config
@@ -362,10 +363,91 @@ def cmd_update_status(_: argparse.Namespace) -> int:
     say(f"Anmodning venter: {'ja' if (d / 'apply.request').exists() else 'nej'}")
     ua = is_running(UNITS["update"])
     say(f"Opdateringstjenesten: {'kører' if ua else 'kører ikke' if ua is False else 'ukendt'}")
+    say_keys(s)
     say_releases()
     log = _update_log(s)
     if log:
         say("\nupdate.log (seneste 20 linjer):\n" + "\n".join("  " + ln for ln in log))
+    return 0
+
+
+def say_keys(s: Any) -> None:
+    """Udgiverens nøgler (SIK-4) og en evt. tilladelse til en usigneret opdatering."""
+    from .services import signing
+    keys, skipped = signing.read_keys(s.keys_dir)
+    say(f"Udgiverens nøgler ({s.keys_dir}):")
+    for k in keys:
+        say(f"  {k.name:<24} {k.fingerprint}")
+    for line in skipped:
+        say(f"  springes over: {line}")
+    if not keys:
+        say("  INGEN — opdateringer afvises (se manualen: Signerede pakker og udgiverens nøgle)")
+    allowed = signing.allow_unsigned(s.update_state_dir)
+    if allowed is not None:
+        say(f"Usigneret opdatering tilladt til {time.strftime('%H:%M:%S', time.localtime(allowed[0]))} — kun pakken med SHA256 "
+            f"{allowed[1]} (én opdatering)")
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def cmd_update_allow_unsigned(a: argparse.Namespace) -> int:
+    """Nødudgang (SIK-4): tillad ÉN bestemt usigneret (eller forkert signeret) pakke inden for 1 time — fx en lokal testbygning uden
+    nøgle eller en pakke signeret med en ny nøgle, anlægget ikke kender endnu. Tilladelsen er bundet til pakkens SHA256 (FIL.tar eller
+    --sha256). Markøren er root:root 0600 i hjælperens root-ejede mappe ("<udløb> <sha256>"); en læsbar kopi (allow-unsigned.info) viser
+    den for tjenesten. Hjælperen sletter begge ved den næste anmodning, der når signaturtrinnet, og logger brugen."""
+    import hashlib
+
+    from .services import signing
+    s = settings()
+    if not _is_root():
+        say("Kun root kan tillade en usigneret opdatering (sudo scada-tool update allow-unsigned FIL.tar).")
+        return 1
+    d = s.update_state_dir
+    if d.is_symlink() or not d.is_dir() or d.stat().st_uid != (os.geteuid() if hasattr(os, "geteuid") else 0):
+        say(f"{d} findes ikke eller ejes ikke af root — kør 'sh deploy/install.sh' som root.")
+        return 1
+    if a.off:
+        with SafeDir(d, trusted=True) as sd:
+            sd.unlink(signing.ALLOW_UNSIGNED)
+            sd.unlink(signing.ALLOW_UNSIGNED_INFO)
+        audit("update allow-unsigned slået fra")
+        say("Tilladelsen til en usigneret opdatering er fjernet.")
+        return 0
+    if bool(a.file) == bool(a.sha256):
+        say("Angiv præcis én pakke: scada-tool update allow-unsigned FIL.tar  (eller --sha256 HEX)")
+        return 2
+    if a.sha256:
+        sha = a.sha256.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            say("--sha256 skal være 64 hex-tegn (pakkens SHA256)")
+            return 2
+        what = f"pakken med SHA256 {sha}"
+    else:
+        pkg = Path(a.file)
+        try:
+            h = hashlib.sha256()
+            with pkg.open("rb") as f:
+                for block in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(block)
+        except OSError as exc:
+            say(f"Pakken kan ikke læses: {exc}")
+            return 1
+        sha = h.hexdigest()
+        what = f"{pkg.name} (SHA256 {sha})"
+    say("ADVARSEL: en usigneret pakke kan indeholde hvad som helst og køres som root. Brug kun en pakke, du selv har bygget.")
+    if not confirm(f"Tillad en usigneret opdatering med {what} den næste time?"):
+        return 1
+    until = int(time.time()) + signing.ALLOW_UNSIGNED_S
+    text = signing.marker_text(until, sha).encode("ascii")
+    with SafeDir(d, trusted=True) as sd:        # (root-ejet mappe; skrives aldrig gennem et symlink)
+        sd.write_atomic(signing.ALLOW_UNSIGNED, text, 0o600, (0, 0) if _is_root() else None)
+        sd.write_atomic(signing.ALLOW_UNSIGNED_INFO, text, 0o640)      # (gruppen scada arves af mappen: tjenesten kan læse den)
+    audit(f"update allow-unsigned: én usigneret opdatering tilladt til {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(until))} "
+          f"for SHA256 {sha}")
+    say(f"En usigneret opdatering med {what} er tilladt til {time.strftime('%H:%M:%S', time.localtime(until))}. "
+        "Tilladelsen bruges (og slettes) af den næste opdatering og logges i update.log.")
     return 0
 
 
@@ -441,6 +523,7 @@ def _chown_like(path: Path, ref: Path, *, trusted_parent: bool = False, strict: 
 
 def cmd_update_apply(a: argparse.Namespace) -> int:
     """Installér en OTA-pakke fra en fil på serveren (samme kontrol og tilbagerulning som System › Opdatering)."""
+    from .services import signing
     from .services.errors import ServiceError
     from .services.updates import inspect_package, relation
     s = settings()
@@ -481,12 +564,30 @@ def cmd_update_apply(a: argparse.Namespace) -> int:
         if rel == "same" and not a.reinstall:
             say("Samme version — brug --reinstall for at geninstallere.")
             return 1
+        # Signaturen (SIK-4): FIL.tar.sig ved siden af pakken (eller --sig). Forhåndskontrol her; hjælperen kontrollerer igen som root.
+        sig_path = Path(a.sig) if a.sig else pkg.with_name(pkg.name + ".sig")
+        sig_raw: bytes | None = None
+        if sig_path.is_file():
+            sig_raw = read_nofollow(sig_path, limit=2048)
+        try:
+            sig = signing.check(signing.ota_message(info["version"], info["build"], info["sha256"]), sig_raw, s.keys_dir,
+                                s.update_state_dir, sig_path.name, info["sha256"])
+        except ServiceError as exc:
+            say(f"Pakken kan ikke bruges: {exc.message}")
+            if sig_raw is None:
+                say(f"(signaturen ledes efter i {sig_path}; en lokal testbygning kan tillades én gang med 'scada-tool update allow-unsigned')")
+            return 1
+        say(f"Signatur:   {'godkendt med ' + str(sig['key']) + ' (' + str(sig['fingerprint']) + ')' if sig['signed'] else 'IKKE signeret — tilladt én gang (allow-unsigned)'}")
         if not confirm("Installér pakken nu? Serveren genstartes, og rulles tilbage, hvis den nye version ikke svarer"):
             return 1
         if not a.no_backup:
             say(f"Backup af databasen: {_backup_db(s, 'pre-update-cli').name}")
         try:
             with SafeDir(d) as sd, tmp.open("rb") as f:
+                sd.unlink("staged.tar.sig")               # en gammel signatur må aldrig følge en ny pakke
+                if sig_raw is not None:
+                    sd.write_atomic("staged.tar.sig", (signing.encode_signature(signing.parse_signature(sig_raw)) + "\n").encode("ascii"),
+                                    0o644, owner)
                 sd.write_atomic("staged.tar", f, 0o600, owner)
         except OSError as exc:
             say(f"Pakken kunne ikke lægges klar i {d}: {exc}")
@@ -494,7 +595,9 @@ def cmd_update_apply(a: argparse.Namespace) -> int:
     finally:
         shutil.rmtree(work, ignore_errors=True)
     try:
-        write_json(d / "staged.json", {**info, "relation": rel, "uploaded_by": "scada-tool", "uploaded_at": time.time()}, like=d)
+        write_json(d / "staged.json", {**info, "relation": rel, "uploaded_by": "scada-tool", "uploaded_at": time.time(),
+                                       "signed": sig["signed"], "signature_key": sig["key"],
+                                       "signature_fingerprint": sig["fingerprint"]}, like=d)
         write_json(d / "status.json", {"state": "queued", "message": "Anmodning sendt til opdateringstjenesten", "from": cur.get("version"),
                                        "to": info["version"], "by": "scada-tool", "ts": int(time.time())}, like=d)
         with SafeDir(d) as sd:
@@ -1060,8 +1163,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--reinstall", action="store_true")
     ap.add_argument("--no-backup", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--sig", help="signaturfilen (standard: FIL.tar.sig ved siden af pakken)")
     ap.set_defaults(fn=cmd_update_apply)
     us.add_parser("rollback", help="gå tilbage til forrige version").set_defaults(fn=cmd_update_rollback)
+    au = us.add_parser("allow-unsigned", help="tillad ÉN bestemt usigneret pakke i 1 time (kun root, SIK-4)")
+    au.add_argument("file", nargs="?", help="pakken, der må installeres usigneret (dens SHA256 beregnes)")
+    au.add_argument("--sha256", help="pakkens SHA256 i stedet for filen")
+    au.add_argument("--off", action="store_true", help="fjern tilladelsen igen")
+    au.set_defaults(fn=cmd_update_allow_unsigned)
     # Til opdateringshjælperen og genopretningen ved opstart (deploy/apply-update.sh, deploy/recover.sh)
     sn = us.add_parser("db-snapshot", help="(intern) kopi af databasen før en opdatering")
     sn.add_argument("dest")

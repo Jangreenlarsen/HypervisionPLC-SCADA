@@ -191,6 +191,9 @@ def test_tool_update_apply_does_not_follow_a_planted_staged_tar(env, monkeypatch
     symlink(d / "staged.tar", outside)
     symlink(d / "apply.request", outside)
     pkg = package(env / "pkg.tar", "5.1.0", "0101")
+    from tests import sigkeys
+    (env / "pkg.tar.sig").write_text(sigkeys.ota_signature(pkg), encoding="ascii")     # SIK-4
+    symlink(d / "staged.tar.sig", outside)
 
     def helper(_seconds):
         (d / "status.json").write_text(json.dumps({"state": "done", "message": "ok", "ts": time.time() + 1}), encoding="utf-8")

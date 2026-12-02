@@ -1,6 +1,7 @@
 """OTA-opdatering: kontrol af pakken (sikker tar, version, nødvendige filer), API (kun admin, status, upload, bekræftelse,
 anmodning til hjælperen) og at hjælperens scripts er gyldige shell."""
 
+import hashlib
 import io
 import json
 import subprocess
@@ -15,6 +16,7 @@ from app.main import create_app
 from app.services import updates
 from app.services.errors import ServiceError
 from app.services.updates import inspect_package, relation
+from tests import sigkeys
 
 ADMIN_PW = "test-admin-pw-1"
 REPO = Path(__file__).resolve().parents[2]
@@ -147,8 +149,17 @@ def enable(api):
     (api.updates / "enabled").write_text("")
 
 
-def upload(api, path: Path):
-    return api.post("/api/system/update/upload", content=path.read_bytes(), headers={"content-type": "application/octet-stream"})
+def upload(api, path: Path, signature: str | None = "auto"):
+    """Upload som siden gør det: pakken som indhold og signaturen (indholdet af <pakke>.sig) som parameter. "auto" = signeret med
+    testens engangsnøgle (tests/sigkeys.py); None = uden signatur."""
+    data = path.read_bytes()
+    if signature == "auto":
+        try:
+            signature = sigkeys.ota_signature(data)
+        except (tarfile.TarError, KeyError, ValueError):
+            signature = None                       # (ugyldige pakker: afvises før signaturen)
+    params = {"signature": signature} if signature is not None else None
+    return api.post("/api/system/update/upload", content=data, params=params, headers={"content-type": "application/octet-stream"})
 
 
 def test_only_admin_can_see_or_use_updates(api, tmp_path):
@@ -273,7 +284,8 @@ def test_log_tail_is_returned(api):
 
 # ------------------------------------------------------------------ scripts
 
-@pytest.mark.parametrize("script", ["install.sh", "apply-update.sh", "make-package.sh"])
+@pytest.mark.parametrize("script", ["install.sh", "apply-update.sh", "make-package.sh", "sign-package.sh", "sign-llm-release.sh",
+                                    "apply-llm.sh", "publish-llm-release.sh"])
 def test_deploy_scripts_are_valid_shell(script):
     sh = Path("C:/Program Files/Git/usr/bin/sh.exe")
     exe = str(sh) if sh.exists() else "sh"
@@ -291,3 +303,82 @@ def test_helper_is_installed_outside_the_replaced_program_directory_and_removes_
     assert helper.index('mv -T "$REQ" "$WORKREQ"') < helper.index('sh "$WORK/scada/deploy/install.sh"')   # ellers udløser .path-enheden igen og igen
     assert "sha256sum" in helper and "rollback" in helper and "/api/health" in helper
     assert "PathExists=/var/lib/hypervisionplc-scada/updates/apply.request" in (REPO / "deploy" / "hypervisionplc-scada-update.path").read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------ signerede pakker (SIK-4)
+
+def test_upload_without_signature_is_refused_with_a_clear_message(api, tmp_path):
+    enable(api)
+    r = upload(api, make_tar(tmp_path / "p.tar", "99.1.0", "0123"), signature=None)
+    assert r.status_code == 400 and "ikke signeret af udgiveren" in r.json()["error"] and "scada-99.1.0-b0123.tar.sig" in r.json()["error"]
+    assert api.get("/api/system/update").json()["staged"] is None and not (api.updates / "staged.tar").exists()
+    assert api.get("/api/audit?action=system.update.upload").json()[0]["result"] == "error"
+
+
+@pytest.mark.parametrize("bad", ["other_key", "kind_llm", "other_package", "garbage", "too_short"])
+def test_a_wrong_signature_is_refused(api, tmp_path, bad):
+    enable(api)
+    pkg = make_tar(tmp_path / "p.tar", "99.1.0", "0123")
+    sig = {"other_key": sigkeys.ota_signature(pkg, sigkeys.OTHER),
+           "kind_llm": sigkeys.ota_signature(pkg, kind="llm"),
+           "other_package": sigkeys.ota_signature(make_tar(tmp_path / "q.tar", "99.1.0", "0124")),
+           "garbage": "ikke base64 !!", "too_short": "QUJD"}[bad]
+    r = upload(api, pkg, sig)
+    assert r.status_code == 400, r.text
+    assert ("ikke signeret" in r.json()["error"]) or (".sig" in r.json()["error"])
+    assert not (api.updates / "staged.tar").exists() and not (api.updates / "staged.tar.sig").exists()
+
+
+def test_a_signed_upload_is_staged_with_its_signature_and_the_status_shows_the_keys(api, tmp_path):
+    enable(api)
+    pkg = make_tar(tmp_path / "p.tar", "99.1.0", "0123")
+    sig = sigkeys.ota_signature(pkg)
+    r = upload(api, pkg, sig.replace("+", " "))            # et ukodet '+' i adressen bliver til mellemrum — tåles
+    assert r.status_code == 200, r.text
+    assert r.json()["signed"] is True and r.json()["signature_key"] == sigkeys.KEY_NAME
+    assert (api.updates / "staged.tar.sig").read_text(encoding="ascii").strip() == sig
+    s = api.get("/api/system/update").json()
+    assert s["staged"]["signed"] is True and [k["name"] for k in s["keys"]] == [sigkeys.KEY_NAME] and s["unsigned_allowed_until"] is None
+    assert api.get("/api/audit?action=system.update.upload").json()[0]["detail"]["key"] == sigkeys.KEY_NAME
+    # en ny pakke uden signatur (tilladt af root) må aldrig arve den gamle signatur
+    state = tmp_path / "ustate"
+    state.mkdir()
+    api.app.state.update_service.state = state
+    import time as _t
+    u = make_tar(tmp_path / "u.tar", "99.1.1", "0124")
+    (state / "allow-unsigned.info").write_text(f"{int(_t.time()) + 600} {hashlib.sha256(u.read_bytes()).hexdigest()}\n")
+    r = upload(api, u, signature=None)
+    assert r.status_code == 200 and r.json()["signed"] is False
+    assert not (api.updates / "staged.tar.sig").exists()
+
+
+def test_allow_unsigned_is_only_honoured_for_that_package_while_valid_and_apply_refuses_it_afterwards(api, tmp_path):
+    import time as _t
+    enable(api)
+    state = tmp_path / "ustate"
+    state.mkdir()
+    api.app.state.update_service.state = state
+    info = state / "allow-unsigned.info"          # (tjenesten læser den offentlige kopi; root-hjælperen den root-ejede markør)
+    pkg = make_tar(tmp_path / "p.tar", "99.1.0", "0123")
+    sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+    for text in (f"{int(_t.time()) - 5} {sha}", f"{int(_t.time()) + 99999} {sha}", "x", f"{int(_t.time()) + 600} {'f' * 64}",
+                 str(int(_t.time()) + 600)):                    # udløbet, for langt frem, ugyldig, en anden pakke, uden SHA
+        info.write_text(text)
+        assert upload(api, pkg, signature=None).status_code == 400, text
+    info.write_text(f"{int(_t.time()) + 600} {sha}\n")
+    r = upload(api, pkg, signature=None)
+    assert r.status_code == 200 and r.json()["signed"] is False
+    s = api.get("/api/system/update").json()
+    assert s["unsigned_allowed_until"] is not None and s["unsigned_allowed_sha256"] == sha
+    info.unlink()                                                         # (brugt eller udløbet, før admin trykker Installér)
+    r = api.post("/api/system/update/apply", json={"sha256": r.json()["sha256"]})
+    assert r.status_code == 409 and "ikke signeret" in r.json()["error"] and not (api.updates / "apply.request").exists()
+
+
+def test_a_server_without_publisher_keys_refuses_packages(api, tmp_path):
+    enable(api)
+    api.app.state.update_service.keys_dir = tmp_path / "ingen-nøgler"
+    pkg = make_tar(tmp_path / "p.tar", "99.1.0", "0123")
+    r = upload(api, pkg)
+    assert r.status_code == 409 and "ingen udgivernøgle" in r.json()["error"]
+    assert api.get("/api/system/update").json()["keys"] == []

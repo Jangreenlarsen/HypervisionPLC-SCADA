@@ -4,6 +4,15 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.34.0 build 0483] — 2026-12-02 — Tekst: Hjælper-siden nævner signaturen; manualen: kør allow-unsigned lige før installationen
+
+Første opdatering, der installeres af den nye, signaturkrævende hjælper. `frontend/src/pages/SystemAssist.svelte`, `frontend/src/manual/13-system.md`.
+
+## [6.34.0 build 0482] — 2026-12-02 — Signerede OTA- og LLM-pakker (SIK-4)
+
+ed25519-signatur (`<pakke>.sig`, openssl) over en tekst med domæne (`kind=ota|llm`), kanonisk navn, SHA256 og version/build (OTA) eller model/llama_build (LLM). Root-hjælperen `apply-update.sh` bygger teksten selv af den root-ejede kopis SHA og anmodningens validerede version/build og verificerer mod `/etc/hypervisionplc-scada/keys/*.pem`, FØR pakken læses med tar; nedgraderingsværn (lavere build afvises); version.json kontrolleres efter udpakning. `apply-llm.sh` verificerer før `tar -tvf`. Nøgler tilføjes kun fra en verificeret pakke (eller ny installation/tom mappe), fjernes aldrig, `<navn>.pem.revoked` tilbagekalder; tom/ulæselig nøglefil (strømsvigt) erstattes, og `sync` før versionsskift. `scada-tool update allow-unsigned FIL.tar|--sha256 HEX|--off` (root, bundet til pakkens SHA256, 1 time, bruges op af næste anmodning). `.sig` ved upload (UI, `ota_deploy.py`) og fra GitHub (streamet, størrelsesgrænse, kun tilladte værter). `deploy/sign-package.sh`, `deploy/sign-llm-release.sh` (CRLF fra Windows-Python fjernes), `make-package.sh` signerer med `SCADA_SIGNING_KEY`, `release.yml` med GitHub-secret. CI-OTA-test trin 19: signeret, usigneret, ændret, forkert nøgle, kind=llm, nedgradering, allow-unsigned, nøgleskift og tilbagekaldt nøgle.
+`deploy/{apply-update,apply-llm,install,make-package,sign-package,sign-llm-release,publish-llm-release}.sh`, `deploy/ota_deploy.py`, `deploy/keys/udgiver-1.pem` (ny), `.github/workflows/release.yml`, `.github/ci/ota-test.sh`, `.gitignore`, `backend/app/services/{signing (ny),updates,github_releases,llm_catalog,assistant}.py`, `backend/app/api/{system,assist}.py`, `backend/app/{tool,config,main}.py`, tests (`test_signing.py`, `sigkeys.py` m.fl.), `frontend/src/pages/{Update,SystemAssist}.svelte`, `frontend/src/lib/updateUi.ts` + test, manual `13-system.md` + LLM-tillæg, `docs/UDGIVELSESPROCES.md`, `docs/KATASTROFEOEVELSE.md`, release-skill, FEATURES, BUGS.
+
 ## [6.33.0 build 0481] — 2026-12-02 — LLM-grænser (DRI-4): modellen skal passe under profilens hukommelsesloft
 
 `peak_mb` (målt spids) i kataloget, skøn = filstørrelse × 2,1 for umålte; `fits` kræver profil OG spids ≤ loft, med dansk `reason`. Hentning og installation af en uploadet pakke afvises, når modellen ikke passer (katalogets tal bruges kun, når filstørrelsen stemmer). Installeret model, der ikke passer, kører videre med gul advarsel (`llm_mem`). Ministral-3-8B og Qwen3.5-9B kun på vm-32; loftet for pi5/vm-8 hævet fra 4500 til 6000 MB (Standard passer). LLM-tjenesten: `StartLimitIntervalSec=600`/`StartLimitBurst=3`; `reset-failed` ved start og stop; SCADA læser tjenestens tilstand med `systemctl show` og viser "stoppet efter gentagne nedbrud" (`llm_down`) med Slå til-knappen.

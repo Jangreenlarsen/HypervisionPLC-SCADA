@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..services.auth import CurrentUser
@@ -33,8 +33,10 @@ async def status(request: Request) -> dict[str, Any]:
 
 
 @router.post("/upload")
-async def upload(request: Request, user: CurrentUser = Depends(require("admin"))) -> dict[str, Any]:
-    """Modtag og kontrollér en pakke (streames til disk). Installerer ikke noget — det kræver en særskilt bekræftelse."""
+async def upload(request: Request, user: CurrentUser = Depends(require("admin")),
+                 signature: str | None = Query(None, max_length=2048)) -> dict[str, Any]:
+    """Modtag og kontrollér en pakke (streames til disk). Installerer ikke noget — det kræver en særskilt bekræftelse.
+    `signature`: indholdet af `<pakke>.sig` (base64, SIK-4) — uden den afvises pakken (medmindre root har tilladt en usigneret)."""
     svc = _svc(request)
     length = request.headers.get("content-length")
     if length is not None and length.isdigit() and int(length) > MAX_PACKAGE_BYTES:
@@ -48,13 +50,15 @@ async def upload(request: Request, user: CurrentUser = Depends(require("admin"))
                     raise ServiceError(413, f"Pakken er for stor (max {MAX_PACKAGE_BYTES // 1024 // 1024} MB)")
                 f.write(chunk)
         try:
-            info = await asyncio.to_thread(svc.stage, user.username, incoming)
+            info = await asyncio.to_thread(svc.stage, user.username, incoming, signature)
         except ServiceError as exc:
             request.app.state.audit_service.record(user.username, client_ip(request),
-                                                   "system.update.upload", "", {"size": size}, "error", exc.message[:500])
+                                                   "system.update.upload", "", {"size": size, "signature": signature is not None},
+                                                   "error", exc.message[:500])
             raise
     audit(request, "system.update.upload", info["version"], {"version": info["version"], "build": info["build"],
-                                                              "sha256": info["sha256"], "size": info["size"], "relation": info["relation"]})
+                                                              "sha256": info["sha256"], "size": info["size"], "relation": info["relation"],
+                                                              "signed": info["signed"], "key": info["signature_key"]})
     return info
 
 
@@ -97,12 +101,13 @@ async def github_download(body: GitHubBody, request: Request, user: CurrentUser 
     svc = _svc(request)
     with svc.receiving() as incoming:
         try:
-            await asyncio.to_thread(_gh(request).download, incoming, body.name)
-            info = await asyncio.to_thread(svc.stage, user.username, incoming)
+            got = await asyncio.to_thread(_gh(request).download, incoming, body.name)
+            info = await asyncio.to_thread(svc.stage, user.username, incoming, got["signature"])
         except ServiceError as exc:
             request.app.state.audit_service.record(user.username, client_ip(request),
                                                    "system.update.github", body.name, {"name": body.name}, "error", exc.message[:500])
             raise
     audit(request, "system.update.github", info["version"], {"version": info["version"], "build": info["build"], "name": body.name,
-                                                              "sha256": info["sha256"], "size": info["size"], "relation": info["relation"]})
+                                                              "sha256": info["sha256"], "size": info["size"], "relation": info["relation"],
+                                                              "signed": info["signed"], "key": info["signature_key"]})
     return info

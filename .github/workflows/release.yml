@@ -1,5 +1,5 @@
 # Udgivelse: når et versions-tag (fx v3.13.0) på main pushes, kører hele CI, og den pakke CI har bygget og installeret
-# (den samme som OTA-opdateringen bruger) lægges på GitHub som en Release med kontrolsum. Tagget sættes af /release. deploy/bootstrap.sh installerer en ny Raspberry Pi fra den nyeste Release.
+# (den samme som OTA-opdateringen bruger) lægges på GitHub som en Release med kontrolsum og udgiverens signatur (.sig, SIK-4). Tagget sættes af /release. deploy/bootstrap.sh installerer en ny Raspberry Pi fra den nyeste Release.
 name: Release
 
 on:
@@ -43,6 +43,20 @@ jobs:
       - name: Kontrolsum
         run: for f in scada-*.tar; do sha256sum "$f" > "$f.sha256"; cat "$f.sha256"; done
 
+      # SIK-4: udgiverens signatur (scada-*.tar.sig). Den private nøgle ligger kun som secret; den skrives til en fil, kun runneren
+      # kan læse (umask 077), bruges af openssl og slettes straks. Den passer med deploy/keys/*.pem, ellers fejler sign-package.sh.
+      - name: Signér pakken
+        env:
+          SIGNING_KEY: ${{ secrets.SCADA_SIGNING_KEY }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "::error::GitHub-secret SCADA_SIGNING_KEY mangler — udgivelsen kan ikke signeres"; exit 1; }
+          K=$(umask 077; mktemp)
+          trap 'rm -f "$K"' EXIT
+          (umask 077; printf '%s\n' "$SIGNING_KEY" > "$K")
+          for f in scada-*.tar; do SCADA_SIGNING_KEY="$K" sh deploy/sign-package.sh "$f" ota; done
+          rm -f "$K"
+          ls -l scada-*.tar.sig
+
       - name: Udgivelsesnoter fra RELEASE_NOTES.md
         run: |
           awk -v v="## v$VERSION " 'index($0, v) == 1 { on = 1; next } on && /^## v/ { exit } on' RELEASE_NOTES.md > notes.md
@@ -50,11 +64,11 @@ jobs:
 
           ---
           **Ny Raspberry Pi:** `curl -fsSL https://raw.githubusercontent.com/Jangreenlarsen/HypervisionPLC-SCADA/main/deploy/bootstrap.sh | sudo sh`
-          **Opdatér en kørende server:** hent `scada-*.tar` herunder og upload den under *System › Opdatering*.
+          **Opdatér en kørende server:** hent `scada-*.tar` og `scada-*.tar.sig` herunder og upload begge under *System › Opdatering* (eller brug *Søg efter opdatering på GitHub*).
           EOF
           cat notes.md
 
       - name: Udgiv
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" scada-*.tar scada-*.tar.sha256 --title "HypervisionPLC SCADA $GITHUB_REF_NAME" --notes-file notes.md
+        run: gh release create "$GITHUB_REF_NAME" scada-*.tar scada-*.tar.sha256 scada-*.tar.sig --title "HypervisionPLC SCADA $GITHUB_REF_NAME" --notes-file notes.md

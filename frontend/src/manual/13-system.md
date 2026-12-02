@@ -147,8 +147,8 @@ Siden bruger Home Assistant REST-sensorer; en automatisk opdagelse (MQTT) kommer
 
 **Opdatering** (admin) installerer en ny version af SCADA'en direkte fra websiden — uden SSH.
 
-1. Byg en **opdateringspakke** på udviklingsmaskinen med `sh deploy/make-package.sh`.
-2. **Upload** pakken. Serveren kontrollerer den (kun sikre filer, gyldigt versionsnummer, de nødvendige filer) og viser **version**, størrelse og **kontrolsum**.
+1. Byg en **opdateringspakke** på udviklingsmaskinen med `sh deploy/make-package.sh` (signeret, når `SCADA_SIGNING_KEY` peger på udgiverens private nøgle) — eller hent den fra GitHub.
+2. **Upload** pakken sammen med dens signaturfil (`….tar.sig`). Serveren kontrollerer den (udgiverens signatur, kun sikre filer, gyldigt versionsnummer, de nødvendige filer) og viser **version**, størrelse, **kontrolsum** og hvilken udgivernøgle der har signeret den.
 3. Tryk **Installér og genstart** og bekræft. Der tages en **backup** og en kopi af databasen, den nye version bygges færdig ved siden af den kørende (program og Python-biblioteker), og først derefter skiftes der over, og serveren **genstarter**. Siden følger forløbet gennem genstarten.
 4. Svarer den nye version ikke inden for 4 minutter, **rulles der automatisk tilbage** til den forrige — med dens egne Python-biblioteker — og du får besked. Har den nye version nået at ændre databasens opbygning (skemaet), lægges kopien fra før opdateringen tilbage; ellers beholdes databasen, så alarmer og audit fra minutterne efter opdateringen ikke går tabt.
 
@@ -162,9 +162,38 @@ Siden bruger Home Assistant REST-sensorer; en automatisk opdagelse (MQTT) kommer
 | **Samme version** | kan geninstalleres, hvis du sætter hak |
 | **Ældre** | afvises — databasen kan være opgraderet |
 
-**Kassér pakken** fjerner en klargjort pakke. Under en opdatering kan intet andet ændres. Loggen fra den seneste opdatering ligger nederst på siden. Kontrolsummen beskytter mod beskadigelse, men en administrator kan via en opdatering i praksis køre kode på serveren — kun betroede personer bør være admin.
+**Kassér pakken** fjerner en klargjort pakke. Under en opdatering kan intet andet ændres. Loggen fra den seneste opdatering ligger nederst på siden. Kontrolsummen beskytter mod beskadigelse, og signaturen sikrer, at kun pakker fra udgiveren installeres (se nedenfor). Kun betroede personer bør være admin.
 
-**Fra GitHub**: tryk **Søg efter opdatering på GitHub**. Er der en nyere version, viser siden den med udgivelsesnoter; **Hent og klargør** henter pakken, kontrollerer kontrolsummen og klargør den, præcis som hvis du havde uploadet den. Serveren skal have adgang til internettet. Funktionen kan slås fra med `SCADA_UPDATE_REPO=` i `/etc/hypervisionplc-scada.env`.
+**Fra GitHub**: tryk **Søg efter opdatering på GitHub**. Er der en nyere version, viser siden den med udgivelsesnoter; **Hent og klargør** henter pakken og dens signatur, kontrollerer kontrolsum og signatur og klargør den, præcis som hvis du havde uploadet den. Serveren skal have adgang til internettet. Funktionen kan slås fra med `SCADA_UPDATE_REPO=` i `/etc/hypervisionplc-scada.env`.
+
+### Signerede pakker og udgiverens nøgle
+
+Fra v6.34.0 er hver opdateringspakke (og hver LLM-pakke) **signeret af udgiveren** — også mod en kompromitteret GitHub-konto eller en kompromitteret SCADA-tjeneste. Signaturen ligger i en lille fil ved siden af pakken (`scada-….tar.sig`). Ved upload vælges begge filer; fra GitHub hentes signaturen automatisk. Serveren kontrollerer signaturen med udgiverens **offentlige nøgle** i `/etc/hypervisionplc-scada/keys/` (ejet af root), før noget fra pakken køres. En usigneret eller ændret pakke afvises med *Pakken er ikke signeret af udgiveren* — intet ændres, og serveren kører videre. En pakke med lavere build end den kørende afvises også (gå tilbage med `scada-tool update rollback` i stedet). `scada-tool update status` viser de installerede nøgler.
+
+Den **private nøgle** bruges kun til at signere og ligger hos udgiveren (aldrig på anlægget eller i git). Gem altid en **sikkerhedskopi** af den et sikkert sted uden for udviklingsmaskinen (fx en adgangskodemanager eller en krypteret USB-nøgle i et skab).
+
+#### Hvis den private nøgle er mistet
+
+Ingen kan signere nye pakker, så anlæggene kan ikke opdateres via siden. Ingen har fået adgang til noget — anlæggene kører videre som før.
+
+1. **Lav en ny nøgle** på udviklingsmaskinen (Git Bash):
+   `openssl genpkey -algorithm ed25519 -out ~/.config/hypervision/signing.key`
+   og den offentlige del: `openssl pkey -in ~/.config/hypervision/signing.key -pubout -out deploy/keys/udgiver-2.pem`. Læg den nye private nøgle som GitHub-secret (`gh secret set SCADA_SIGNING_KEY < ~/.config/hypervision/signing.key`), commit `udgiver-2.pem`, og tag en sikkerhedskopi af den nye private nøgle. (Der er ingen gammel nøgle at signere en overgangspakke med — derfor trin 2.)
+2. **Giv hvert anlæg den nye offentlige nøgle** — én af to måder (kræver SSH som root):
+   - kopiér filen: `sudo install -o root -g root -m 0644 udgiver-2.pem /etc/hypervisionplc-scada/keys/`, og opdatér derefter som normalt med en pakke signeret med den nye nøgle; **eller**
+   - tillad netop én pakke usigneret: læg pakken (med den nye nøgle i) på serveren og kør `sudo scada-tool update allow-unsigned scada-….tar` (tilladelsen er bundet til pakkens SHA256, gælder 1 time og én opdatering, og logges). Kør den lige før installationen: den næste opdatering, der når signaturkontrollen, bruger tilladelsen op — også en anden pakke. Installér den så under System › Opdatering (upload pakken, gerne med dens `.sig`) eller med `sudo scada-tool update apply scada-….tar` — den nye nøgle lægges i nøglemappen, og fremtidige pakker kontrolleres med den.
+3. Den gamle offentlige nøgle må gerne blive liggende — den er ikke farlig, når den private del er væk.
+
+#### Hvis den private nøgle er lækket (andre kan have en kopi)
+
+Så kan andre signere pakker, som anlæggene stoler på. Handl straks:
+
+1. Lav en **ny nøgle** som i trin 1 ovenfor, og erstat GitHub-secret'en.
+2. **Fjern den gamle nøgle fra `deploy/keys/` i repoet** og commit, så den næste udgivelse (og nye installationer) ikke har den med.
+3. På **hvert anlæg** (SSH som root): **tilbagekald den gamle nøgle** ved at omdøbe den — `sudo mv /etc/hypervisionplc-scada/keys/udgiver-1.pem /etc/hypervisionplc-scada/keys/udgiver-1.pem.revoked` — og læg den nye ind (`sudo install -o root -g root -m 0644 udgiver-2.pem /etc/hypervisionplc-scada/keys/`). Den tilbagekaldte nøgle bruges ikke mere, og en opdatering lægger den aldrig ind igen (heller ikke en ældre pakke, der stadig har den med). Kontrollér med `scada-tool update status`, at kun den nye står der.
+4. Gennemgå **opdateringsloggen** (`scada-tool update status`, System › Opdatering) og **audit** for opdateringer, ingen kender til, siden nøglen kan være lækket. Er der en ukendt opdatering, så behandl anlægget som kompromitteret: geninstallér fra en kendt pakke og gendan konfigurationen fra en backup fra før.
+
+En opdatering kan ikke selv fjerne en nøgle fra anlæggene — det er bevidst, så en falsk pakke ikke kan udskifte nøglerne. Derfor kræver en lækket nøgle et indgreb som root på hvert anlæg. Et planlagt nøgleskift (den gamle nøgle findes stadig) kræver derimod intet på anlæggene: se `docs/UDGIVELSESPROCES.md` › *Nøgleskift*.
 
 > Første gang installeres serveren på en ny Raspberry Pi (Raspberry Pi OS Lite) eller i en Linux-VM (Debian, anbefalet 4 vCPU, 16 GB RAM og 30 GB disk) med én kommando, der henter den nyeste udgivelse fra GitHub:
 > `curl -fsSL https://raw.githubusercontent.com/Jangreenlarsen/HypervisionPLC-SCADA/main/deploy/bootstrap.sh | sudo sh`
@@ -292,9 +321,10 @@ Til vedligeholdelse **på selve serveren** (SSH) findes kommandoen **`scada-tool
 | `scada-tool check` | **Diagnose af en server, der ikke starter:** kan appen importeres med serverens Python, er databaserne i orden, ejer tjenestens bruger data-mappen, svarer porten — og de sidste fejllinjer fra loggen |
 | `scada-tool logs [-n 100] [-f] [--fejl] [--tjeneste update\|nginx\|llm]` | Systemloggen (seneste linjer, følg løbende, kun fejl) |
 | `scada-tool start` / `stop` / `restart` | Styrer tjenesten og venter på, at den svarer (ellers vises loggen) |
-| `scada-tool update status` | Opdateringsstatus og `update.log` |
+| `scada-tool update status` | Opdateringsstatus og `update.log`, de installerede **udgivernøgler** (navn og kort fingeraftryk) og en evt. tilladelse til en usigneret opdatering |
 | `scada-tool update reset` | **Rydder en hængende opdatering** (status står som "applying", fx fordi maskinen blev genstartet midt i en opdatering) |
-| `scada-tool update apply FIL.tar` | Installerer en OTA-pakke fra en fil på serveren — med samme kontrol, backup og automatiske tilbagerulning som System › Opdatering |
+| `scada-tool update apply FIL.tar [--sig FIL.sig]` | Installerer en OTA-pakke fra en fil på serveren — med samme kontrol, backup og automatiske tilbagerulning som System › Opdatering. Signaturen `FIL.tar.sig` skal ligge ved siden af pakken (eller angives med `--sig`) |
+| `sudo scada-tool update allow-unsigned FIL.tar` (eller `--sha256 HEX`, `--off`) | **Nødudgang:** tillader **netop denne pakke** usigneret (eller forkert signeret) inden for 1 time — fx en lokal testbygning eller en pakke signeret med en ny nøgle. Tilladelsen er bundet til pakkens SHA256, kræver root, bruges (og slettes) af den næste opdatering og logges. `--off` fjerner den igen. Gælder ikke LLM-pakker |
 | `scada-tool update rollback` | Går tilbage til den forrige version (program og Python-biblioteker). Har den nuværende version ændret databasens skema, lægges kopien fra før opdateringen tilbage (den nuværende gemmes først i backups). Kørt igen skifter den frem igen |
 | `scada-tool backup list` / `create` / `restore FIL.db` | Backup af databasen (SQLite-kopi); `restore` stopper tjenesten og gemmer den nuværende database først |
 | `scada-tool user list` / `user reset NAVN` | Nulstiller en brugers adgangskode (spørger i terminalen, vises aldrig) — hvis du er låst ude. Brugeren skal vælge en ny ved næste login (`--keep` springer det over) |
@@ -318,8 +348,8 @@ Til vedligeholdelse **på selve serveren** (SSH) findes kommandoen **`scada-tool
   - *Stor* (Ministral-3-8B, 5,2 GB): bedst på dansk, men ca. halvt så hurtig, og kræver profilen *vm-32* (32 GB RAM);
   - *Test (9B)* (Qwen3.5-9B, 5,7 GB, kun x86_64 og profilen *vm-32*): til afprøvning. I projektets danske målesæt scorede den 0,90 mod 0,85 for *Stor* og 0,83 for *Standard*, men en 9B-model tager ca. 5 minutter pr. svar på en VM med 4 vCPU og bruger op til 9,4 GB hukommelse. Skift tilbage til *Standard*, hvis svarene bliver for langsomme.
 
-  Serveren henter pakken fra projektets udgivelser på GitHub og kontrollerer den (SHA256) her og igen før installationen. Fremdriften vises, og **Afbryd** stopper hentningen. Hver variant viser sin hukommelsesspids (*skøn*, hvis den ikke er målt). Varianter, der ikke passer til hardwareprofilen eller hvis spids overstiger profilens hukommelsesloft, kan ikke vælges, og siden siger hvorfor (fx *Kræver ca. 10,2 GB — profilen giver 9,0 GB*). Det gælder også en LLM-pakke, du selv uploader. En model, der allerede er installeret og ikke passer, kører videre, men siden og *Status* viser en gul advarsel: vælg en mindre model eller en større profil. Hjælperens tjeneste giver op efter tre nedbrud på 10 minutter (fx for lidt hukommelse) og er så stoppet, indtil du trykker **Slå til**; siden og *Status* siger det. En ny variant erstatter den installerede. Serveren skal kunne nå github.com. Kontrolsummen beskytter mod fejl under hentningen, men ikke mod en kompromitteret GitHub-konto (samme niveau som opdatering fra GitHub).
-- **LLM-pakke (lukket net):** uden internet installeres hjælperen fra **én samlet fil**, `scada-llm-<arkitektur>-<model>-<build>.tar` (ca. 3–6 GB), med llama.cpp og modellen. Tryk **Vælg LLM-pakke …**. Filen kontrolleres (indhold, arkitektur, licenser) og vises som *Klar til installation*. **Installér og slå til** installerer den. Kontrollen af SHA256 og udpakningen tager nogle minutter.
+  Serveren henter pakken fra projektets udgivelser på GitHub og kontrollerer den (SHA256) her og igen før installationen. Fremdriften vises, og **Afbryd** stopper hentningen. Hver variant viser sin hukommelsesspids (*skøn*, hvis den ikke er målt). Varianter, der ikke passer til hardwareprofilen eller hvis spids overstiger profilens hukommelsesloft, kan ikke vælges, og siden siger hvorfor (fx *Kræver ca. 10,2 GB — profilen giver 9,0 GB*). Det gælder også en LLM-pakke, du selv uploader. En model, der allerede er installeret og ikke passer, kører videre, men siden og *Status* viser en gul advarsel: vælg en mindre model eller en større profil. Hjælperens tjeneste giver op efter tre nedbrud på 10 minutter (fx for lidt hukommelse) og er så stoppet, indtil du trykker **Slå til**; siden og *Status* siger det. En ny variant erstatter den installerede. Serveren skal kunne nå github.com. Kontrolsummen beskytter mod fejl under hentningen, og udgiverens signatur (`….tar.sig`, hentes med) sikrer, at kun LLM-pakker fra udgiveren installeres — også hvis GitHub-kontoen er kompromitteret. En LLM-pakke, der allerede er installeret (også en usigneret fra før v6.34.0), kører videre; kun nye installationer kontrolleres.
+- **LLM-pakke (lukket net):** uden internet installeres hjælperen fra **én samlet fil**, `scada-llm-<arkitektur>-<model>-<build>.tar` (ca. 3–6 GB), med llama.cpp og modellen. Tryk **Vælg LLM-pakke og .sig …**, og vælg både pakken og dens signaturfil (`….tar.sig` fra udgivelsen). Filen kontrolleres (udgiverens signatur, indhold, arkitektur, licenser) og vises som *Klar til installation*; uden gyldig signatur afvises den med *Pakken er ikke signeret af udgiveren* (der er ingen nødudgang for LLM-pakker). Hentning fra GitHub henter signaturen automatisk. **Installér og slå til** installerer den. Kontrollen af SHA256 og udpakningen tager nogle minutter.
 - **Slå til / Slå fra:** slået fra bruger hjælperen hverken CPU eller RAM. Brug det på maskiner med få ressourcer. **Fjern** sletter modellen fra maskinen.
 - **Afprøv:** stiller et kort spørgsmål og viser svartid og hastighed (tokens/s) på netop denne maskine.
 - **Opvarmning:** når tjenesten er startet (efter en genstart, opdatering eller ny model), sender SCADA'en selv et lille spørgsmål, så modellen ligger klar i hukommelsen. Uden det kan det første rigtige spørgsmål tage flere minutter. Imens står der *Hjælperen starter op* i panelet, og spørgsmålet venter. `/metrics` har `scada_assist_warm` (1 = klar) og `scada_assist_warmups_total`.

@@ -9,7 +9,7 @@ import platform
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -195,10 +195,10 @@ async def start_download(body: DownloadBody, request: Request,
 
     def work() -> dict[str, Any]:
         with svc.receiving() as received:
-            sha, _size = cat.download(entry["id"], _arch(), received, svc.precheck_download, svc.check_space_during_upload)
+            sha, _size, sig = cat.download(entry["id"], _arch(), received, svc.precheck_download, svc.check_space_during_upload)
             if cat.cancelled():   # afbrudt lige efter sidste del: klargør ikke
                 raise Cancelled()
-            return svc.stage(user.username, received, sha, platform.machine())
+            return svc.stage(user.username, received, sha, platform.machine(), sig)
 
     async def runner() -> None:
         try:
@@ -249,8 +249,10 @@ async def set_profile(body: ProfileBody, request: Request, user: CurrentUser = D
 
 
 @router.post("/package")
-async def upload_package(request: Request, user: CurrentUser = Depends(require("admin"))) -> dict[str, Any]:
-    """Modtag en LLM-pakke (streames til disk, SHA256 beregnes undervejs). Installerer ikke — det er en særskilt handling."""
+async def upload_package(request: Request, user: CurrentUser = Depends(require("admin")),
+                         signature: str | None = Query(None, max_length=2048)) -> dict[str, Any]:
+    """Modtag en LLM-pakke (streames til disk, SHA256 beregnes undervejs). Installerer ikke — det er en særskilt handling.
+    `signature`: indholdet af `<pakke>.sig` (base64, SIK-4) — uden gyldig signatur afvises pakken."""
     svc = _svc(request)
     length = request.headers.get("content-length")
     limit = f"max {MAX_PACKAGE_BYTES // 1024 ** 3} GB"
@@ -286,13 +288,14 @@ async def upload_package(request: Request, user: CurrentUser = Depends(require("
                         svc.check_space_during_upload()
                 if buf:
                     await asyncio.to_thread(flush, f, buf)
-            info = await asyncio.to_thread(svc.stage, user.username, received, digest.hexdigest(), platform.machine())
+            info = await asyncio.to_thread(svc.stage, user.username, received, digest.hexdigest(), platform.machine(), signature)
     except ServiceError as exc:
         audit(request, "assist.package", "", {"size": size, "error": exc.message[:300]})
         raise
     man = info["manifest"]
     audit(request, "assist.package", man["model"]["name"], {"sha256": info["sha256"], "size": info["size"],
-                                                            "llama": man["llama_build"], "model": man["model"]["id"]})
+                                                            "llama": man["llama_build"], "model": man["model"]["id"],
+                                                            "key": info["signature_key"]})
     return info
 
 

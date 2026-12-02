@@ -3,7 +3,9 @@
 - **LLM-pakken** (`scada-llm-<arch>-<model>-<llama>.tar`, bygges med deploy/make-llm-package.sh) er ÉN samlet, lokal fil
   med llama-server og modellen. Den uploades under System › Hjælper (intet hentes fra internettet på serveren), kontrolleres
   her (sikre stier, manifest, arkitektur) og installeres af en root-hjælper (deploy/apply-llm.sh), der kontrollerer SHA256
-  igen, før noget pakkes ud.
+  igen, før noget pakkes ud. Pakken skal være signeret af udgiveren (`<pakke>.sig`, SIK-4): tjenesten forhåndskontrollerer
+  signaturen (services/signing.py) og gemmer den ved siden af pakken (`incoming.tar.sig`); root-hjælperen kontrollerer den
+  igen, før noget pakkes ud. Der er ingen nødudgang for usignerede LLM-pakker.
 - **Tjenesten** (hypervisionplc-scada-llm.service) kører som egen bruger med lav prioritet og hukommelsesloft fra
   hardwareprofilen. SCADA'en lægger anmodninger (`<data>/llm/llm.request`), root-hjælperen udfører dem — samme mønster som
   genstart (services/power.py).
@@ -31,6 +33,7 @@ from typing import Any, AsyncIterator, Iterator
 
 from ..llm.client import Completion, LlmClient, LlmError
 from .assist_tools import AssistTools, Context, clean
+from . import signing
 from .auth import CurrentUser
 from .errors import ServiceError
 from .hwprofile import HwProfileService
@@ -202,9 +205,11 @@ def alternating(history: list[dict[str, str]]) -> list[dict[str, str]]:
 
 
 class AssistantService:
-    def __init__(self, data_dir: Path, hw: HwProfileService, client: LlmClient, state_dir: Path | None = None):
+    def __init__(self, data_dir: Path, hw: HwProfileService, client: LlmClient, state_dir: Path | None = None,
+                 keys_dir: Path | None = None):
         self.dir = data_dir / "llm"                                              # ejes af tjenesten: upload + anmodning
         self.state = state_dir or Path("/var/lib/hypervisionplc-scada-net")     # ejes af root: markør og status
+        self.keys_dir = keys_dir or signing.DEFAULT_KEYS_DIR                     # udgiverens offentlige nøgler (SIK-4)
         self.hw = hw
         self.client = client
         self._receiving = threading.Lock()
@@ -405,26 +410,37 @@ class AssistantService:
         if free is not None and free < DISK_RESERVE_BYTES:
             raise ServiceError(507, "Uploaden er stoppet: disken er ved at være fuld (databasen skal have plads)")
 
-    def stage(self, actor: str, received: Path, sha256: str, machine_arch: str) -> dict[str, Any]:
-        """En modtaget pakke kontrolleres og lægges klar til installation (`incoming.tar` + `staged.json`)."""
+    def stage(self, actor: str, received: Path, sha256: str, machine_arch: str, signature: bytes | str | None = None) -> dict[str, Any]:
+        """En modtaget pakke og dens signatur (indholdet af `<pakke>.sig`) kontrolleres og lægges klar til installation
+        (`incoming.tar` + `incoming.tar.sig` + `staged.json`). Uden gyldig signatur afvises den."""
         if not self.hw.status()["llm_allowed"]:
             raise ServiceError(409, "Hardwareprofilen tillader ikke hjælperen — vælg en profil med LLM (System › Hjælper)")
         info = inspect_package(received, sha256, machine_arch, machine_glibc())
+        man = info["manifest"]
+        msg = signing.llm_message(man["arch"], man["model"]["id"], man["llama_build"], sha256)
+        name = f"scada-llm-{man['arch']}-{man['model']['id']}-{man['llama_build']}.tar"
+        sig = signing.check(msg, signature, self.keys_dir, None, f"{name}.sig")      # (ingen nødudgang for LLM-pakker)
+        info["signed"], info["signature_key"], info["signature_fingerprint"] = sig["signed"], sig["key"], sig["fingerprint"]
         free = _free_bytes(self.dir)
         need = self.install_need(info["size"])   # som root-hjælperen: pakken + gammel installation + 1 GB (v4.4.1)
         if free is not None and free < need:
             raise ServiceError(507, f"For lidt diskplads til installationen: kræver ca. {need / 1e9:.1f} GB fri ud over "
                                     f"pakken, der er {free / 1e9:.1f} GB — fjern den installerede model først, eller udvid disken")
+        sig_file = self.dir / "incoming.tar.sig"
+        tmp = self.dir / "incoming.tar.sig.tmp"
+        tmp.write_text(signing.encode_signature(signing.parse_signature(signature or "")) + "\n", encoding="ascii")
+        tmp.replace(sig_file)
         received.replace(self.incoming)
         info["by"] = actor
         info["at"] = time.time()
         (self.dir / "staged.json").write_text(json.dumps(info), encoding="utf-8")
-        log.info("LLM-pakke modtaget af %s: %s (%s, %.2f GB, sha256 %s)", actor, info["manifest"]["model"]["name"],
-                 info["manifest"]["llama_build"], info["size"] / 1e9, sha256[:12])
+        log.info("LLM-pakke modtaget af %s: %s (%s, %.2f GB, sha256 %s, signeret med %s)", actor, info["manifest"]["model"]["name"],
+                 info["manifest"]["llama_build"], info["size"] / 1e9, sha256[:12], sig["key"])
         return info
 
     def discard(self) -> None:
         self.incoming.unlink(missing_ok=True)
+        (self.dir / "incoming.tar.sig").unlink(missing_ok=True)
         (self.dir / "staged.json").unlink(missing_ok=True)
 
     # ------------------------------------------------------------------ styring af tjenesten
@@ -446,7 +462,14 @@ class AssistantService:
             staged = self._staged()
             if staged is None:
                 raise ServiceError(409, "Upload en LLM-pakke først")
+            if not (self.dir / "incoming.tar.sig").is_file():   # (klargjort af en version før SIK-4: root-hjælperen ville afvise den)
+                raise ServiceError(409, f"{signing.NOT_SIGNED} — upload LLM-pakken igen sammen med dens .sig-fil")
             lines["sha256"] = staged["sha256"]
+            # Pakkens signerede felter (SIK-4): root-hjælperen bygger den signerede tekst af dem, før den læser noget i pakken
+            man = staged.get("manifest") or {}
+            lines["arch"] = str(man.get("arch") or "")
+            lines["model"] = str((man.get("model") or {}).get("id") or "")
+            lines["llama_build"] = str(man.get("llama_build") or "")
             m = (staged.get("manifest") or {}).get("model") or {}   # også en uploadet pakke må ikke sprænge hukommelsesloftet
             fit = self._fit(m.get("id"), int(m.get("size") or 0), hw["profile"])
             if not fit["fits"]:

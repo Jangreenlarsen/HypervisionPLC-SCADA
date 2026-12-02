@@ -2,6 +2,15 @@
 
 ---
 
+## v6.34.0 — 2026-12-02 — Kun pakker fra udgiveren kan installeres
+
+- **Opdateringer og hjælperens modeller er nu signeret af udgiveren.** Serveren installerer kun en pakke, hvis signaturen passer med udgiverens nøgle på maskinen — en ændret eller fremmed pakke afvises, før noget af den køres. Det lukker den sidste vej fra en kompromitteret webtjeneste til root.
+- **Ved upload under System › Opdatering vælges både `scada-….tar` og `scada-….tar.sig`** (begge ligger i udgivelsen på GitHub). *Søg efter opdatering på GitHub* henter signaturen selv.
+- **En ældre version kan ikke installeres som opdatering** — brug `scada-tool update rollback` for at gå tilbage.
+- **Udgiverens nøgle** ligger i `/etc/hypervisionplc-scada/keys/`. Manualen (System › Opdatering) beskriver, hvad man gør, hvis nøglen mistes eller lækkes, og nødudgangen `sudo scada-tool update allow-unsigned FIL.tar` til én bestemt pakke.
+- Denne version installeres af den forrige uden kontrol; fra nu af er signatur et krav. Fejler overgangen halvvejs, står vejen ud i `docs/UDGIVELSESPROCES.md`.
+- Hentning fra GitHub går ikke gennem en proxy fra miljøet (som hjælperens modeller i forvejen).
+
 ## v6.33.0 — 2026-12-02 — Hjælperen tilbyder kun modeller, maskinen kan bære
 
 - **Listen under System › Hjælper viser kun "passer", når modellens målte hukommelsesbrug er under profilens loft**, og ellers hvorfor ikke ("Kræver ca. 10,2 GB — profilen giver 9,0 GB"). Det gælder både hentning og en manuelt uploadet pakke.

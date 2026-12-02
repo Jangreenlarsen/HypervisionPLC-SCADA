@@ -2,7 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { ask as askUser } from '../lib/ask';
   import { api, get, post } from '../lib/api';
-  import { RELATION_TEXT, canInstall, fmtSize, githubOffer, isFinished, progressText, resultOf, type GitHubRelease, type Staged, type UpdateStatus } from '../lib/updateUi';
+  import { RELATION_TEXT, canInstall, fmtSize, githubOffer, isFinished, pickUpload, progressText, resultOf, signatureText, uploadUrl, type GitHubRelease, type Staged, type UpdateStatus } from '../lib/updateUi';
 
   let status = $state<UpdateStatus | null>(null);
   let error = $state('');
@@ -42,12 +42,17 @@
     timer = setTimeout(follow, 2000);
   }
 
-  async function upload(file: File | undefined): Promise<void> {
+  /** Pakken og dens signatur (.sig) vælges sammen; signaturen sendes som parameter, pakken som indhold (SIK-4). */
+  async function upload(input: HTMLInputElement): Promise<void> {
     error = info = '';
-    if (!file) return;
+    const picked = pickUpload(input.files);
+    input.value = '';                      // samme filer kan vælges igen efter en fejl
+    if (picked.error) { error = picked.error; return; }
+    if (!picked.pkg) return;
     uploading = true;
     try {
-      await api('POST', '/api/system/update/upload', file);
+      const sig = picked.sig ? await picked.sig.text() : null;
+      await api('POST', uploadUrl('/api/system/update/upload', sig), picked.pkg);
       reinstall = false;
       await refresh();
     } catch (e) {
@@ -129,6 +134,7 @@
   const progress = $derived(watching ? progressText(status, unreachable) : '');
   const staged = $derived(status?.staged as Staged | null | undefined);
   const offer = $derived(githubOffer(gh));
+  const sigText = $derived(staged ? signatureText(staged) : null);
 </script>
 
 {#if error}<div class="error">{error}</div>{/if}
@@ -159,8 +165,8 @@
   <section class="panel">
     <h2>Ny version</h2>
     <p class="muted small">
-      Hent den nyeste udgivelse fra GitHub, eller upload en opdateringspakke (<code>.tar</code>, <code>.tar.gz</code> eller <code>.tgz</code>), lavet med <code>sh deploy/make-package.sh</code>.
-      Pakken kontrolleres først og installeres først, når du har bekræftet. Din opsætning (tags, tegninger, brugere) bevares.
+      Hent den nyeste udgivelse fra GitHub, eller upload en opdateringspakke (<code>.tar</code>, <code>.tar.gz</code> eller <code>.tgz</code>), lavet med <code>sh deploy/make-package.sh</code>,
+      sammen med dens signatur (<code>.sig</code>). Pakken kontrolleres først og installeres først, når du har bekræftet. Din opsætning (tags, tegninger, brugere) bevares.
     </p>
     <div class="gh">
       <strong>Fra GitHub</strong>
@@ -178,16 +184,22 @@
         {#if gh.notes}<details><summary class="small">Udgivelsesnoter</summary><pre class="log">{gh.notes}</pre></details>{/if}
       {/if}
     </div>
-    <strong>Upload en pakke</strong><br />
-    <input type="file" accept=".tar,.gz,.tgz,application/x-tar,application/gzip" disabled={uploading || status.busy}
-      onchange={(e) => upload((e.currentTarget as HTMLInputElement).files?.[0])} />
+    <strong>Upload en pakke</strong> <span class="small muted">— vælg både pakken og dens signaturfil (<code>scada-….tar</code> + <code>scada-….tar.sig</code>)</span><br />
+    <input type="file" multiple accept=".tar,.gz,.tgz,.sig,application/x-tar,application/gzip" disabled={uploading || status.busy}
+      onchange={(e) => upload(e.currentTarget as HTMLInputElement)} />
     {#if uploading}<p class="muted small">Uploader og kontrollerer …</p>{/if}
+    <p class="small muted">
+      Udgiverens nøgler på serveren:
+      {#if status.keys?.length}{#each status.keys as k, i (k.name)}{i ? ', ' : ''}<code>{k.name}</code> ({k.fingerprint}){/each}{:else}<strong>ingen</strong> — opdateringer afvises (se manualen: Signerede pakker){/if}
+      {#if status.unsigned_allowed_until} · <strong>root har tilladt én usigneret pakke (SHA-256 {status.unsigned_allowed_sha256?.slice(0, 16)}…) til {fmtTs(status.unsigned_allowed_until)}</strong>{/if}
+    </p>
 
     {#if staged && !status.busy}   <!-- under en opdatering er pakken i brug: ingen knapper at trykke på -->
       <div class="notice">
         <strong>Version {staged.version} build {staged.build}</strong> — {RELATION_TEXT[staged.relation]}<br />
         <span class="small">{fmtSize(staged.size)} · {staged.files} filer · uploadet af {staged.uploaded_by} {fmtTs(staged.uploaded_at)}</span><br />
         <span class="small muted">Kontrolsum (SHA-256): <code>{staged.sha256}</code></span>
+        {#if sigText}<br /><span class="small" class:sig-warn={!sigText.ok}>{sigText.text}</span>{/if}
       </div>
       {#if staged.relation === 'older'}
         <div class="error">Pakken er ældre end den installerede version. Nedgradering understøttes ikke, fordi databasen kan være opgraderet.</div>
@@ -216,5 +228,6 @@
   .ok-box { background: #e8f5e9; border-color: #a5d6a7; }
   .log { max-height: 20rem; overflow: auto; font-size: .78rem; background: var(--panel-2); padding: .5rem; border-radius: var(--radius); white-space: pre-wrap; }
   code { word-break: break-all; }
+  .sig-warn { color: var(--danger, #b71c1c); font-weight: 600; }
   .gh { border-bottom: 1px solid var(--border, #ddd); padding-bottom: .75rem; margin-bottom: .75rem; display: grid; gap: .4rem; }
 </style>
