@@ -181,7 +181,7 @@
       <h3>Vælg model</h3>
       {#if cat && cat.entries.length}
         <p class="small muted">Varianterne hentes som færdige LLM-pakker fra projektets udgivelser på GitHub
-          (<a href="https://github.com/{cat.repo}/releases" target="_blank" rel="noopener">{cat.repo}</a>) og kontrolleres med SHA256.
+          (<a href="https://github.com/{cat.repo}/releases" target="_blank" rel="noopener">{cat.repo}</a>) og kontrolleres med SHA256 og udgiverens signatur.
           Serveren skal kunne nå github.com.</p>
         <div class="models">
           {#each cat.entries as e (e.id)}

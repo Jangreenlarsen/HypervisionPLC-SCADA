@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.34.0 build 0483] — 2026-12-02 — Tekst: Hjælper-siden nævner signaturen; manualen: kør allow-unsigned lige før installationen
+
+Første opdatering, der installeres af den nye, signaturkrævende hjælper. `frontend/src/pages/SystemAssist.svelte`, `frontend/src/manual/13-system.md`.
+
 ## [6.34.0 build 0482] — 2026-12-02 — Signerede OTA- og LLM-pakker (SIK-4)
 
 ed25519-signatur (`<pakke>.sig`, openssl) over en tekst med domæne (`kind=ota|llm`), kanonisk navn, SHA256 og version/build (OTA) eller model/llama_build (LLM). Root-hjælperen `apply-update.sh` bygger teksten selv af den root-ejede kopis SHA og anmodningens validerede version/build og verificerer mod `/etc/hypervisionplc-scada/keys/*.pem`, FØR pakken læses med tar; nedgraderingsværn (lavere build afvises); version.json kontrolleres efter udpakning. `apply-llm.sh` verificerer før `tar -tvf`. Nøgler tilføjes kun fra en verificeret pakke (eller ny installation/tom mappe), fjernes aldrig, `<navn>.pem.revoked` tilbagekalder; tom/ulæselig nøglefil (strømsvigt) erstattes, og `sync` før versionsskift. `scada-tool update allow-unsigned FIL.tar|--sha256 HEX|--off` (root, bundet til pakkens SHA256, 1 time, bruges op af næste anmodning). `.sig` ved upload (UI, `ota_deploy.py`) og fra GitHub (streamet, størrelsesgrænse, kun tilladte værter). `deploy/sign-package.sh`, `deploy/sign-llm-release.sh` (CRLF fra Windows-Python fjernes), `make-package.sh` signerer med `SCADA_SIGNING_KEY`, `release.yml` med GitHub-secret. CI-OTA-test trin 19: signeret, usigneret, ændret, forkert nøgle, kind=llm, nedgradering, allow-unsigned, nøgleskift og tilbagekaldt nøgle.
