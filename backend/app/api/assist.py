@@ -188,7 +188,7 @@ async def start_download(body: DownloadBody, request: Request,
     if entry["blocked"]:
         raise ServiceError(409, f"{entry['name']}: {entry['blocked']}")
     if not entry["fits"]:
-        raise ServiceError(409, f"{entry['name']} passer ikke til hardwareprofilen ({hw['profile']})")
+        raise ServiceError(409, f"{entry['name']} passer ikke til hardwareprofilen ({hw['profile']}): {entry['reason']}")
     cat.start({"state": "running", "model": entry["id"], "name": entry["name"], "by": user.username,
                "started": time.time(), "done": 0, "total": entry["size"], "part": 0, "parts": 0})
     audit(request, "assist.download", entry["id"], {"release": entry["release"], "install": body.install})

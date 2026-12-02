@@ -2,6 +2,13 @@
 
 ---
 
+## v6.33.0 — 2026-12-02 — Hjælperen tilbyder kun modeller, maskinen kan bære
+
+- **Listen under System › Hjælper viser kun "passer", når modellens målte hukommelsesbrug er under profilens loft**, og ellers hvorfor ikke ("Kræver ca. 10,2 GB — profilen giver 9,0 GB"). Det gælder både hentning og en manuelt uploadet pakke.
+- **Stor (Ministral-3-8B) og Qwen3.5-9B kræver nu profilen vm-32.** Kører en af dem allerede, kører den videre med en gul advarsel — skift til *Standard* for hurtigere og sikre svar.
+- **Pi 5 og VM med 8 GB** får et højere loft (6 GB), så *Standard* kan bruges der.
+- **Hjælperen genstarter ikke længere i en løkke** efter gentagne nedbrud (fx for lidt hukommelse): den stopper, Status viser det, og *Slå til* starter den igen. SCADA påvirkes ikke.
+
 ## v6.32.0 — 2026-12-02 — Backups fylder en tiendedel og fylder ikke disken
 
 - **Backups på serveren gemmes komprimeret** (`.json.gz`), typisk en tiendedel af størrelsen. Gendannelse tager både de nye `.json.gz` og de gamle `.json`. NB: v6.31.0 og ældre kan ikke læse `.json.gz` — pak filen ud først, hvis du går tilbage.

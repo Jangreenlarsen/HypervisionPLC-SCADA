@@ -23,8 +23,8 @@ log = logging.getLogger("scada.hw")
 PROFILES: dict[str, dict[str, Any]] = {
     "pi4": {"label": "Raspberry Pi 4", "llm": False, "llm_mem_mb": 0},
     "lille": {"label": "Lille VM/PC (under 8 GB RAM)", "llm": False, "llm_mem_mb": 0},
-    "pi5": {"label": "Raspberry Pi 5 (8–16 GB)", "llm": True, "llm_mem_mb": 4500},
-    "vm-8": {"label": "VM/PC med 8 GB RAM", "llm": True, "llm_mem_mb": 4500},
+    "pi5": {"label": "Raspberry Pi 5 (8–16 GB)", "llm": True, "llm_mem_mb": 6000},
+    "vm-8": {"label": "VM/PC med 8 GB RAM", "llm": True, "llm_mem_mb": 6000},
     "vm-16": {"label": "VM/PC med 16 GB RAM", "llm": True, "llm_mem_mb": 9000},
     "vm-32": {"label": "VM/PC med 32 GB RAM eller mere", "llm": True, "llm_mem_mb": 20000},
 }

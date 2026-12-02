@@ -20,6 +20,7 @@ import platform
 import logging
 import re
 import secrets
+import subprocess
 import tarfile
 import threading
 import time
@@ -38,6 +39,7 @@ from ..aio import wait_for
 log = logging.getLogger("scada.assist")
 
 ROOT = "scada-llm"
+LLM_UNIT = "hypervisionplc-scada-llm.service"
 FORMAT = "hv-llm"
 MAX_PACKAGE_BYTES = 16 * 1024 ** 3
 MAX_FILES = 500
@@ -210,6 +212,8 @@ class AssistantService:
         self.waiting = 0
         self.warming = False                       # opvarmningen kører (et spørgsmål må så vente længere)
         self.tools: AssistTools | None = None      # sættes i main.py, når alarmer, trends m.m. findes
+        self.catalog: Any = None                   # LlmCatalog (sættes i main.py): .check_model(id, størrelse, profil) — DRI-4
+        self._unit_cache: tuple[float, dict[str, Any] | None] | None = None
         self._asking: dict[str, float] = {}       # bruger → hvornår spørgsmålet startede
         self._admit_lock = threading.Lock()   # _asking og _recent ændres fra tråde (prepare kører i to_thread)
         self._recent: dict[str, deque[float]] = {}
@@ -250,12 +254,54 @@ class AssistantService:
         except (OSError, ValueError):
             return None
 
+    def _fit(self, model_id: str | None, size: int, profile: str) -> dict[str, Any]:
+        """Passer modellen til profilens hukommelsesloft? Kataloget (målt spids) hvis det findes, ellers skøn ud fra størrelsen."""
+        if self.catalog is not None:
+            return self.catalog.check_model(model_id, size, profile)
+        from .llm_catalog import estimate_peak_mb, fit_check   # (llm_catalog importerer dette modul)
+        peak = estimate_peak_mb(size)
+        fits, reason = fit_check(profile, peak)
+        return {"fits": fits, "reason": reason, "peak_mb": peak, "peak_estimated": True, "mem_mb": 0}
+
+    def installed_fit(self) -> dict[str, Any] | None:
+        """Den installerede models pasform til hardwareprofilen (None: ingen model installeret, eller hjælperen er slået fra
+        af profilen). Bruges til advarslen på Status og Hjælper-siden — modellen kører videre, den afinstalleres ikke."""
+        model = (self._installed() or {}).get("model")
+        hw = self.hw.status()
+        if not isinstance(model, dict) or not hw["llm_allowed"]:
+            return None
+        res = self._fit(str(model.get("id") or ""), int(model.get("size") or 0), hw["profile"])
+        return {**res, "id": model.get("id"), "name": model.get("name")}
+
+    def service_unit(self) -> dict[str, Any] | None:
+        """LLM-tjenestens tilstand fra systemd (`ActiveState`, `Result`): None uden systemd eller uden installeret hjælper.
+        Huskes i 10 s (siden spørger ofte). `gave_up`: tjenesten er stoppet efter gentagne nedbrud (StartLimit) eller kørte fast."""
+        if not self.enabled:
+            return None
+        now = time.monotonic()
+        if self._unit_cache and now - self._unit_cache[0] < 10:
+            return self._unit_cache[1]
+        val: dict[str, Any] | None
+        try:
+            out = subprocess.run(["systemctl", "show", LLM_UNIT, "-p", "ActiveState", "-p", "Result"],
+                                 capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+            kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+            active = kv.get("ActiveState", "")
+            result = kv.get("Result", "")
+            running = (self._installed() or {}).get("state") == "running"   # kun en tjeneste, der skulle køre, har "givet op"
+            val = {"active": active, "result": result, "gave_up": active == "failed" and running} if active else None
+        except (OSError, subprocess.SubprocessError):
+            val = None
+        self._unit_cache = (now, val)
+        return val
+
     async def status(self) -> dict[str, Any]:
         hw = self.hw.status()
         health = await self.client.health() if self.enabled else {"ok": False, "status": "unavailable", "model": None}
         return {
             "helper_installed": self.enabled, "hw": hw, "installed": self._installed(), "staged": self._staged(),
-            "pending": self._pending(), "service": health, "busy": self._sem.locked(), "waiting": self.waiting,
+            "pending": self._pending(), "service": health, "unit": await asyncio.to_thread(self.service_unit),
+            "installed_fit": self.installed_fit(), "busy": self._sem.locked(), "waiting": self.waiting,
             "stats": dict(self.stats), "available": bool(hw["llm_allowed"] and health["ok"]),
         }
 
@@ -401,6 +447,10 @@ class AssistantService:
             if staged is None:
                 raise ServiceError(409, "Upload en LLM-pakke først")
             lines["sha256"] = staged["sha256"]
+            m = (staged.get("manifest") or {}).get("model") or {}   # også en uploadet pakke må ikke sprænge hukommelsesloftet
+            fit = self._fit(m.get("id"), int(m.get("size") or 0), hw["profile"])
+            if not fit["fits"]:
+                raise ServiceError(409, f"{m.get('name') or 'Modellen'} passer ikke til hardwareprofilen ({hw['profile']}): {fit['reason']}")
         if action == "start" and not (self._installed() or {}).get("model"):
             raise ServiceError(409, "Ingen LLM-pakke er installeret endnu")
         self.dir.mkdir(parents=True, exist_ok=True)

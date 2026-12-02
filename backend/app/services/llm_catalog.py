@@ -39,6 +39,31 @@ _PART = re.compile(r"\.part(\d{2})\Z")
 CHUNK = 4 * 1024 * 1024
 MAX_PACKAGE_BYTES = 16 * 1024 ** 3   # som upload (services/assistant.py)
 READ_TIMEOUT_S = 60.0
+PEAK_FACTOR = 2.1   # spids (VmHWM) ÷ filstørrelse: højeste målte faktor (docs/LLM_ANALYSE.md) — bruges for umålte modeller
+
+
+def _gb(mb: float) -> str:
+    return f"{mb / 1000:.1f}".replace(".", ",")
+
+
+def estimate_peak_mb(size: int) -> int:
+    """Skønnet hukommelsesspids i MB ud fra modelfilens størrelse (for modeller uden målt `peak_mb`)."""
+    return round(max(0, size) / 1048576 * PEAK_FACTOR)
+
+
+def fit_check(profile: str, peak_mb: int, allowed: bool = True, blocked: str | None = None) -> tuple[bool, str]:
+    """Passer en model med spidsen `peak_mb` til hardwareprofilen? → (passer, dansk grund — tom når den passer).
+    Spids = loft passer (loftet er MemoryMax uden swap: overskrides det, kan det give sidefejl eller OOM-drab)."""
+    mem = int(PROFILES.get(profile, {}).get("llm_mem_mb") or 0)
+    if mem <= 0:
+        return False, "Hardwareprofilen tillader ikke hjælperen"
+    if peak_mb > mem:
+        return False, f"Kræver ca. {_gb(peak_mb)} GB — profilen giver {_gb(mem)} GB"
+    if not allowed:
+        return False, f"Er ikke afprøvet til hardwareprofilen ({profile})"
+    if blocked:
+        return False, blocked
+    return True, ""
 
 
 def asset_name(arch: str, model_id: str, build: str) -> str:
@@ -99,7 +124,8 @@ class LlmCatalog:
     def entries(self, arch: str, profile: str, installed_model: str | None,
                 glibc: tuple[int, ...] | None = None) -> list[dict[str, Any]]:
         """Varianterne til listen: kun dem der er udgivet til denne arkitektur. `fits`: passer til hardwareprofilen og
-        styresystemet (`blocked` siger hvorfor ikke, når det er styresystemet)."""
+        styresystemet og modellens spids ligger under profilens hukommelsesloft (`reason` siger hvorfor ikke;
+        `blocked` er grunden, når det er styresystemet)."""
         c = self.load()
         build = str(c["llama"].get("build") or "")
         la = c["llama"].get(arch)
@@ -111,10 +137,14 @@ class LlmCatalog:
             if arch not in published(m):
                 continue
             profiles = [p for p in m.get("profiles") or [] if p in PROFILES]
+            size = self._int(m.get("size"))
+            peak, estimated = self._peak(m, size)
+            fits, reason = fit_check(profile, peak, profile in profiles, blocked)
             out.append({
                 "id": mid, "name": str(m.get("name") or mid), "variant": str(m.get("variant") or ""),
                 "about": str(m.get("about") or ""), "quant": str(m.get("quant") or ""), "license": str(m.get("license") or ""),
-                "size": int(m.get("size") or 0), "profiles": profiles, "fits": profile in profiles and not blocked,
+                "size": size, "profiles": profiles, "fits": fits, "reason": reason,
+                "peak_mb": peak, "peak_estimated": estimated, "mem_mb": int(PROFILES.get(profile, {}).get("llm_mem_mb") or 0),
                 "blocked": blocked,
                 "installed": installed_model == mid, "release": release_tag(mid, build),
                 "url": f"https://github.com/{self.repo}/releases/tag/{release_tag(mid, build)}",
@@ -122,6 +152,36 @@ class LlmCatalog:
             })
         order = {"Hurtig": 0, "Standard": 1, "Stor": 2}
         return sorted(out, key=lambda e: (order.get(e["variant"], 9), e["size"]))
+
+    @staticmethod
+    def _int(v: Any) -> int:
+        """Et heltal fra kataloget — alt andet (tekst, None, bool, negativt) giver 0, aldrig en fejl."""
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+    @staticmethod
+    def _peak(m: dict[str, Any], size: int) -> tuple[int, bool]:
+        """(spids i MB, er det et skøn?) — målt `peak_mb` i kataloget, ellers skønnet ud fra filstørrelsen."""
+        peak = m.get("peak_mb")
+        if isinstance(peak, int) and not isinstance(peak, bool) and peak > 0:
+            return peak, False
+        return estimate_peak_mb(size), True
+
+    def check_model(self, model_id: str | None, size: int, profile: str) -> dict[str, Any]:
+        """Passer en (installeret eller uploadet) model til profilen? Kendt model: kataloget (målt spids, profiler);
+        ukendt: skøn ud fra filstørrelsen og kun hukommelsestjek. → {fits, reason, peak_mb, peak_estimated, mem_mb}."""
+        m = self.load()["models"].get(model_id or "")
+        if m is not None:
+            cat_size = self._int(m.get("size"))
+            peak, estimated = self._peak(m, cat_size)
+            if size > 0 and size != cat_size:
+                # Pakken passer ikke med katalogets størrelse: katalogets tal gælder ikke — højeste af målt spids og skøn
+                peak, estimated = max(peak, estimate_peak_mb(size)), True
+            allowed = profile in (m.get("profiles") or [])
+        else:
+            peak, estimated, allowed = estimate_peak_mb(size), True, True
+        fits, reason = fit_check(profile, peak, allowed)
+        return {"fits": fits, "reason": reason, "peak_mb": peak, "peak_estimated": estimated,
+                "mem_mb": int(PROFILES.get(profile, {}).get("llm_mem_mb") or 0)}
 
     # ------------------------------------------------------------------ GitHub
     def _client(self) -> httpx.Client:

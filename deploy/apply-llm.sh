@@ -87,8 +87,8 @@ log "$action anmodet af $by"
 limits() {
     case "$threads" in ''|*[!0-9]*) threads=2 ;; esac
     [ "$threads" -ge 1 ] && [ "$threads" -le 64 ] || threads=2
-    case "$mem_mb" in ''|*[!0-9]*) mem_mb=4500 ;; esac
-    [ "$mem_mb" -ge 1000 ] && [ "$mem_mb" -le 200000 ] || mem_mb=4500
+    case "$mem_mb" in ''|*[!0-9]*) mem_mb=6000 ;; esac
+    [ "$mem_mb" -ge 1000 ] && [ "$mem_mb" -le 200000 ] || mem_mb=6000
     ctx=$("$PY" -c 'import json,sys; c=int(json.load(open(sys.argv[1])).get("ctx",8192)); print(c if 512<=c<=131072 else 8192)' "$OPT/current/manifest.json" 2>/dev/null || echo 8192)
     mfile=$("$PY" -c 'import json,re,sys; f=json.load(open(sys.argv[1]))["model"]["file"]; assert re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.gguf", f); print(f)' "$OPT/current/manifest.json" 2>/dev/null) \
         || fail "manifestet for den installerede model kan ikke læses"
@@ -112,6 +112,8 @@ start() {
     command -v ldd >/dev/null 2>&1 && [ -z "${SKIP_DEPS:-}" ] && deps
     limits
     $SYSTEMCTL enable "$UNIT" >/dev/null 2>&1
+    # Efter gentagne nedbrud har systemd givet op (StartLimit i enheden): nulstil, så Start virker igen (fejl ignoreres)
+    $SYSTEMCTL reset-failed "$UNIT" >/dev/null 2>&1 || true
     $SYSTEMCTL restart "$UNIT" || fail "tjenesten kunne ikke startes (se journalctl -u $UNIT)"
     status running "kører med $threads tråde og højst $mem_mb MB"
     log "startet ($threads tråde, $mem_mb MB)"
@@ -119,6 +121,7 @@ start() {
 
 stop() {
     $SYSTEMCTL disable --now "$UNIT" >/dev/null 2>&1 || true
+    $SYSTEMCTL reset-failed "$UNIT" >/dev/null 2>&1 || true
 }
 
 case "$action" in

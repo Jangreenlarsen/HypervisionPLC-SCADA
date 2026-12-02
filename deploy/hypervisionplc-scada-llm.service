@@ -2,6 +2,10 @@
 Description=HypervisionPLC SCADA — LLM-hjælper (llama-server, kun 127.0.0.1)
 # Valgfri: slås til/fra under System › Hjælper (root-hjælperen apply-llm.sh). SCADA'en virker uden.
 After=network.target
+# Efter 3 nedbrud inden for 10 minutter (fx for lidt hukommelse) giver systemd op i stedet for at indlæse modellen igen og
+# igen. SCADA'en ser tilstanden 'failed' og viser det under System › Hjælper; Start (apply-llm.sh) nulstiller den.
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 Type=simple

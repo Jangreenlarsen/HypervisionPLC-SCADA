@@ -19,11 +19,14 @@
     staged: { sha256: string; size: number; by: string; manifest: { llama_build: string; arch: string; model: Model } } | null;
     pending: { action: string; by: string } | null;
     service: { ok: boolean; status: string; model: string | null };
+    unit: { active: string; result: string; gave_up: boolean } | null;
+    installed_fit: { fits: boolean; reason: string; name: string | null; peak_mb: number; peak_estimated: boolean; mem_mb: number } | null;
     stats: { requests: number; errors: number; last_ms: number | null; last_tokens_per_s: number | null; last_error: string | null };
   }
   interface Entry {
     id: string; name: string; variant: string; about: string; quant: string; license: string; size: number;
     profiles: string[]; fits: boolean; installed: boolean; release: string; url: string; blocked?: string | null;
+    reason?: string; peak_mb?: number; peak_estimated?: boolean; mem_mb?: number;
   }
   interface Job { state: string; model?: string; name?: string; done?: number; total?: number; part?: number; parts?: number;
     error?: string; install_error?: string; installing?: boolean; started?: number }
@@ -153,10 +156,12 @@
         {#if inst?.model} · {inst.model.name} {inst.model.quant} ({formatBytes(inst.model.size)}, licens {inst.model.license}) · llama.cpp {inst.llama_build}{/if}
         {#if st.service.ok} · <span class="ok">svarer</span>{:else if inst?.state === 'running'} · {st.service.status === 'loading' ? 'indlæser modellen …' : 'svarer ikke endnu'}{/if}
       </p>
+      {#if st.unit?.gave_up}<p class="small warn" role="alert">⚠ Hjælperen er stoppet efter gentagne nedbrud (fx for lidt hukommelse) — tryk Slå til, når årsagen er rettet.</p>{/if}
+      {#if st.installed_fit && !st.installed_fit.fits}<p class="small warn" role="alert">⚠ Modellen kan overstige hukommelsesloftet ({st.installed_fit.reason}) — vælg en mindre model eller en større hardwareprofil.</p>{/if}
       {#if inst?.message}<p class="small muted">{inst.message} ({inst.by}, {when(inst.ts)})</p>{/if}
       <div class="row">
         {#if inst?.model}
-          {#if inst.state === 'running'}
+          {#if inst.state === 'running' && !st.unit?.gave_up}
             <button onclick={() => action('stop')} disabled={!!busy || !!st.pending}>Slå fra</button>
           {:else}
             <button class="primary" onclick={() => action('start')} disabled={!!busy || !!st.pending || !hw.llm_allowed}>Slå til</button>
@@ -176,9 +181,10 @@
             <div class="model" class:on={e.installed}>
               <div class="mhead"><strong>{e.variant || e.name}</strong> <span class="muted small">{e.name} {e.quant} · {formatBytes(e.size)} · {e.license}</span></div>
               <p class="small">{e.about}</p>
+              {#if e.peak_mb}<p class="small muted">Hukommelse: ca. {(e.peak_mb / 1000).toFixed(1).replace('.', ',')} GB{e.peak_estimated ? ' (skøn)' : ''}</p>{/if}
               {#if e.installed}<p class="small ok">✓ Installeret</p>
               {:else if e.blocked}<p class="small error">{e.blocked}</p>
-              {:else if !e.fits}<p class="small muted">Passer ikke til hardwareprofilen.</p>
+              {:else if !e.fits}<p class="small muted">{e.reason || 'Passer ikke til hardwareprofilen.'}</p>
               {:else}
                 <button onclick={() => fetchModel(e)} disabled={!!busy || !!st.pending || cat.job.state === 'running' || !hw.llm_allowed}>Hent og installér</button>
               {/if}
