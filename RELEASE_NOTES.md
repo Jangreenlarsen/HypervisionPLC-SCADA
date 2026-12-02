@@ -2,6 +2,14 @@
 
 ---
 
+## v6.31.0 — 2026-12-02 — SCADA-tjenesten retter sig selv
+
+- **Hænger serveren**, genstartes den automatisk inden for ca. 30 sekunder (systemd-watchdog). Før kunne den stå og ikke svare, indtil nogen opdagede det.
+- **Hukommelsesloft på 3 GB**: løber SCADA løbsk, genstartes kun SCADA. Mangler maskinen hukommelse, er det hjælperen, der må vige først. Status viser nu tjenestens hukommelsesforbrug og loft.
+- **Systemet giver aldrig op** med at genstarte tjenesten. Pausen mellem forsøgene vokser til højst et minut.
+- **Pæn nedlukning**: åbne forbindelser lukkes efter højst 10 sekunder, så trends nås at blive gemt.
+- **Opdateringer godkendes med et dybere tjek** (databaser, serverens svartid, baggrundsopgaver). En version, der starter men ikke virker, rulles tilbage.
+
 ## v6.30.0 — 2026-12-02 — Opdateringer kan ikke efterlade en halv installation
 
 - **En opdatering bygges færdig ved siden af den kørende version** og skiftes ind på én gang. Fejler den, eller svarer den nye version ikke, kører den forrige videre — med sine egne Python-biblioteker og, hvis databasen er ændret, med databasen fra før opdateringen.

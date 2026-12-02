@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import sdnotify
 from .api.errors import install_error_handlers
 from .api.alarms import router as alarms_router
 from .api.auth import router as auth_router
@@ -285,9 +286,15 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
             app.state.db_integrity = check_db_integrity(settings.db_path)
         if settings.start_runtimes:              # (ikke i tests, der ikke starter baggrundsopgaverne)
             threading.Thread(target=integrity_check, name="db-quick-check", daemon=True).start()
+        # Kritiske opgaver til /api/health?deep=1 (DRI-5): en død opgave = tjenesten er ikke sund. Kun opgaver, der altid startes.
+        app.state.critical_tasks = {"trends": trend_task, "alarms": alarm_task, "loop": lag_task}
+        sdnotify.notify("READY=1")       # (harmløst under Type=simple)
+        # Watchdog'en slås til her, efter opstarten (ikke i unit-filen): se sdnotify.enable_watchdog
+        app.state.health_service.watchdog_s = float(sdnotify.WATCHDOG_S) if sdnotify.enable_watchdog() else None
         try:
             yield
         finally:
+            sdnotify.notify("STOPPING=1")
             # En LLM-hentning i gang stoppes, så nedlukningen ikke venter på flere GB (tråden ser afbrydelsen pr. 4 MB)
             if app.state.llm_catalog.cancel():
                 task = getattr(app.state, "llm_download_task", None)

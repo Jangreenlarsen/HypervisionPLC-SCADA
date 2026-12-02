@@ -65,6 +65,30 @@ def test_change_rate_limited_but_latest_value_kept(rec):
     assert _rows(tdb, "A")[-1] == (1020, 8.0)
 
 
+def test_flush_async_writes_in_thread_and_counts(rec):
+    import asyncio
+    r, tdb, _ = rec
+    r.offer("A", _good(5, 1000))
+    assert asyncio.run(r.flush_async(now=1005)) == 1
+    assert _rows(tdb, "A") == [(1000, 5.0)] and r.rows_written == 1 and r.flushes == 1
+
+
+def test_flush_async_failure_requeues_rows(rec, monkeypatch):
+    import asyncio
+    r, tdb, _ = rec
+    r.offer("A", _good(5, 1000))
+
+    def boom(rows):
+        raise OSError("database is locked")
+    monkeypatch.setattr(tdb, "insert_many", boom)
+    with pytest.raises(OSError):
+        asyncio.run(r.flush_async(now=1005))
+    assert r._buffer == [("A", 1000, 5.0)] and r.rows_written == 0
+    monkeypatch.undo()
+    assert asyncio.run(r.flush_async(now=1006)) == 1      # prøves igen og gemmes
+    assert _rows(tdb, "A") == [(1000, 5.0)]
+
+
 def test_bool_changes_always_stored(rec):
     r, tdb, _ = rec
     for i, v in enumerate([False, True, False, True]):

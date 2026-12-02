@@ -10,7 +10,7 @@ Siden **Status** viser på ét sted, hvordan serveren og PLC'erne har det — og
 
 - **PLC'er**: forbindelsen pr. PLC (også *delvis fejl*, hvis kun et område eller en ekstern slave svarer dårligt), hvor længe siden PLC'en sidst svarede, hvor mange kald i sekundet SCADA sender (loftet er 5) og hvor mange gange PLC'en har bedt om færre kald (429).
 - **Server**: *event-loop-lag* viser, hvor længe serveren sidste minut var optaget uden at kunne svare — normalt få millisekunder; over ¼ sekund giver gul, over 1 sekund rød. Desuden databasens svartid, antal åbne sider (live-forbindelser), alarmer, trend-historikkens størrelse og alderen på seneste backup.
-- **Maskine**: ledig disk, hukommelse, CPU-temperatur, **uret** (kortet *Ur (NTP)*: er serverens ur synkroniseret med en tidsserver? Alarmer, trends og audit bygger på serverens tid, så *ikke synkroniseret* giver gul) og — på en Raspberry Pi — om strømforsyningen har været for svag, eller maskinen har sat farten ned pga. varme.
+- **Maskine**: ledig disk, hukommelse, **SCADA-tjenestens hukommelse** (kortet *SCADA-tjenesten*: forbrug, højeste forbrug for processen og tjenestens loft; gul over 75 % af loftet, og gul hvis systemet har genstartet tjenesten pga. loftet), CPU-temperatur, **uret** (kortet *Ur (NTP)*: er serverens ur synkroniseret med en tidsserver? Alarmer, trends og audit bygger på serverens tid, så *ikke synkroniseret* giver gul) og — på en Raspberry Pi — om strømforsyningen har været for svag, eller maskinen har sat farten ned pga. varme.
 
 Gul/rød udløses blandt andet af: en PLC der ikke svarer, mindre end 10 % (rød under 5 %) ledig disk, CPU over 75 °C (rød over 85 °C), og en backup der er mere end 1½ gange ældre end intervallet. Siden kun *læser* — den ændrer intet. De samme problemer bliver også til **alarmer** (niveau SYS), så de ikke overses — se kapitlet Alarmer.
 
@@ -258,6 +258,8 @@ Nederst på **System › Konfiguration** er sektionen **Genstart** (kun admin):
 - **Genstart maskinen**: hele maskinen starter forfra — fx efter et skift til **fast IP-adresse** eller et systemopdatering. Siden er utilgængelig i ca. 1–2 minutter. Har du ændret IP-adressen, skal du åbne den **nye** adresse bagefter.
 
 Du bliver bedt om at bekræfte. Bagefter venter siden på serveren og genindlæser sig selv, når den svarer igen. Tags, tegninger og brugere ligger i databasen og bevares. Bestillingen står i auditloggen.
+
+**Automatisk genstart ved hæng eller fejl:** systemd overvåger tjenesten. Hænger serveren i mere end 30 sekunder (event-loopet svarer ikke), eller dør den, genstarter systemd den af sig selv (med en voksende pause op til 60 sekunder, og uden at give op). Bruger tjenesten over 3 GB hukommelse, stoppes og genstartes kun SCADA-tjenesten, ikke maskinen. Opdateringer godkendes først, når serverens database, trend-database og baggrundsopgaver er sunde (`/api/health?deep=1`; ved fejl svarer den 503 med fejlkoder).
 
 Genstart fra web kræver, at maskinen er opdateret med en version, der har den (installationen sætter en lille hjælper op, ligesom for netværk). Står der *ikke installeret*, så opdatér under **System › Opdatering** — eller genstart fra kommandolinjen med `sudo systemctl restart hypervisionplc-scada` / `sudo reboot`.
 

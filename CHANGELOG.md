@@ -4,6 +4,11 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.31.0 build 0478] — 2026-12-02 — Selvhelende SCADA-tjeneste (DRI-5): watchdog, hukommelsesloft, genstart uden at give op, pæn nedlukning, dyb health
+
+Watchdog slås til af koden selv efter opstart (`WATCHDOG_USEC=30 s` over `$NOTIFY_SOCKET`, ping fra event-loop-proben) — unit'en forbliver `Type=simple`, så en tilbagerulning til en ældre version ikke dræbes (efterprøvet på systemd 255). `MemoryMax=3G`, `OOMScoreAdjust=-200`, `StartLimitIntervalSec=0` med `RestartSteps`/`RestartMaxDelaySec`, `TimeoutStopSec=45`, uvicorn `timeout_graceful_shutdown=10`, `faulthandler`. `/api/health?deep=1` (databaser, event-loop hængt ≥ 5 s, kritiske opgaver; 503 med kun koder; én probe ad gangen, 2 s cache, hængende probe-tråd genbruges) bruges af OTA-godkendelsen. Trend-skrivningen sker i en tråd (event-loopet venter ikke på trend-låsen). Status viser SCADA-tjenestens hukommelse fra cgroup'en.
+`deploy/hypervisionplc-scada.service`, `deploy/apply-update.sh`, `deploy/install.sh`, `backend/app/sdnotify.py` (ny), `backend/app/__main__.py`, `backend/app/main.py`, `backend/app/api/routes.py`, `backend/app/services/health.py`, `backend/app/services/trends.py`, `backend/app/storage/trends_db.py`, `backend/tests/test_selfheal.py` (ny), `backend/tests/test_trends.py`, `frontend/src/pages/Status.svelte`, `frontend/src/lib/status.ts`, manual `13-system.md` + `llm/drift-og-system.md`, `docs/PLATFORM_OG_KRAV.md`, FEATURES, BUGS, RELEASE_NOTES.
+
 ## [6.30.0 build 0477] — 2026-12-02 — recover.sh: rigtig tekst for en hel version uden .ok; OTA-testens trin 10 starter selv tjenesten
 
 `deploy/recover.sh` ("den beholdes" i stedet for "den startes": uden afbrudt opdatering startes en bevidst stoppet tjeneste ikke), `.github/ci/ota-test.sh` (trin 10).

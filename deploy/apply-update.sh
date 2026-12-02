@@ -173,13 +173,13 @@ write_state() {
     mv -f "$1.tmp" "$1"
 }
 
-# 0 hvis tjenesten svarer på /api/health og melder den forventede version og build
+# 0 hvis tjenesten svarer sundt på /api/health?deep=1 (503 = ikke sund; en gammel version ignorerer parameteren) og melder den forventede version og build
 health() {
     PORT=$(sed -n 's/^SCADA_PORT=//p' "$ENVFILE" 2>/dev/null | head -n 1)
     "$APP/venv/bin/python" -E - "${PORT:-8000}" "$1" "$2" <<'PY'
 import json, sys, urllib.request
 try:
-    with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/health", timeout=3) as r:
+    with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/health?deep=1", timeout=3) as r:
         data = json.load(r)
 except Exception:
     sys.exit(1)
