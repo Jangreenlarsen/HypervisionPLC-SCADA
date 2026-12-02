@@ -115,9 +115,8 @@ class TrendRecorder:
         self._last[name] = (ts, value)
         self._pending.pop(name, None)
 
-    def flush(self, now: float | None = None, purge: bool = True) -> int:
-        """Gem bufferen. `purge=False`: den timevise oprydning overlades til kalderen (run() kører den i en tråd)."""
-        now = time.time() if now is None else now
+    def _collect(self, now: float) -> list[tuple[str, float, float | None]]:
+        """Saml rækkerne, der skal skrives, og tøm bufferen. Kører på event-loopet (rører bufferen); selve skrivningen kan ske i en tråd."""
         self._refresh_config()
         for name, (ts, value) in list(self._pending.items()):
             interval = self._config.get(name, (10.0, False))[0]
@@ -131,22 +130,46 @@ class TrendRecorder:
                 if value is not None:
                     self._store(name, now, value)
         rows, self._buffer = self._buffer, []
-        try:
-            self.tdb.insert_many(rows)
-        except Exception:
-            # Læg rækkerne tilbage og prøv igen ved næste flush (kodeanalyse F3: de gik før tabt ved fx "database is
-            # locked"). Grænse, så en længere fejl ikke fylder hukommelsen — de ældste kasseres først.
-            keep = rows + self._buffer
-            if len(keep) > MAX_BUFFER_ROWS:
-                log.warning("Trend: databasen tager ikke imod data — kasserer %d ældste målinger", len(keep) - MAX_BUFFER_ROWS)
-                keep = keep[-MAX_BUFFER_ROWS:]
-            self._buffer = keep
-            raise
+        return rows
+
+    def _requeue(self, rows: list[tuple[str, float, float | None]]) -> None:
+        """Læg rækkerne tilbage og prøv igen ved næste flush (kodeanalyse F3: de gik før tabt ved fx "database is
+        locked"). Grænse, så en længere fejl ikke fylder hukommelsen — de ældste kasseres først. Kun på event-loopet."""
+        keep = rows + self._buffer
+        if len(keep) > MAX_BUFFER_ROWS:
+            log.warning("Trend: databasen tager ikke imod data — kasserer %d ældste målinger", len(keep) - MAX_BUFFER_ROWS)
+            keep = keep[-MAX_BUFFER_ROWS:]
+        self._buffer = keep
+
+    def _written(self, rows: list[tuple[str, float, float | None]]) -> None:
         if rows:
             self.rows_written += len(rows)
             self.flushes += 1
+
+    def flush(self, now: float | None = None, purge: bool = True) -> int:
+        """Gem bufferen (synkront: nedlukning og tests; run() skriver i en tråd). `purge=False`: oprydningen overlades til kalderen."""
+        now = time.time() if now is None else now
+        rows = self._collect(now)
+        try:
+            self.tdb.insert_many(rows)
+        except Exception:
+            self._requeue(rows)
+            raise
+        self._written(rows)
         if purge and self.purge_due(now):
             self.purge(now)
+        return len(rows)
+
+    async def flush_async(self, now: float | None = None) -> int:
+        """Som flush(purge=False), men skrivningen sker i en tråd: event-loopet venter aldrig på trend-databasens lås."""
+        now = time.time() if now is None else now
+        rows = self._collect(now)
+        try:
+            await asyncio.to_thread(self.tdb.insert_many, rows)
+        except BaseException:
+            self._requeue(rows)   # (også ved annullering: rækkerne ryger ikke tabt)
+            raise
+        self._written(rows)
         return len(rows)
 
     def purge_due(self, now: float) -> bool:
@@ -194,7 +217,7 @@ class TrendRecorder:
                     next_flush = time.monotonic() + self.flush_s
                     try:
                         now = time.time()
-                        self.flush(now, purge=False)
+                        await self.flush_async(now)
                         if self.purge_due(now):
                             # i en tråd: oprydningen må ikke stoppe polling og live-værdier (kodeanalyse F2)
                             await asyncio.to_thread(self.purge, now)

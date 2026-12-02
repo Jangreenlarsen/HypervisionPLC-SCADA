@@ -26,7 +26,8 @@ Pi 5 er altså **ikke et krav**. Profilen foreslås automatisk ud fra maskinen (
 | Post | Omtrent |
 |---|---|
 | Loft for hjælperens model (`llm_mem_mb`) | 9.000 MB |
-| Rest til styresystem, SCADA og filcache | ca. 6,7 GB |
+| Loft for SCADA-tjenesten (`MemoryMax=3G`, DRI-5; ingen `MemoryHigh`, som ville bremse på sidecache; `OOMScoreAdjust=-200`) | 3 GB |
+| Rest til styresystem og filcache | ca. 3,7 GB |
 
 Målt på demo-VM'en: 15,7 GB samlet og 10,3 GB tilgængelig under drift (2026-11-23).
 

@@ -44,8 +44,8 @@ Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil
 Som admin: **System › Opdatering**. **Upload** opdateringspakken (`scada-<version>-b<build>.tar`), tjek version og kontrolsum, og tryk **Installér og genstart**. Serveren tager backup og en databasekopi først, bygger den nye version ved siden af den kørende, skifter over og genstarter, og ruller selv tilbage (med den forrige versions biblioteker, og databasekopien, hvis skemaet er ændret), hvis den nye version ikke svarer inden for 4 minutter. Ved strømsvigt midt i en opdatering starter serveren næste gang på den forrige version. Kræver Debian 13 / Raspberry Pi OS trixie (Python 3.13); på Debian 12 afvises opdateringen, uden at noget ændres.
 
 ## Hvordan genstarter jeg serveren eller tjenesten?
-<!-- kilde: 13-system#m3-genstart sha:61355bab -->
-Som admin: nederst på **System › Konfiguration**, sektionen **Genstart**: **Genstart SCADA-tjenesten** (kun programmet) eller **Genstart maskinen** (hele maskinen, 1–2 minutter). Fra kommandolinjen: `sudo systemctl restart hypervisionplc-scada` eller `sudo reboot`.
+<!-- kilde: 13-system#m3-genstart sha:2678aec2 -->
+Som admin: nederst på **System › Konfiguration**, sektionen **Genstart**: **Genstart SCADA-tjenesten** (kun programmet) eller **Genstart maskinen** (hele maskinen, 1–2 minutter). Fra kommandolinjen: `sudo systemctl restart hypervisionplc-scada` eller `sudo reboot`. Hænger eller dør tjenesten, genstarter systemd den selv (watchdog efter 30 s; hukommelsesloft 3 GB).
 
 ## Disken er fuld — hvad gør jeg?
 <!-- kilde: 13-system#m3-fuld-disk-scada-maint sha:5d386e12 -->

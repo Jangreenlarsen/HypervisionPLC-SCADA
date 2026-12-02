@@ -125,6 +125,11 @@
         <div class="muted small">{health.disk ? `${fmtPercent(health.disk.used, health.disk.total)} brugt af ${fmtBytes(health.disk.total)}` : 'kan ikke aflæses'}</div></div>
       <div class="card"><div class="muted small">Hukommelse</div>
         <strong>{fmtBytes(health.host.mem_available)} ledig</strong><div class="muted small">af {fmtBytes(health.host.mem_total)}</div></div>
+      {#if health.process}
+        <div class="card"><div class="muted small">SCADA-tjenesten</div>
+          <strong>{fmtBytes(health.process.cgroup_current ?? health.process.rss)}</strong>
+          <div class="muted small">højst {fmtBytes(health.process.rss_peak)} (proces){health.process.cgroup_max != null ? `, loft ${fmtBytes(health.process.cgroup_max)}` : ''}</div></div>
+      {/if}
       <div class="card"><div class="muted small">CPU-temperatur</div>
         <strong>{health.host.cpu_temp_c === null ? '—' : `${health.host.cpu_temp_c.toFixed(0)} °C`}</strong>
         {#if health.host.load}<div class="muted small">belastning {health.host.load.map((x) => x.toFixed(2)).join(' / ')}</div>{/if}</div>

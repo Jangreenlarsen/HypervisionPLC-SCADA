@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..aio import wait_for
 from ..config import read_version
 from .auth import ADMIN, ENGINEER, VIEWER, audit
 from ..services.errors import ServiceError
 from ..services.plcs import PlcService
 from ..services.tags import TagService
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
+
+DEEP_DB_TIMEOUT_S = 2.0
+DEEP_LAG_MAX_S = 5.0       # 'hænger', ikke 'langsom' (Status har gul/rød for langsom)
+DEEP_LAG_WINDOW_S = 15.0
+DEEP_CACHE_S = 2.0
 
 
 class _Model(BaseModel):
@@ -112,8 +123,80 @@ def _tags(request: Request) -> TagService:
     return request.app.state.tag_service
 
 
-@router.get("/health")
-async def health(request: Request) -> dict[str, Any]:
+async def _deep_probe(request: Request) -> list[str]:
+    """Selve dybe tjek (DRI-5): fejlkoder. Kun SCADA selv — PLC-status tæller ikke. Detaljer logges af kalderen."""
+    state = request.app.state
+    failed: list[str] = []
+    details: list[str] = []
+
+    inflight: dict[str, asyncio.Future[Any]] | None = getattr(state, "deep_health_inflight", None)
+    if inflight is None:
+        inflight = state.deep_health_inflight = {}
+
+    async def probe(code: str, fn: Any) -> None:
+        # En tråd, der stadig hænger (fx på trend-låsen under en flytning), genbruges i stedet for at starte en ny: ellers kunne
+        # gentagne kald fylde trådpuljen, så al anden to_thread i appen går i stå.
+        fut = inflight.get(code)
+        if fut is not None and not fut.done():
+            failed.append(code)
+            details.append(f"{code}: forrige tjek svarer stadig ikke")
+            return
+        fut = inflight[code] = asyncio.ensure_future(asyncio.to_thread(fn))
+        try:
+            await wait_for(asyncio.shield(fut), timeout=DEEP_DB_TIMEOUT_S)
+        except Exception as exc:   # noqa: BLE001 — enhver fejl (også timeout) betyder "ikke sund"; kun koden går til klienten
+            failed.append(code)
+            details.append(f"{code}: {type(exc).__name__}: {exc}")
+
+    db = getattr(state, "manager", None) and state.manager.db
+    if db is not None:
+        await probe("db", lambda: db._query("SELECT 1"))
+    trend_db = getattr(state, "trend_db", None)
+    if trend_db is not None:
+        await probe("trends_db", trend_db.ping)
+    hs = getattr(state, "health_service", None)
+    lag = hs.lag_max(DEEP_LAG_WINDOW_S) if hs is not None else None
+    if lag is not None and lag >= DEEP_LAG_MAX_S:
+        failed.append("loop")
+        details.append(f"loop: event-loop-lag {lag:.1f} s seneste {DEEP_LAG_WINDOW_S:.0f} s")
+    for name, task in (getattr(state, "critical_tasks", None) or {}).items():
+        if task is not None and task.done():
+            failed.append(f"task:{name}")
+            exc = None if task.cancelled() else task.exception()
+            details.append(f"task:{name}: afsluttet ({'annulleret' if task.cancelled() else repr(exc)})")
+    state.deep_health_details = details
+    return failed
+
+
+async def _deep_failures(request: Request) -> list[str]:
+    """Dybt tjek med én probe ad gangen og 2 s cache: samtidige/hurtige kald deler resultatet (en overbelastet server må ikke også
+    belastes af helbredstjek). Logger kun, når resultatet skifter."""
+    state = request.app.state
+    lock: asyncio.Lock | None = getattr(state, "deep_health_lock", None)
+    if lock is None:
+        lock = state.deep_health_lock = asyncio.Lock()
+    async with lock:
+        cached = getattr(state, "deep_health_cache", None)
+        if cached is not None and time.monotonic() - cached[0] < DEEP_CACHE_S:
+            return list(cached[1])
+        failed = await _deep_probe(request)
+        previous = cached[1] if cached is not None else []
+        if failed != previous:
+            if failed:
+                log.warning("Dybt helbredstjek fejlede: %s", "; ".join(getattr(state, "deep_health_details", [])) or ",".join(failed))
+            elif cached is not None:
+                log.info("Dybt helbredstjek er i orden igen")
+        state.deep_health_cache = (time.monotonic(), failed)
+        return list(failed)
+
+
+@router.get("/health", response_model=None)
+async def health(request: Request, deep: bool = False) -> Any:
+    """Uden `deep`: liveness som altid. `deep=1`: tjekker database, trend-database, event-loop og kritiske opgaver; 503 + koder ved fejl."""
+    if deep:
+        failed = await _deep_failures(request)
+        if failed:
+            return JSONResponse({"status": "degraded", **read_version(), "failed": failed}, status_code=503)
     return {"status": "ok", **read_version(), "source_url": request.app.state.settings.source_url}
 
 

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .backup_targets import expected_interval_h
+from .. import sdnotify
 from ..config import read_version
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ BACKUP_WARN_FACTOR = 1.5                      # ældre end 1,5 × backup-interva
 DB_WARN_S = 0.2
 THROTTLE_RECENT_S = 300.0
 BACKUP_GRACE_S = 600.0                        # første automatiske backup tages 5 min efter start (backup.py)
+CGROUP_WARN_FRAC = 0.75                       # af cgroup'ens MemoryMax (deploy/hypervisionplc-scada.service)
+LAG_LOG_ERROR_S = 5.0                         # lag så langt, at det logges som fejl (watchdog-grænsen er 30 s)
 CERT_WARN_DAYS, CERT_ERROR_DAYS = 21, 7   # certifikatets levetid (Let's Encrypt fornyes ved 30 dage; gul/rød er en fornyelse, der er stoppet)
 
 # Raspberry Pi `get_throttled`: bit 0 undervoltage, 1 frekvens begrænset, 2 throttlet, 3 blød temperaturgrænse;
@@ -91,6 +94,63 @@ def read_time_sync() -> bool | None:
         val = None
     _time_cache = (now, val)
     return val
+
+
+def parse_rss(text: str) -> dict[str, int] | None:
+    """VmRSS/VmHWM (kB i /proc/<pid>/status) → {"rss": bytes, "rss_peak": bytes}. None hvis VmRSS ikke findes."""
+    vals: dict[str, int] = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        if key in ("VmRSS", "VmHWM"):
+            try:
+                vals[key] = int(rest.split()[0]) * 1024
+            except (ValueError, IndexError):
+                pass
+    if "VmRSS" not in vals:
+        return None
+    return {"rss": vals["VmRSS"], "rss_peak": vals.get("VmHWM", vals["VmRSS"])}
+
+
+def _read_int(path: Path) -> int | None:
+    """Et heltal fra en cgroup-fil; None hvis filen mangler eller indeholder "max" (intet loft)."""
+    try:
+        text = path.read_text().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def read_cgroup(proc_cgroup: Path = Path("/proc/self/cgroup"), root: Path = Path("/sys/fs/cgroup")) -> dict[str, int | None]:
+    """Tjenestens egen cgroup (cgroup v2): hukommelsesforbrug, loft (MemoryMax) og antal OOM-drab. Alt None hvis det ikke kan læses."""
+    out: dict[str, int | None] = {"cgroup_current": None, "cgroup_max": None, "oom_kills": None}
+    try:
+        rel = next((line[3:] for line in proc_cgroup.read_text().splitlines() if line.startswith("0::")), None)
+    except OSError:
+        return out
+    if rel is None:
+        return out
+    base = root / rel.strip().lstrip("/")
+    out["cgroup_current"] = _read_int(base / "memory.current")
+    out["cgroup_max"] = _read_int(base / "memory.max")
+    try:
+        for line in (base / "memory.events").read_text().splitlines():
+            key, _, val = line.partition(" ")
+            if key == "oom_kill" and val.strip().isdigit():
+                out["oom_kills"] = int(val)
+    except OSError:
+        pass
+    return out
+
+
+def read_process_memory() -> dict[str, int | None] | None:
+    """SCADA-processens hukommelse: RSS/peak og cgroup'ens tal. None på Windows (ingen /proc)."""
+    try:
+        rss = parse_rss(Path("/proc/self/status").read_text())
+    except OSError:
+        return None
+    if rss is None:
+        return None
+    return {**rss, **read_cgroup()}
 
 
 def read_host(state_dir: Path | None = None) -> dict[str, Any]:
@@ -226,6 +286,14 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     elif host.get("time_sync") is False:
         problems.append(_problem("warn", "host", "Uret er ikke synkroniseret med en tidsserver (NTP) — tidspunkter i alarmer, trends og "
                                                  "audit kan være forkerte. Tjek netværk og tidsserver (System › Konfiguration).", "time"))
+    proc = d.get("process") or {}
+    cur, cap = proc.get("cgroup_current"), proc.get("cgroup_max")
+    if cur is not None and cap and cur > cap * CGROUP_WARN_FRAC:
+        problems.append(_problem("warn", "server", f"SCADA-tjenesten bruger meget hukommelse ({cur / 1e6:.0f} MB af loftet på {cap / 1e6:.0f} MB) "
+                                                   "— når den loftet, genstarter systemet tjenesten", "rss"))
+    if (proc.get("oom_kills") or 0) > 0:
+        n = proc["oom_kills"]
+        problems.append(_problem("warn", "server", f"SCADA er blevet genstartet pga. hukommelsesloftet {n} gang{'e' if n != 1 else ''}", "oom"))
     thr = host.get("throttled")
     if thr:
         if thr["now"]:
@@ -276,17 +344,27 @@ class HealthService:
         self.ws_clients = 0
         self._lag: deque[tuple[float, float]] = deque(maxlen=240)   # (tid, lag i s) — ca. 2 min ved 0,5 s
         self.lag_last = 0.0
+        self.watchdog_s: float | None = None   # sat af lifespan, når systemd's watchdog er slået til (sdnotify.enable_watchdog)
 
     # ------------------------------------------------------------- løbende målinger
 
     async def run_lag_probe(self, interval: float = 0.5) -> None:
         """Måler hvor meget en simpel `sleep` overskrider sin tid: det er tiden event-loopet var optaget af andet."""
         last = time.monotonic()
+        last_ping = 0.0
         while True:
             await asyncio.sleep(interval)
             now = time.monotonic()
-            self.record_lag(max(0.0, now - last - interval), now)
+            lag = max(0.0, now - last - interval)
+            self.record_lag(lag, now)
             last = now
+            if lag >= LAG_LOG_ERROR_S:
+                log.error("Event-loopet var optaget i %.1f s uden at svare (event-loop-lag)", lag)
+            # systemd-watchdog (DRI-5): pinget fra proben, så et hængende event-loop udløser genstart af tjenesten
+            wd = self.watchdog_s
+            if wd is not None and now - last_ping >= sdnotify.ping_interval(wd):
+                sdnotify.notify("WATCHDOG=1")
+                last_ping = now
 
     def record_lag(self, lag: float, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
@@ -368,6 +446,7 @@ class HealthService:
             "disk": self._disk(state.settings.data_dir), "host": read_host(state.settings.net_state_dir),
             "backup": self._backup(state),
             "tls": read_tls(state.settings.net_state_dir),
+            "process": read_process_memory(),
         }
 
     @staticmethod

@@ -41,6 +41,11 @@ class TrendDatabase:
             for row in self._conn.execute("SELECT id, name FROM trend_tags"):
                 self._ids[row[1]] = row[0]
 
+    def ping(self) -> None:
+        """`SELECT 1` (dybt helbredstjek, /api/health?deep=1). Kaster sqlite3.Error hvis databasen ikke svarer."""
+        with self._lock:
+            self._conn.execute("SELECT 1").fetchone()
+
     def relocate(self, new_path: Path) -> Path:
         """Flyt databasen til en anden fil/disk mens den kører: konsistent kopi (SQLites backup-API) under låsen, kontrol af
         kopien (quick_check + samme antal rækker), derefter skiftes forbindelsen. Den gamle fil omdøbes til `<navn>.moved`

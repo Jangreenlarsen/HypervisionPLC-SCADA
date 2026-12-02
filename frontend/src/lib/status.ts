@@ -17,6 +17,8 @@ export interface Health {
   disk: { total: number; used: number; free: number } | null;
   host: { mem_total: number | null; mem_available: number | null; load: number[] | null; cpu_temp_c: number | null;
           throttled: { now: string[]; past: string[] } | null; time_sync?: boolean | null };
+  /** SCADA-tjenestens hukommelse: processens RSS og cgroup'ens forbrug/loft/OOM-drab (kun Linux; None hvor det ikke kan læses) */
+  process?: { rss: number; rss_peak: number; cgroup_current: number | null; cgroup_max: number | null; oom_kills: number | null } | null;
   trends: { db_bytes: number | null; rows: number; flushes: number; rows_per_day: number | null };
   backup: { interval_h: number; count: number; last_age_s: number | null };
   tls: Tls | null;

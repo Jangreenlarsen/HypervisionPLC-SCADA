@@ -4,9 +4,16 @@ Description=HypervisionPLC SCADA
 # uden tidsserver uden tidsgrænse — lad være (SCADA venter selv højst 5 min på uret, clock.py)
 After=network-online.target time-sync.target
 Wants=network-online.target
+# Aldrig opgive at genstarte (ellers stopper systemd efter 5 starter på 10 s); pausen mellem forsøg vokser i stedet (RestartSteps)
+StartLimitIntervalSec=0
 
 [Service]
+# simple (som før): enheden kræver intet af koden, så en tilbagerulning til en ældre version virker. NotifyAccess=main giver koden
+# $NOTIFY_SOCKET: den slår selv systemd's watchdog til (WATCHDOG_USEC=30 s) og pinger fra event-loop-proben (app/sdnotify.py, DRI-5).
+# Overstyringen nulstilles ved genstart, så en gammel version uden ping aldrig dræbes. Hænger event-loopet i 30 s: SIGABRT + genstart.
 Type=simple
+NotifyAccess=main
+TimeoutStopSec=45
 User=scada
 Group=scada
 WorkingDirectory=/opt/hypervisionplc-scada/backend
@@ -14,6 +21,13 @@ EnvironmentFile=/etc/hypervisionplc-scada.env
 ExecStart=/opt/hypervisionplc-scada/venv/bin/python -m app
 Restart=always
 RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=60
+
+# Hukommelse: hårdt loft (kun SCADA dræbes, ikke hele maskinen). Ingen MemoryHigh: den ville bremse tjenesten på sidecache ved store
+# hentninger (LLM-modeller). SCADA vælges sidst af OOM-dræberen.
+MemoryMax=3G
+OOMScoreAdjust=-200
 
 # Hærdning: kun data-mappen er skrivbar
 NoNewPrivileges=true
