@@ -44,6 +44,7 @@ Faseplan og detaljer: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.md#4-
 - [ ] planned P3 — **Kapacitetsmåling på Pi 4/VM: tags, brugere, opdateringsrate** (opgave NY-11; fund -; kriterier F6).
 - [ ] planned P3 — **Lokal/fjern-spærring for hele anlægget** (opgave NY-12; fund -; kriterier C6).
 - [ ] planned P3 — **Sprogvalg (dansk/engelsk)** (opgave NY-13; fund -; kriterier G5).
+- [ ] planned P2 — **Hover-info på tegningens symboler (kan slås til/fra)** (ønske fra Jan 2026-12-02; opgave NY-14). Når musen holdes over et bundet symbol på Overview, vises en lille boks med de relevante oplysninger: symbolets navn/forklaring, bundne tags (navn, beskrivelse, live-værdi med enhed og kvalitet/alder), PLC, aktive alarmer på tagget og om det kan betjenes (og hvorfor ikke, fx passiv visning eller manglende rettighed). Kun læsning — betjening sker stadig ved klik. Slås til/fra under Opsætning (standard: til for tekniker/admin, fra for operatør, så driftbilledet holdes roligt), evt. med en hurtigknap i Overview; valget huskes pr. bruger. Ingen tag-data ud over hvad brugeren i forvejen må se (respekterer scope). Berøringsskærm/driftpanel: langt tryk eller slået fra. Afklares ved planlægning: præcist indhold, placering så boksen ikke dækker det udpegede, forsinkelse (ca. 300-500 ms).
 
 ### Udført og ældre
 
