@@ -34,6 +34,19 @@ describe('plcChip', () => {
     expect(c.label).toBe('Ingen forbindelse');
     expect(c.title).toContain('PLC A');
   });
+  it('serverens begrundelse for en afvist live-forbindelse vises i titlen', () => {
+    expect(plcChip({}, false, 'For mange åbne live-forbindelser').title).toContain('Serveren: For mange åbne live-forbindelser');
+    expect(plcChip({}, false).title).not.toContain('Serveren:');
+  });
+  it('en PLC uden fejltekst (begrænset bruger) vises uden tankestreg', () => {
+    expect(plcChip({ a: plc('error', 'A', '') }, true).title).toBe('A: fejl');
+  });
+  it('ingen synlige PLC\'er efter svar fra serveren er en neutral tekst, ikke "henter" for evigt', () => {
+    const c = plcChip({}, true, null, true);
+    expect(c.label).toBe('PLC –');
+    expect(c.title).toContain('Ingen PLC-status');
+    expect(plcChip({}, true, null, false).title).toBe('Henter PLC-status …');
+  });
   it('ingen PLC\'er endnu = henter', () => {
     expect(plcChip({}, true).level).toBe('pending');
     expect(plcChip(null, true).level).toBe('pending');

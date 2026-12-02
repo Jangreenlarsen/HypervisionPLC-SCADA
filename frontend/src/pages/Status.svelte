@@ -26,6 +26,7 @@
   });
   onDestroy(() => clearInterval(timer));
 
+  const wsRejected = $derived(Object.values(health?.ws_rejected ?? {}).reduce((a, b) => a + b, 0));
   const rate = (r: number | null) => (r === null ? '—' : `${r.toFixed(1)} kald/s`);
   const plcBadge = (p: Health['plcs'][number]): string =>
     p.state === 'ok' ? (p.partial.length ? 'warn' : 'ok') : p.state === 'error' ? 'error' : 'unknown';
@@ -87,7 +88,7 @@
         <strong>{fmtMs(health.loop.lag_max_s)}</strong><div class="muted small">nu {fmtMs(health.loop.lag_last_s)} · højt = serveren var optaget</div></div>
       <div class="card"><div class="muted small">Database</div>
         <strong>{health.db.ok ? fmtMs(health.db.latency_s) : 'svarer ikke'}</strong>{#if health.db.error}<div class="small">{health.db.error}</div>{/if}</div>
-      <div class="card"><div class="muted small">Live-forbindelser</div><strong>{health.ws_clients}</strong><div class="muted small">åbne sider (WebSocket)</div></div>
+      <div class="card"><div class="muted small">Live-forbindelser</div><strong>{health.ws_clients}</strong><div class="muted small">åbne sider (WebSocket){#if wsRejected > 0} · {wsRejected} afvist siden start (origin {health.ws_rejected?.origin ?? 0}, loft {health.ws_rejected?.limit ?? 0}, for hurtigt {health.ws_rejected?.rate ?? 0}){/if}</div></div>
       <div class="card"><div class="muted small">Alarmer</div>
         <strong>{health.alarms.active} aktive</strong><div class="muted small">{health.alarms.unacked} ukvitterede · {health.alarms.high} høj prioritet</div></div>
       <div class="card"><div class="muted small">Trend-historik</div>

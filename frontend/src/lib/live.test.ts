@@ -87,6 +87,80 @@ describe('LiveClient', () => {
     c.close();
   });
 
+  it.each([4403, 4429, 1008])('afvist med vilje (kode %i): ingen hurtig genforbindelse, men lang ventetid og en synlig årsag (SIK-7)', (code) => {
+    const calls: Array<string | null | undefined> = [];
+    const c = new LiveClient(() => {}, (_p, _ok, err) => calls.push(err));
+    const first = FakeWs.last;
+    first.open();
+    first.msg({ type: 'error', error: 'For mange åbne live-forbindelser for din bruger (højst 10) — luk nogle faner' });
+    first.readyState = 3;                                  // lukket (vagten rører kun åbne forbindelser)
+    first.onclose!({ code });
+    expect(c.lastError).toBeTruthy();
+    expect(calls.at(-1)).toBe(c.lastError);                // årsagen sendes med til statuslytteren
+    vi.advanceTimersByTime(30000);                         // hurtig backoff (1-15 s) ville allerede have forbundet igen
+    expect(FakeWs.last).toBe(first);
+    vi.advanceTimersByTime(31000);                         // først efter ca. et minut
+    const second = FakeWs.last;
+    expect(second).not.toBe(first);
+    second.open();
+    second.msg({ type: 'snapshot', values: {} });          // et vellykket forsøg nulstiller afvisningen og fejlen
+    expect(c.connected).toBe(true);
+    expect(c.lastError).toBeNull();
+    second.onclose!({ code: 1006 });
+    vi.advanceTimersByTime(1100);                          // almindeligt tab: hurtig genforbindelse igen
+    expect(FakeWs.last).not.toBe(second);
+    c.close();
+  });
+
+  it('subscribe: uændret tag-sæt (også i anden rækkefølge) sendes ikke igen, og hurtige ændringer samles til én besked', () => {
+    const c = new LiveClient(() => {});
+    const ws = FakeWs.last;
+    ws.open();
+    c.subscribe(['A', 'B']);
+    vi.advanceTimersByTime(300);
+    expect(ws.sent.length).toBe(2);                        // åbning (tom) + A,B
+    c.subscribe(['B', 'A', 'A']);                          // samme sæt
+    vi.advanceTimersByTime(1000);
+    expect(ws.sent.length).toBe(2);
+    for (const tag of ['C', 'D', 'E', 'F']) {              // en byge (fx tastetryk i editoren)
+      c.subscribe(['A', 'B', tag]);
+      vi.advanceTimersByTime(50);
+    }
+    expect(ws.sent.length).toBe(2);                        // intet sendt midt i byge
+    vi.advanceTimersByTime(300);
+    expect(ws.sent.length).toBe(3);
+    expect(JSON.parse(ws.sent[2])).toEqual({ type: 'subscribe', tags: ['A', 'B', 'F'] });   // kun den seneste
+    c.close();
+  });
+
+  it('subscribe før forbindelsen er åben sendes straks ved åbning, og kun én gang', () => {
+    const c = new LiveClient(() => {});
+    const ws = FakeWs.last;
+    c.subscribe(['X']);
+    ws.open();
+    vi.advanceTimersByTime(1000);
+    expect(ws.sent).toEqual([JSON.stringify({ type: 'subscribe', tags: ['X'] })]);
+    c.close();
+  });
+
+  it('plcsKnown sættes først, når serveren har sendt PLC-status (også en tom)', () => {
+    const calls: Array<boolean | undefined> = [];
+    const c = new LiveClient(() => {}, (_p, _ok, _e, known) => calls.push(known));
+    FakeWs.last.open();
+    expect(c.plcsKnown).toBe(false);
+    FakeWs.last.msg({ type: 'plcs', plcs: {} });
+    expect(c.plcsKnown).toBe(true);
+    expect(calls.at(-1)).toBe(true);
+    c.close();
+  });
+
+  it('4403 uden forudgående besked giver en standardtekst', () => {
+    const c = new LiveClient(() => {});
+    FakeWs.last.onclose!({ code: 4403 });
+    expect(c.lastError).toContain('afvist');
+    c.close();
+  });
+
   it('forældet-tidspunktet sættes kun, når der har været data', () => {
     const c = new LiveClient(() => {});
     FakeWs.last.onclose!({ code: 1006 });                  // aldrig forbundet

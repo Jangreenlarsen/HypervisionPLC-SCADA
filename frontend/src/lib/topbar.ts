@@ -36,7 +36,7 @@ const STATE_TXT: Record<string, string> = {
 };
 
 /** Samlet status for PLC'erne fra live-strømmen + forbindelsen til SCADA-serveren. */
-export function plcChip(plcs: Record<string, PlcSummary> | null | undefined, connected: boolean): PlcChip {
+export function plcChip(plcs: Record<string, PlcSummary> | null | undefined, connected: boolean, serverError?: string | null, plcsKnown = false): PlcChip {
   const entries = Object.entries(plcs ?? {});
   const lines = entries.map(([key, p]) => {
     const name = (p?.name || '').trim() || key;
@@ -46,9 +46,13 @@ export function plcChip(plcs: Record<string, PlcSummary> | null | undefined, con
   });
   if (!connected) {
     return { label: 'Ingen forbindelse', level: 'error',
-      title: ['Forbindelsen til SCADA-serveren er afbrudt — værdierne er ikke opdaterede.', ...lines].join('\n') };
+      title: ['Forbindelsen til SCADA-serveren er afbrudt — værdierne er ikke opdaterede.', ...(serverError ? [`Serveren: ${serverError}`] : []), ...lines].join('\n') };
   }
-  if (!entries.length) return { label: 'PLC …', level: 'pending', title: 'Henter PLC-status …' };
+  if (!entries.length) {
+    // Serveren har svaret, men der er ingen PLC at vise (en begrænset bruger, hvis tegninger ikke bruger nogen): neutral tekst, ikke "henter" for evigt
+    if (plcsKnown) return { label: 'PLC –', level: 'pending', title: 'Ingen PLC-status at vise for din bruger.' };
+    return { label: 'PLC …', level: 'pending', title: 'Henter PLC-status …' };
+  }
   let ok = 0, error = 0, warn = 0, pending = 0;
   for (const [, p] of entries) {
     const s = p?.state ?? '';

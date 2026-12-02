@@ -64,8 +64,11 @@
 
   const saveTarget = () => act(async () => {
     const body = targetBody(form);
-    if (editing) await patch(`/api/backup/targets/${editing}`, body);
-    else await post('/api/backup/targets', body);
+    if (editing) {
+      const res = await patch<{ password_cleared?: boolean }>(`/api/backup/targets/${editing}`, body);
+      // SIK-5: ny server/adresse uden ny adgangskode → serveren har slettet den gemte
+      if (res?.password_cleared) msg = 'Adgangskoden er slettet, fordi serveren/adressen er ændret (eller certifikatkontrollen slået fra) — indtast den igen (rediger destinationen).';
+    } else await post('/api/backup/targets', body);
     showForm = false; editing = null;
   });
 

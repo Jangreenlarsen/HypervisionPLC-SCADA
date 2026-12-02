@@ -358,6 +358,8 @@ class HealthService:
     def __init__(self) -> None:
         self.started = time.time()
         self.ws_clients = 0
+        self.ws_per_user: dict[str, int] = {}       # åbne live-forbindelser pr. bruger (loft MAX_WS_PER_USER, SIK-7)
+        self.ws_rejected: dict[str, int] = {"origin": 0, "limit": 0, "rate": 0}   # afviste live-forbindelser/-beskeder siden start
         self._lag: deque[tuple[float, float]] = deque(maxlen=240)   # (tid, lag i s) — ca. 2 min ved 0,5 s
         self.lag_last = 0.0
         self.watchdog_s: float | None = None   # sat af lifespan, når systemd's watchdog er slået til (sdnotify.enable_watchdog)
@@ -425,7 +427,7 @@ class HealthService:
             "version": read_version(), "plcs": plcs,
             "db_integrity": getattr(state, "db_integrity", None),       # quick_check ved opstart (DRI-1)
             "loop": {"lag_last_s": round(self.lag_last, 4), "lag_max_s": self.lag_max(lag_window_s)},
-            "ws_clients": self.ws_clients, "alarms": state.alarm_service.summary(None),
+            "ws_clients": self.ws_clients, "ws_rejected": dict(self.ws_rejected), "alarms": state.alarm_service.summary(None),
             "trends": self._trends(state),
             "integration": (svc.metrics() if (svc := getattr(state, "integration_service", None)) else None),
             "backup_targets": bs.metrics() if (bs := getattr(state, "backup_scheduler", None)) else None,

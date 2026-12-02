@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, Request, Response, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import HTTPConnection
 
 from .. import clientip
 from ..services.auth import DEVICE_COOKIE_TTL_S, AuthService, CurrentUser, role_at_least
@@ -22,7 +23,7 @@ def _auth(request: Request) -> AuthService:
     return request.app.state.auth_service
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: HTTPConnection) -> str:
     """Klientens adresse — til login-låsning, audit, integrationsnøglers `ip_allow` og hastighedsgrænser. ALTID denne funktion,
     aldrig `request.client.host` (det er proxyens adresse bag nginx). Headers (X-Real-IP, X-Forwarded-For) bruges kun, når
     forbindelsen kommer fra en betroet proxy (SCADA_TRUSTED_PROXIES / System › Konfiguration) — se app/clientip.py."""
@@ -35,9 +36,9 @@ def require(role: str, *, allow_password_change: bool = False) -> Callable[[Requ
     """Afhængighed: kræver login med mindst `role`. Rollen tjekkes i backend — UI'et skjuler blot knapper."""
 
     def dependency(request: Request) -> CurrentUser:
-        user = _auth(request).session_user(request.cookies.get(COOKIE))
+        user, capped = _auth(request).session_lookup(request.cookies.get(COOKIE))
         if user is None:
-            raise ServiceError(401, "Du er ikke logget ind")
+            raise ServiceError(401, "Sessionen er udløbet — log ind igen" if capped else "Du er ikke logget ind")
         if user.must_change_password and not allow_password_change:
             raise ServiceError(403, "Du skal skifte din adgangskode før du kan fortsætte")
         if not role_at_least(user.role, role):
@@ -61,7 +62,13 @@ ADMIN = Depends(require("admin"))
 
 
 def websocket_user(ws: WebSocket) -> CurrentUser | None:
-    user = ws.app.state.auth_service.session_user(ws.cookies.get(COOKIE))
+    """Brugeren bag WebSocket-forbindelsens session. Forbindelsen fornyer IKKE sessionen (SIK-6) — ellers holder en åben fane
+    den i live for evigt — undtagen for rollen `panel` (kiosk/vægskærm, som kun har WebSocket-trafik)."""
+    auth = ws.app.state.auth_service
+    token = ws.cookies.get(COOKIE)
+    user = auth.session_user(token, renew=False)
+    if user is not None and user.role == "panel":
+        user = auth.session_user(token)
     if user is None or user.must_change_password:
         return None
     return user

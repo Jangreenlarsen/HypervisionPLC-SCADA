@@ -2,7 +2,8 @@
 
 - Adgangskoder: scrypt (stdlib) med tilfældigt salt pr. bruger.
 - Sessioner: tilfældigt token i en HttpOnly-cookie; kun SHA-256 af tokenet gemmes i DB.
-  Glidende udløb (fornyes ved brug).
+  Glidende udløb (fornyes ved brug af REST-API'et; en åben WebSocket fornyer ikke, undtagen for `panel`) med et absolut loft
+  fra login pr. rolle (SIK-6: engineer/admin 12 t, viewer/operator 24 t, panel intet; 0 = intet loft).
 - Roller (stigende): viewer < operator < engineer < admin. Håndhæves i backend.
 - Viewer/operatør kan begrænses til udvalgte tegninger (`scoped`); se services/scope.py.
 - Sidste aktive admin kan hverken slettes, nedgraderes eller deaktiveres
@@ -68,6 +69,9 @@ MAX_TRACKED = 5000
 # Højst så mange adgangskode-tjek (scrypt) ad gangen; de køres i en tråd, men begrænses, så en byge ikke æder CPU'en
 VERIFY_CONCURRENCY = 2
 VERIFY_WAIT_S = 15
+# Tokens afvist af det absolutte sessionsloft (SIK-6) huskes så længe, så parallelle kald får samme besked
+CAPPED_MEMORY_S = 600
+MAX_CAPPED = 1000
 
 
 def hash_password(password: str) -> str:
@@ -129,8 +133,13 @@ def check_password_rules(password: Any, username: str = "") -> str:
 
 
 class AuthService:
-    def __init__(self, db: Database, data_dir: Path, *, session_ttl_s: float = 8 * 3600, secrets_store: Any = None):
+    def __init__(self, db: Database, data_dir: Path, *, session_ttl_s: float = 8 * 3600, secrets_store: Any = None,
+                 session_max_s_privileged: float = 12 * 3600, session_max_s: float = 24 * 3600):
         self.db = db
+        # Absolut levetid fra login (SIK-6; 0 = intet loft): teknikere/admin og betjeningen; panel har aldrig et loft
+        self.session_max_s_privileged = session_max_s_privileged if session_max_s_privileged >= 0 else 12 * 3600
+        self.session_max_s = session_max_s if session_max_s >= 0 else 24 * 3600
+        self._capped: dict[str, float] = {}      # token-hash → tidspunkt for afvisning på grund af loftet (se _remember_capped)
         self.data_dir = data_dir
         self._secrets = secrets_store           # SecretStore (secrets.json, git-ignoreret): nøglen til enheds-cookien
         self._device_key_cache: bytes | None = None
@@ -340,7 +349,11 @@ class AuthService:
             self._user_fails.pop(ukey, None)
         token = secrets.token_urlsafe(32)
         self.db.purge_expired_sessions(now)
-        self.db.insert_session(_token_hash(token), user["username"], now + self.session_ttl_s, ip)
+        expires = now + self.session_ttl_s
+        cap = self.max_session_s(user["role"])
+        if cap > 0:
+            expires = min(expires, now + cap)
+        self.db.insert_session(_token_hash(token), user["username"], expires, ip)
         log.info("Login: '%s' (%s) fra %s", user["username"], user["role"], ip)
         return token, CurrentUser(user["username"], user["role"], user["must_change_password"], _token_hash(token),
                                   self._scope(user))
@@ -349,20 +362,57 @@ class AuthService:
         if token:
             self.db.delete_session(_token_hash(token))
 
-    def session_user(self, token: str | None) -> CurrentUser | None:
+    def max_session_s(self, role: str) -> float:
+        """Absolut sessionslevetid for rollen i sekunder (SIK-6); 0 = intet loft. `panel` (driftpanelet) har aldrig et loft."""
+        if role == "panel":
+            return 0.0
+        if role_at_least(role, "engineer"):
+            return self.session_max_s_privileged
+        return self.session_max_s
+
+    def session_user(self, token: str | None, *, renew: bool = True) -> CurrentUser | None:
+        """Brugeren bag sessionen, eller None. `renew=False` tjekker kun (fornyer ikke det glidende udløb) — bruges af
+        WebSocket, så en åben fane ikke holder en session i live for evigt (SIK-6)."""
+        return self.session_lookup(token, renew=renew)[0]
+
+    def session_lookup(self, token: str | None, *, renew: bool = True) -> tuple[CurrentUser | None, bool]:
+        """(bruger, udløbet_af_absolut_loft). Det andet felt er kun sandt, når sessionen netop er afvist, fordi
+        rollens absolutte levetid er nået — så 401-svaret kan sige det."""
         if not token:
-            return None
+            return None, False
         th = _token_hash(token)
-        session = self.db.get_session(th)
         now = time.time()
+        if th in self._capped:
+            return None, now - self._capped[th] < CAPPED_MEMORY_S
+        session = self.db.get_session(th)
         if session is None or session["expires_at"] < now:
-            return None
+            return None, False
         user = self.db.get_user(session["username"])
         if user is None or user["disabled"]:
-            return None
-        if session["expires_at"] - now < self.session_ttl_s - 60:  # forny højst én gang i minuttet
-            self.db.touch_session(th, now + self.session_ttl_s)
-        return CurrentUser(user["username"], user["role"], user["must_change_password"], th, self._scope(user))
+            return None, False
+        cap = self.max_session_s(user["role"])
+        created = min(float(session["created_at"]), now)     # et ur, der er gået tilbage, må ikke forlænge loftet
+        if cap > 0 and now - created >= cap:
+            self.db.delete_session(th)
+            self._remember_capped(th, now)
+            log.info("Sessionen for '%s' (%s) er udløbet: den absolutte levetid på %g t er nået", user["username"], user["role"], cap / 3600)
+            return None, True
+        if renew:
+            new_expiry = now + self.session_ttl_s
+            if cap > 0:
+                new_expiry = min(new_expiry, created + cap)       # fornyelsen skubber aldrig udløbet forbi loftet
+            if new_expiry - session["expires_at"] > 60:           # forny højst én gang i minuttet
+                self.db.touch_session(th, new_expiry)
+        return CurrentUser(user["username"], user["role"], user["must_change_password"], th, self._scope(user)), False
+
+    def _remember_capped(self, token_hash: str, now: float) -> None:
+        """Husk et token, der er afvist af det absolutte loft, en stund — så parallelle kald og WebSocket får samme besked
+        (sessionen er slettet, og ellers ville de næste kald kun se 'ikke logget ind'). Begrænset og selvoprydende."""
+        if len(self._capped) >= MAX_CAPPED:
+            self._capped = {h: t for h, t in self._capped.items() if now - t < CAPPED_MEMORY_S}
+            if len(self._capped) >= MAX_CAPPED:
+                self._capped.clear()
+        self._capped[token_hash] = now
 
     def _scope(self, user: dict[str, Any]) -> frozenset[str] | None:
         if user["role"] not in SCOPABLE_ROLES or not user.get("scoped"):

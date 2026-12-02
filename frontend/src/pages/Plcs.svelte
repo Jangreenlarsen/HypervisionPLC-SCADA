@@ -41,10 +41,12 @@
   }
 
   async function update(p: Plc, body: Record<string, unknown>): Promise<void> {
-    error = '';
+    error = info = '';
     try {
-      await patch(`/api/plcs/${encodeURIComponent(p.key)}`, body);
+      const res = await patch<{ password_cleared?: boolean }>(`/api/plcs/${encodeURIComponent(p.key)}`, body);
       pw[p.key] = '';
+      // SIK-5: ny adresse uden ny adgangskode → serveren har slettet den gemte (den hørte til den gamle adresse)
+      if (res?.password_cleared) info = `Adgangskoden til ${p.name} er slettet, fordi adressen er ændret (eller certifikatkontrollen slået fra) — indtast den igen.`;
       await refresh();
     } catch (e) {
       error = (e as Error).message;

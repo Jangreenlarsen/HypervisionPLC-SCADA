@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
 from ..plc.errors import PlcError
+from .endpoint import url_endpoint
 from .errors import ServiceError
 from .manager import PlcManager
 from .tagsource import PLC_KEY_RE, ST_TYPE_MAP
 
+log = logging.getLogger(__name__)
 CONNECTION_FIELDS = {"base_url", "username", "enabled", "sse_enabled", "verify_tls"}
 
 
@@ -91,7 +94,8 @@ class PlcService:
         return self.get(key)
 
     async def update(self, key: str, data: dict[str, Any]) -> dict[str, Any]:
-        if self.db.get_plc(key) is None:
+        current = self.db.get_plc(key)
+        if current is None:
             raise ServiceError(404, f"PLC '{key}' findes ikke")
         changes: dict[str, Any] = {}
         if data.get("name") is not None:
@@ -106,12 +110,24 @@ class PlcService:
         password = data.get("password")
         if password is not None:
             password = _check_password(password)
+        # SIK-5: ny modpart (skema, vært eller port) uden ny adgangskode → den gemte adgangskode slettes, så den ikke sendes til en anden server
+        moved = "base_url" in changes and url_endpoint(changes["base_url"]) != url_endpoint(current["base_url"])
+        weakened = bool(current["verify_tls"]) and changes.get("verify_tls") is False     # certifikatkontrollen slås fra
+        cleared = password is None and (moved or weakened) and self.secrets.has_plc_password(key)
         self.db.update_plc(key, changes)
         if password is not None:
             self.secrets.set_plc_password(key, password)
+        elif cleared:
+            self.secrets.delete_plc_password(key)
+            log.warning("PLC '%s': %s uden ny adgangskode — den gemte adgangskode er slettet", key,
+                        "adressen er ændret fra %s://%s:%s til %s://%s:%s" % (*url_endpoint(current["base_url"]), *url_endpoint(changes["base_url"]))
+                        if moved else "certifikatkontrollen (verify_tls) er slået fra")
         if password is not None or CONNECTION_FIELDS & changes.keys():
             await self.manager.reload_plc(key)
-        return self.get(key)
+        result = self.get(key)
+        if cleared:
+            result["password_cleared"] = True      # til audit og PLC-formularen ("indtast adgangskoden igen")
+        return result
 
     async def delete(self, key: str) -> None:
         if self.db.get_plc(key) is None:

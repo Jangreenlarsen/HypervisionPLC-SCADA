@@ -197,6 +197,8 @@ async def update_target(target_id: str, request: Request) -> dict[str, Any]:
     detail = _audit_target(t)
     if isinstance(body, dict) and (body.get("password") or body.get("clear_password")):
         detail["password"] = "ændret"
+    if t.get("password_cleared"):
+        detail["password_cleared"] = True
     audit(request, "backup.target.update", target_id, detail)
     return t
 

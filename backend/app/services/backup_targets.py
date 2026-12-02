@@ -33,6 +33,7 @@ from typing import Any
 import httpx
 
 from . import sysconfig
+from .endpoint import host_endpoint, url_endpoint
 from .errors import ServiceError
 from .schedule_engine import TZ
 from ..aio import wait_for
@@ -203,6 +204,19 @@ def validate_target(body: Any, current: dict[str, Any] | None = None) -> dict[st
         if not isinstance(export, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}:/[A-Za-z0-9._/-]{0,200}$", export) or ".." in export:
             raise _bad("NFS-eksporten skal skrives som vært:/sti (fx nas.local:/volume1/backup)")
     return t
+
+
+def counterparty(t: dict[str, Any]) -> tuple[Any, ...]:
+    """Hvem destinationens adgangskode/token sendes til (SIK-5): metode (fx ftps → ftp: samme vært, men en anden protokol), vært og
+    port, adressen (https), share og export. Ændres noget af det, må den gemte hemmelighed ikke følge med. Navn, mappe, brugernavn
+    og øvrige indstillinger hører ikke til modparten (men se `weakened`)."""
+    return (t.get("method"), host_endpoint(t.get("host"), t.get("port")), url_endpoint(t.get("url")),
+            str(t.get("share") or "").lower(), str(t.get("export") or "").lower())
+
+
+def weakened(cur: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Certifikatkontrollen slås fra (verify_tls sand → falsk): en gemt adgangskode må så ikke sendes til en server, der ikke bevises ægte."""
+    return bool(cur.get("verify_tls")) and not new.get("verify_tls")
 
 
 def _is_ip(s: str) -> bool:
@@ -662,9 +676,19 @@ class BackupScheduler:
             raise ServiceError(409, "Der findes allerede en destination med det navn")
         if any(cur.get(k) != t.get(k) for k in ("host", "port")):
             t["host_key"] = None                                   # anden server → værtsnøglen skal godkendes igen
-        self._apply_secret(target_id, body if isinstance(body, dict) else {})
+        sent = body if isinstance(body, dict) else {}
+        # SIK-5: ny modpart uden ny adgangskode/token → den gemte slettes (SSH-nøglen er klientens egen og bliver)
+        cleared = (not sent.get("password") and (counterparty(cur) != counterparty(t) or weakened(cur, t))
+                   and self.secrets.get_secret(SECRET_SECTION, f"{target_id}.password") is not None)
+        if cleared:
+            self.secrets.delete_secret(SECRET_SECTION, f"{target_id}.password")
+            log.warning("Backup-destination '%s': serveren/adressen er ændret uden ny adgangskode — den gemte adgangskode er slettet", t["name"])
+        self._apply_secret(target_id, sent)
         self._save_targets([t if x["id"] == target_id else x for x in targets])
-        return self.public(t)
+        result = self.public(t)
+        if cleared:
+            result["password_cleared"] = True
+        return result
 
     def delete(self, target_id: str) -> None:
         with self._cfg_lock:

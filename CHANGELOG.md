@@ -4,6 +4,13 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.35.0 build 0485] — 2026-12-03 — Bølge 5a sikkerhed: absolut sessionslevetid, sikker live-forbindelse, adgangskode følger ikke en ny modpart (SIK-5/6/7)
+
+- **SIK-6**: absolut sessionslevetid — tekniker/admin 12 t (`SCADA_SESSION_MAX_HOURS_PRIVILEGED`), læser/operatør 24 t (`SCADA_SESSION_MAX_HOURS`), driftpanel intet loft; 0 = intet loft. Fornyelsen kappes ved loftet, WebSocket fornyer ikke sessionen (undtagen driftpanel), 401 siger "Sessionen er udløbet". Ur der går tilbage klemmes. `app/config.py`, `services/auth.py`, `api/auth.py`, `main.py`.
+- **SIK-7**: `/ws/live` tjekker Origin (accept → fejl → 4403, intet data), højst 10 forbindelser pr. session (4429), subscribe-byger samles (10 pr. 10 s), flood > 60 → 1008; `plcs` uden fejltekst under tekniker og kun PLC'er i brugerens scope. Tællere `scada_ws_rejected_total{reason}` og på Status. Klienten sender kun ændrede tag-sæt (250 ms samling) og venter 60 s efter en afvisning. `api/origin.py` (ny), `api/live_ws.py`, `services/health.py`, `metrics.py`, `frontend/src/lib/live.ts`, `topbar.ts`, `App.svelte`, `Overview.svelte`, `Status.svelte`.
+- **SIK-5**: gemt adgangskode slettes, når PLC-adresse (skema/vært/port), backupmål (metode/vært/port/share/url), SMTP-vært eller webhook-modpart ændres uden ny værdi, og når certifikatkontrollen slås fra — også ved restore af PLC'er. Svar og audit viser `password_cleared`. `services/endpoint.py` (ny), `plcs.py`, `backup_targets.py`, `notifier.py`, `backup.py`, `api/routes.py`, `api/backup.py`, `api/notifications.py`, UI-sider Plcs/BackupTargets/Notifications/Backup.
+- Tests: `test_session_cap.py`, `test_live_ws_security.py`, `test_secret_counterparty.py`, `live.test.ts`, `topbar.test.ts`. Manual: 01-kom-i-gang, 05-plcer-og-tags, 13-system.
+
 ## [6.34.1 build 0484] — 2026-12-02 — Opdateringshjælperen rydder en udpakket pakke efter en dræbt kørsel
 
 En hjælper, der blev dræbt (strømsvigt, kill) efter udpakning, efterlod `work.*` i `/var/lib/hypervisionplc-scada-update` for altid (fyldte disken, og CI-OTA-testens trin 19 tolkede den som en afvist pakke, der var pakket ud — Release v6.34.0 fejlede derfor). Hjælperen fjerner nu gamle `work.*`-mapper ved start (kun én kører ad gangen). `deploy/apply-update.sh`.

@@ -2,6 +2,12 @@
 
 ---
 
+## v6.35.0 — 2026-12-03 — Sessioner med fast udløb og sikrere live-forbindelse
+
+- **Du logges ud efter en fast tid**, også selv om fanen står åben: tekniker og admin efter 12 timer, operatør og læser efter 24 timer. Driftpanelet (rollen *Driftpanel*) logges aldrig ud — brug den til vægskærme. En fane, der kun viser live-data, holder ikke længere sessionen i live. **Ved opgraderingen logges sessioner, der allerede er ældre end grænsen, ud med det samme.**
+- **Live-forbindelsen afviser andre sider** og har et loft over åbne forbindelser pr. login (ca. 5-10 faner). Operatører og læsere ser ikke længere PLC'ernes tekniske fejltekster, og brugere med begrænset tegningsadgang ser kun deres egne PLC'er.
+- **Ændrer du adressen på en PLC, et backupmål, SMTP-serveren eller webhooken** (eller slår certifikatkontrollen fra) uden at skrive en ny adgangskode, slettes den gemte adgangskode, så den ikke sendes til en ny server. Indtast den igen; siden siger det.
+
 ## v6.34.1 — 2026-12-02 — Oprydning efter en afbrudt opdatering
 
 - En opdatering, der blev afbrudt midt i (strømsvigt), kunne efterlade en udpakket kopi af pakken på disken. Den ryddes nu op ved næste opdatering.

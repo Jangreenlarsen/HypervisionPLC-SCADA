@@ -13,14 +13,13 @@ import threading
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
-from urllib.parse import urlsplit
-
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import sdnotify
 from .api.errors import install_error_handlers
+from .api.origin import origin_matches_host
 from .api.alarms import router as alarms_router
 from .api.auth import router as auth_router
 from .api.backup import router as backup_router
@@ -103,24 +102,6 @@ from .storage.secrets import SecretStore
 log = logging.getLogger("scada")
 
 
-def origin_matches_host(origin: str, host: str) -> bool:
-    """Samme side? Værtsnavnet skal passe; porten sammenlignes kun, når `Host` har en (nginx sendte før `$host`
-    uden port, så en side på en ikke-standardport blev afvist). Skemaet og porten i en forskellig Origin uden
-    port i Host er dækket af SameSite=Strict på sessionen."""
-    try:
-        parts = urlsplit(origin)
-        h = urlsplit("//" + host)
-        o_port, h_port = parts.port, h.port
-    except ValueError:
-        return False
-    o_host, h_host = (parts.hostname or "").lower(), (h.hostname or "").lower()
-    if not o_host or o_host != h_host:
-        return False
-    if h_port is None:
-        return True
-    return (o_port or (443 if parts.scheme == "https" else 80)) == h_port
-
-
 def create_app(settings: Settings | None = None, transport_factory: TransportFactory | None = None) -> FastAPI:
     settings = settings or Settings()
     sysconfig.apply_overrides(settings)   # gemte trend-indstillinger (System › Konfiguration) overstyrer miljøvariablerne
@@ -141,7 +122,9 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         # farligere end at melde det; gendan selv en backup). None = endnu ikke tjekket.
         app.state.db_integrity = None
         secrets = SecretStore(settings.secrets_path)
-        auth = AuthService(db, settings.data_dir, session_ttl_s=settings.session_hours * 3600, secrets_store=secrets)
+        auth = AuthService(db, settings.data_dir, session_ttl_s=settings.session_hours * 3600, secrets_store=secrets,
+                           session_max_s_privileged=settings.session_max_hours_privileged * 3600,
+                           session_max_s=settings.session_max_hours * 3600)
         auth.bootstrap(settings.admin_password)
         app.state.auth_service = auth
         app.state.secrets = secrets

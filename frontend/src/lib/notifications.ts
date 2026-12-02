@@ -13,6 +13,17 @@ export interface Delivery { ts: number; channel: 'webhook' | 'email'; ok: boolea
 export interface NotifyState {
   config: NotifyConfig; deliveries: Delivery[]; queued: number; sent: Record<string, number>; failed: Record<string, number>;
   dropped: number; failing: Record<string, string>;
+  /** Hemmeligheder serveren har slettet, fordi adressen/serveren er ændret uden ny værdi (SIK-5): webhook_token, smtp_password. */
+  secrets_cleared?: string[];
+}
+
+const CLEARED_TEXT: Record<string, string> = { webhook_token: 'webhook-token', smtp_password: 'SMTP-adgangskoden' };
+
+/** Besked til brugeren om slettede hemmeligheder, eller '' hvis ingen. */
+export function clearedMessage(cleared: string[] | undefined): string {
+  if (!cleared?.length) return '';
+  const names = cleared.map((c) => CLEARED_TEXT[c] ?? c).join(' og ');
+  return `Gemt — men ${names} er slettet, fordi adressen/serveren er ændret. Indtast ${cleared.length > 1 ? 'dem' : 'den'} igen.`;
 }
 export interface TestResults { results: Record<string, { ok: boolean; attempts: number; error: string }> }
 
