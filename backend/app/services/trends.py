@@ -21,6 +21,7 @@ from .clock import WAITING_STATES, Clock
 from .live_cache import LiveValue
 from .manager import PlcManager
 from ..aio import wait_for
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -221,8 +222,9 @@ class TrendRecorder:
                         if self.purge_due(now):
                             # i en tråd: oprydningen må ikke stoppe polling og live-værdier (kodeanalyse F2)
                             await asyncio.to_thread(self.purge, now)
+                        log_throttle.ok("trends.flush", log, "Trend: gem samples")
                     except Exception:
-                        log.exception("Trend: kunne ikke gemme samples")
+                        log_throttle.error("trends.flush", "Trend: kunne ikke gemme samples", exc_info=True, logger=log)
         finally:
             self.manager.cache.unsubscribe(queue)
             try:

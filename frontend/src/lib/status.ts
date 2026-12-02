@@ -21,6 +21,8 @@ export interface Health {
   process?: { rss: number; rss_peak: number; cgroup_current: number | null; cgroup_max: number | null; oom_kills: number | null } | null;
   trends: { db_bytes: number | null; rows: number; flushes: number; rows_per_day: number | null };
   backup: { interval_h: number; count: number; last_age_s: number | null };
+  /** Seneste oprydning (DRI-3): halvfærdige filer ved opstart og beskårne tegningsversioner */
+  cleanup?: { at: number; freed_bytes: number; files: number; versions: number } | null;
   tls: Tls | null;
   assist?: { asks?: number; requests: number; errors: number; busy: number; waiting: number; last_ms: number } | null;
   /** Simulatoren (v6.5.0): antal simuleringer, seneste beregningstid, fejl */

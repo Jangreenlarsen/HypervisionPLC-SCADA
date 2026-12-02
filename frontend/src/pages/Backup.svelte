@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api, get, post } from '../lib/api';
   import BackupTargets from '../lib/BackupTargets.svelte';
+  import { readBackupText, restoreErrorText } from '../lib/backupFile';
 
   interface ServerFile { name: string; size: number; created: number; kind: string }
   interface Summary { created: string; created_by: string; app_version: string; plcs: number; tags: number; drawings: number; versions: number; bindings: number }
@@ -9,7 +10,7 @@
 
   let files = $state<ServerFile[]>([]);
   let error = $state('');
-  let pending = $state<{ data: unknown; summary: Summary; filename: string } | null>(null);
+  let pending = $state<{ data: unknown; raw: File | null; summary: Summary; filename: string } | null>(null);
   let confirmed = $state(false);
   let busy = $state(false);
   let result = $state<Result | null>(null);
@@ -55,9 +56,9 @@
     }
     let data: any;
     try {
-      data = JSON.parse(await file.text());
-    } catch {
-      error = 'Filen er ikke gyldig JSON';
+      data = JSON.parse(await readBackupText(file));
+    } catch (e) {
+      error = e instanceof SyntaxError ? 'Filen er ikke gyldig JSON' : (e as Error).message;
       return;
     }
     if (data?.format !== 'hypervisionplc-scada-backup') {
@@ -65,8 +66,10 @@
       return;
     }
     const len = (x: unknown) => (Array.isArray(x) ? x.length : 0);
+    const gz = new Uint8Array(await file.slice(0, 2).arrayBuffer());
     pending = {
       data,
+      raw: gz[0] === 0x1f && gz[1] === 0x8b ? file : null,   // gzip sendes som den er (udpakningen her er kun til visning/kontrol)
       filename: file.name,
       summary: {
         created: data.created ?? '?', created_by: data.created_by ?? '?', app_version: data.app_version ?? '?',
@@ -82,11 +85,12 @@
     busy = true;
     error = '';
     try {
-      result = await post<Result>('/api/backup/restore', pending.data);
+      result = await post<Result>('/api/backup/restore', pending.raw ?? pending.data);
       pending = null;
       await refresh();
     } catch (e) {
-      error = (e as Error).message; // serverens liste over valideringsfejl vises som den er
+      // nginx' 413 er en HTML-side: vis en dansk tekst; ellers vises serverens liste over valideringsfejl som den er
+      error = restoreErrorText(e);
     } finally {
       busy = false;
     }
@@ -117,7 +121,7 @@
     Gendannelse <strong>erstatter</strong> alle nuværende PLC-forbindelser, tags, tegninger og bindinger.
     Brugere bevares. Der gemmes automatisk en backup af den nuværende tilstand først.
   </p>
-  <input type="file" accept=".json,application/json" onchange={(e) => choose((e.currentTarget as HTMLInputElement).files?.[0])} />
+  <input type="file" accept=".json,.gz,application/json,application/gzip" onchange={(e) => choose((e.currentTarget as HTMLInputElement).files?.[0])} />
 
   {#if pending}
     <div class="notice">

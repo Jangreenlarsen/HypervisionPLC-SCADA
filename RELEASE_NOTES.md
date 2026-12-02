@@ -2,6 +2,14 @@
 
 ---
 
+## v6.32.0 — 2026-12-02 — Backups fylder en tiendedel og fylder ikke disken
+
+- **Backups på serveren gemmes komprimeret** (`.json.gz`), typisk en tiendedel af størrelsen. Gendannelse tager både de nye `.json.gz` og de gamle `.json`. NB: v6.31.0 og ældre kan ikke læse `.json.gz` — pak filen ud først, hvis du går tilbage.
+- **Der tjekkes plads før hver backup.** Er der ikke plads, springes den over, og Status viser det med rødt. En opdatering afvises hellere end at køre uden backup.
+- **Efterladte midlertidige filer ryddes op** ved opstart, også en gammel kopi af en flyttet trend-database (efter 7 dage).
+- **Tegninger beholder de 50 nyeste versioner** og altid den aktive. Ældre versioner slettes automatisk; der tages en backup før første gang.
+- **En fejl, der gentager sig, fylder ikke længere loggen**: den logges første gang og derefter højst hvert 10. minut med antal.
+
 ## v6.31.0 — 2026-12-02 — SCADA-tjenesten retter sig selv
 
 - **Hænger serveren**, genstartes den automatisk inden for ca. 30 sekunder (systemd-watchdog). Før kunne den stå og ikke svare, indtil nogen opdagede det.

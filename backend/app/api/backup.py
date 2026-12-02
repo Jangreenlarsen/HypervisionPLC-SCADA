@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
 from ..services.auth import CurrentUser
-from ..services.backup import MAX_RESTORE_BYTES, BackupService
+from ..services.backup import MAX_RESTORE_BYTES, BackupService, read_backup_json
 from ..services.errors import ServiceError
 from .auth import ADMIN, audit, client_ip, require
 
@@ -45,10 +45,9 @@ async def restore(request: Request, user: CurrentUser = Depends(require("admin")
     raw = await request.body()
     if len(raw) > MAX_RESTORE_BYTES:
         raise ServiceError(413, f"Backup-filen er for stor (max {MAX_RESTORE_BYTES // 1024 // 1024} MB)")
-    try:
-        backup = json.loads(raw)
-    except ValueError:
-        raise ServiceError(400, "Filen er ikke gyldig JSON") from None
+    # .json eller .json.gz (kendes på de to første bytes); gzip udpakkes i bidder med loft mod komprimeringsbomber
+    backup = await asyncio.to_thread(read_backup_json, raw)
+    del raw
     try:
         result = await _svc(request).restore(backup, user.username)
     except ServiceError as exc:

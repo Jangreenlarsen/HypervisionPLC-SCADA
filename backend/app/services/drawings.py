@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 import unicodedata
 from typing import Any
 
+from ..logthrottle import log_throttle
 from ..storage.db import Database
 from ..storage.files import DrawingFiles
 from .bindings import CLICK_TYPES, WRITE_CLICKS, BindingError, auto_binding, binding_tags, validate_binding
@@ -37,7 +40,9 @@ def _report(result: Any) -> dict[str, Any]:
     }
 
 
-CACHE_MAX = 256    # gemte beregninger (tegninger / kombinationer af tegninger) — ved flere tømmes de og bygges op igen
+KEEP_VERSIONS = 50                  # beskæring (DRI-3): de nyeste versioner pr. tegning (+ den aktive, uanset alder)
+PRUNE_DONE_KEY = "version_prune_done"   # meta: sat når den første beskæring er sket (backup taget først)
+CACHE_MAX = 256   # gemte beregninger (tegninger / kombinationer af tegninger) — ved flere tømmes de og bygges op igen
 
 
 class DrawingService:
@@ -47,6 +52,9 @@ class DrawingService:
         self.cache = cache
         self._eff: dict[str, tuple[tuple[Any, ...], list[dict[str, Any]]]] = {}   # gemte effektive bindinger pr. tegning
         self.cache_stats = {"hits": 0, "misses": 0}
+        self.keep_versions = KEEP_VERSIONS
+        self.backups: Any = None                      # BackupService (sættes af main.py): backup før første beskæring
+        self._prune_lock = threading.Lock()
 
     # ------------------------------------------------------------- tegninger
 
@@ -132,8 +140,10 @@ class DrawingService:
         result = self._sanitize(svg)
         meta = {"size": len(result.svg.encode()), "width": result.width, "height": result.height, "comment": comment}
         # DB'en tildeler versionsnummeret atomisk; filen skrives derefter under netop det nummer.
-        version = self.db.add_drawing_version(drawing_id, None, meta, activate=activate)
-        self.files.write(drawing_id, version, result.svg)
+        with self.files.mutation_lock:        # ikke midt i en gendannelse (filer og rækker skiftes samlet)
+            version = self.db.add_drawing_version(drawing_id, None, meta, activate=activate)
+            self.files.write(drawing_id, version, result.svg)
+        pruned = self.prune_versions(drawing_id)
         ids = set(result.element_ids)
         orphans = sorted({b["element"] for b in self.db.list_bindings(drawing_id)} - ids)
         report = _report(result)
@@ -141,7 +151,43 @@ class DrawingService:
         # B4 (funktionsanalyse): også symboler sat op med guiden og gruppe-animationer, hvis element er væk
         report["orphaned_symbols"] = sorted(({r["element"] for r in self.db.list_symbol_configs(drawing_id)}
                                              | {r["element"] for r in self.db.list_group_anims(drawing_id)}) - ids)
-        return {"drawing": self.get(drawing_id), "version": version, "report": report}
+        return {"drawing": self.get(drawing_id), "version": version, "report": report, "pruned": pruned}
+
+    def prune_versions(self, drawing_id: str) -> list[int]:
+        """Beskær tegningens versioner til de `keep_versions` nyeste + den aktive (DRI-3). → slettede versionsnumre (tom = intet).
+        Aldrig den aktive. Rækkerne slettes i én transaktion, SVG-filerne først bagefter. Før den allerførste beskæring nogensinde
+        tages en backup; kan den ikke tages (fx for lidt plads), beskæres der ikke. Kaster aldrig (en fejl her må ikke vælte et gem)."""
+        try:
+            with self._prune_lock, self.files.mutation_lock:      # ikke samtidig med en gendannelse (DRI-3)
+                if not self.db.prunable_versions(drawing_id, self.keep_versions):
+                    return []
+                if self.db.get_meta(PRUNE_DONE_KEY) is None:
+                    if self.backups is None:
+                        return []
+                    name = self.backups.save_to_server("foer-versionsbeskaering", "system")
+                    self.db.set_meta(PRUNE_DONE_KEY, str(time.time()))
+                    log.warning("Beskæring af tegningsversioner: backup taget før første beskæring (%s)", name)
+                victims = self.db.prune_versions(drawing_id, self.keep_versions)
+                if not victims:
+                    return []
+                freed = self.files.delete_versions(drawing_id, victims)
+                log.info("Tegning %s: %d gamle versioner beskåret (%s), %d bytes frigjort", drawing_id, len(victims),
+                         ", ".join(f"v{v}" for v in victims[:20]) + (" …" if len(victims) > 20 else ""), freed)
+                if self.backups is not None:
+                    self.backups.note_cleanup(freed, 0, len(victims))
+                return victims
+        except Exception as exc:  # noqa: BLE001 — beskæringen er en ekstra oprydning
+            log_throttle.error(f"drawings.prune.{drawing_id}", "Beskæring af versioner af %s fejlede: %s", drawing_id, exc, exc_info=True, logger=log)
+            return []
+
+    def prune_all(self) -> dict[str, list[int]]:
+        """Beskær alle tegninger (ved opstart, i en tråd). → tegning → slettede versioner (kun dem med noget slettet)."""
+        out: dict[str, list[int]] = {}
+        for d in self.db.list_drawings():
+            victims = self.prune_versions(d["id"])
+            if victims:
+                out[d["id"]] = victims
+        return out
 
     def _sanitize(self, svg: str) -> Any:
         try:
@@ -161,7 +207,8 @@ class DrawingService:
         self._require(drawing_id)
         if version not in {v["version"] for v in self.db.list_versions(drawing_id)}:
             raise ServiceError(404, f"Version {version} findes ikke for '{drawing_id}'")
-        self.db.set_active_version(drawing_id, version)
+        if not self.db.set_active_version(drawing_id, version):
+            raise ServiceError(404, f"Version {version} findes ikke for '{drawing_id}' (kan være beskåret)")
         return self.get(drawing_id)
 
     def usage(self, drawing_id: str, allowed: set[str] | None = None) -> dict[str, Any]:
@@ -203,6 +250,8 @@ class DrawingService:
         drawing = self._require(drawing_id)
         v = version if version is not None else drawing["active_version"]
         text = self.files.read(drawing_id, v)
+        if text is None and version is not None and version not in {x["version"] for x in self.db.list_versions(drawing_id)}:
+            raise ServiceError(404, f"Version {version} findes ikke for '{drawing_id}' (kan være beskåret)")
         if text is None:
             raise ServiceError(404, f"SVG-filen for '{drawing_id}' version {v} mangler på disken")
         return text

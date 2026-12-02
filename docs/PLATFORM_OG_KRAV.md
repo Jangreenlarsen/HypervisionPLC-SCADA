@@ -46,7 +46,8 @@ Målt på demoen: 20,2 GB disk, 7,8 GB brugt (styresystem, SCADA, data og instal
 | Opdateringspakke (OTA) | ca. 40 MB (inkl. ca. 20 MB hjul til x86_64 og aarch64) | `scada-<version>-b<build>.tar` |
 | Programversioner (DRI-1) | 2 versioner à skønsvis 150-250 MB (kode + venv) i `/opt/hypervisionplc-scada-releases`, under en opdatering 3 | `deploy/install.sh` |
 | Databasekopi fra før seneste opdatering | som `scada.db` | `/var/lib/hypervisionplc-scada-update/` |
-| Sikkerhedskopier | 7 automatiske + 2 trend-kopier, ældre slettes | `backend/app/services/backup.py` |
+| Sikkerhedskopier | 7 automatiske + 2 trend-kopier, ældre slettes. Projekt-backups er gzip (`.json.gz`, ca. 10-15 % af den ukomprimerede størrelse; fra ca. 400 MB til nogle få MB for 7 stk.); trend-kopierne er `.db.gz`. Før hver backup kræves filens forventede størrelse (mindst 50 MB; trend: databasen × 1,2) **plus 200 MB** ledigt (DRI-3) | `backend/app/services/backup.py` |
+| Tegningsversioner | de 50 nyeste pr. tegning + den aktive; ældre slettes automatisk (DRI-3) | `backend/app/services/drawings.py` |
 | Trends | 30 dages opbevaring (demo: 34 MB) | `backend/app/services/trends.py` |
 
 **Installation af en model:** `deploy/apply-llm.sh` kræver, ud over den uploadede pakke, plads til en kopi under udpakning, den gamle model, der først fjernes til sidst, og 1 GB luft. Efter uploadet skal der altså være ca. 11,5 GB fri for *Stor* (5,3 + 5,2 + 1) og ca. 6,5 GB for *Standard* (2,8 + 2,7 + 1); med selve pakken på disken er det samlet op til ca. 17 GB for *Stor* og ca. 9 GB for *Standard*. Med 30 GB disk og ca. 5-8 GB i brug er der plads til at skifte model, men ikke til at have *alle* modeller liggende ved siden af hinanden, hvis den ledige plads skal holde sig over advarselsgrænsen.

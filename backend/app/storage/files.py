@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 
 _SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
@@ -13,6 +14,9 @@ _SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 class DrawingFiles:
     def __init__(self, root: Path):
         self.root = root
+        # Fælles lås for ændringer, der skifter eller sletter filer og rækker samtidig: gendannelse (swap_in + replace_project) og
+        # beskæring af versioner tager den begge, så en beskæring aldrig rammer halvt gamle, halvt nye data
+        self.mutation_lock = threading.RLock()
         root.mkdir(parents=True, exist_ok=True)
 
     def _dir(self, drawing_id: str) -> Path:
@@ -41,6 +45,22 @@ class DrawingFiles:
 
     def delete(self, drawing_id: str) -> None:
         shutil.rmtree(self._dir(drawing_id), ignore_errors=True)
+
+    def delete_versions(self, drawing_id: str, versions: list[int]) -> int:
+        """Slet enkelte versioners SVG-filer (efter at rækkerne er slettet). → bytes frigjort. Fejl på én fil stopper ikke de andre."""
+        freed = 0
+        d = self._dir(drawing_id)
+        for v in versions:
+            for p in (d / f"v{int(v)}.svg", d / f"v{int(v)}.svg.tmp"):
+                try:
+                    if p.is_symlink() or not p.is_file():
+                        continue
+                    size = p.stat().st_size
+                    p.unlink()
+                    freed += size
+                except OSError:
+                    pass       # filen forbliver som forældreløs; den tilhører ingen række og skader ikke
+        return freed
 
     # ---------------------------------------------------- backup/restore
 

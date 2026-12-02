@@ -256,6 +256,7 @@
         <button class="primary" disabled={!versionFile || busy} onclick={uploadVersion}>Upload ny version</button>
       </div>
     {/if}
+    <p class="muted small">Ældre end de 50 nyeste versioner slettes automatisk (den aktive bevares).</p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Version</th><th>Kommentar</th><th>Størrelse</th><th>Uploadet</th><th></th></tr></thead>

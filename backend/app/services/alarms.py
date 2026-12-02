@@ -38,6 +38,7 @@ from .live_cache import LiveValue
 from .manager import PlcManager
 from .schedule_engine import TZ
 from ..aio import wait_for
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -175,8 +176,9 @@ class AlarmService:
                     pass
                 try:
                     self.evaluate()
+                    log_throttle.ok("alarms.evaluate", log, "Alarmevaluering")
                 except Exception:
-                    log.exception("Fejl i alarmevaluering")
+                    log_throttle.error("alarms.evaluate", "Fejl i alarmevaluering", exc_info=True, logger=log)
         finally:
             self.manager.cache.unsubscribe(queue)
 
@@ -244,7 +246,7 @@ class AlarmService:
             try:
                 conds, frozen_extra = provider(now)
             except Exception:
-                log.exception("Fejl i alarmkilde")
+                log_throttle.error(f"alarms.provider.{getattr(provider, '__qualname__', type(provider).__name__)}", "Fejl i alarmkilde", exc_info=True, logger=log)
                 continue
             for c in conds:
                 desired[c.key] = c

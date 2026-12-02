@@ -36,6 +36,7 @@ from . import sysconfig
 from .errors import ServiceError
 from .schedule_engine import TZ
 from ..aio import wait_for
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ RETRY_DELAYS_S = (10.0, 30.0)                       # to genforsøg pr. destinat
 FAIL_ALARM_AFTER = 2                                # fejl i træk → problem på Status (og SYS-alarm)
 STARTUP_DELAY_S = 300.0                             # en kørsel, der er gået glip af (slukket), tages 5 min efter opstart
 NFS_ROOT = Path("/mnt/hv-backup")
-OWN_FILE = re.compile(r"^(scada-auto-\d{8}-\d{6}\.json|trends-auto-\d{8}-\d{6}\.db\.gz)$")
+OWN_FILE = re.compile(r"^(scada-auto-\d{8}-\d{6}\.json(\.gz)?|trends-auto-\d{8}-\d{6}\.db\.gz)$")   # .json = fra før v6.32.0
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$")
 NAME_RE = re.compile(r"^[\w .,()æøåÆØÅ-]{2,48}$")
 PATH_RE = re.compile(r"^[\w ./()æøåÆØÅ-]{0,200}$")
@@ -788,16 +789,20 @@ class BackupScheduler:
         try:
             name = await asyncio.to_thread(self.backup.save_to_server, "auto", "system")
             files["config"] = self.backup.backup_dir / name
+            log_throttle.ok("backup.auto.config", log, "Automatisk backup")
         except Exception as exc:  # noqa: BLE001
             local_error = f"Konfiguration: {exc}"
-            log.exception("Automatisk backup fejlede")
+            if not (isinstance(exc, ServiceError) and exc.status == 507):     # manglende plads er allerede logget (én gang) og vist på Status
+                log_throttle.error("backup.auto.config", "Automatisk backup fejlede", exc_info=True, logger=log)
         if self.backup.trend_db is not None and self.backup.trend_keep > 0:
             try:
                 name = await asyncio.to_thread(self.backup.save_trend_snapshot)
                 files["trends"] = self.backup.backup_dir / name
+                log_throttle.ok("backup.auto.trends", log, "Automatisk backup af trend-historik")
             except Exception as exc:  # noqa: BLE001
                 local_error = (local_error + "; " if local_error else "") + f"Historik: {exc}"
-                log.exception("Automatisk backup af trend-historik fejlede")
+                if not (isinstance(exc, ServiceError) and exc.status == 507):
+                    log_throttle.error("backup.auto.trends", "Automatisk backup af trend-historik fejlede", exc_info=True, logger=log)
         try:   # en ulæselig indstillingsfil må ikke stoppe afsendelsen af en backup, der allerede er lavet
             sysconfig.save_section(self.data_dir, STATE_SECTION, {"last_run": time.time()})
         except Exception as exc:  # noqa: BLE001
@@ -922,4 +927,4 @@ class BackupScheduler:
             except ServiceError:
                 pass
             except Exception:  # noqa: BLE001
-                log.exception("Backup-kørslen fejlede")
+                log_throttle.error("backup.run", "Backup-kørslen fejlede", exc_info=True, logger=log)

@@ -825,8 +825,41 @@ class Database:
         return version
 
     def set_active_version(self, drawing_id: str, version: int) -> bool:
-        return self._execute("UPDATE drawings SET active_version = ?, updated_at = ? WHERE id = ?",
-                             (version, time.time(), drawing_id)) > 0
+        # kun en version der findes (en samtidig beskæring må ikke efterlade en aktiv version uden række)
+        return self._execute("UPDATE drawings SET active_version = ?, updated_at = ? WHERE id = ? AND EXISTS "
+                             "(SELECT 1 FROM drawing_versions WHERE drawing_id = ? AND version = ?)",
+                             (version, time.time(), drawing_id, drawing_id, version)) > 0
+
+    @staticmethod
+    def _prune_victims(cur: Any, drawing_id: str, keep: int) -> list[int]:
+        """Versioner der kan beskæres: alle undtagen de `keep` nyeste og den aktive (stigende)."""
+        active = cur.execute("SELECT active_version FROM drawings WHERE id = ?", (drawing_id,)).fetchone()
+        if active is None:
+            return []
+        rows = cur.execute("SELECT version FROM drawing_versions WHERE drawing_id = ? ORDER BY version DESC", (drawing_id,)).fetchall()
+        newest = {int(r[0]) for r in rows[:max(keep, 1)]}
+        return sorted(int(r[0]) for r in rows if int(r[0]) not in newest and int(r[0]) != active[0])
+
+    def prunable_versions(self, drawing_id: str, keep: int) -> list[int]:
+        """Hvad `prune_versions` ville slette (kun læsning)."""
+        with self._lock:
+            return self._prune_victims(self._conn.cursor(), drawing_id, keep)
+
+    def prune_versions(self, drawing_id: str, keep: int) -> list[int]:
+        """Slet alle versioner undtagen de `keep` nyeste og den aktive — i ÉN transaktion. → de slettede versionsnumre.
+        Bindinger hører til tegningen (ikke til en version) og rammes ikke. SVG-filerne slettes af kalderen EFTER commit."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                victims = self._prune_victims(cur, drawing_id, keep)
+                for v in victims:
+                    cur.execute("DELETE FROM drawing_versions WHERE drawing_id = ? AND version = ?", (drawing_id, v))
+                cur.execute("COMMIT")
+            except Exception:
+                cur.execute("ROLLBACK")
+                raise
+        return victims
 
     def set_drawing_disabled(self, drawing_id: str, disabled: bool) -> bool:
         return self._execute("UPDATE drawings SET disabled = ?, updated_at = ? WHERE id = ?",

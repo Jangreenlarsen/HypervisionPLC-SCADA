@@ -185,8 +185,8 @@ class Maint:
         d = self.data / "backups"
         total = 0
         if d.is_dir():
-            for pattern in ("scada-*.json", "trends-auto-*.db.gz"):
-                files = sorted((p for p in d.glob(pattern) if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+            for patterns in (("scada-*.json", "scada-*.json.gz"), ("trends-auto-*.db.gz",)):   # .json = fra før v6.32.0
+                files = sorted((p for pattern in patterns for p in d.glob(pattern) if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
                 for p in files[max(0, keep):]:
                     total += self._remove(p)
         if moved:

@@ -70,7 +70,7 @@ from .services.backup import BackupService
 from .services.backup_targets import BackupScheduler
 from .services.tls_admin import TlsAdmin
 from .services.operate import OperateService
-from .services.drawings import DrawingService
+from .services.drawings import KEEP_VERSIONS, DrawingService
 from .services.scope import ScopeService
 from .services.drawing_activity import suspended_tags
 from .services.symbol_groups import SymbolGroupService
@@ -178,6 +178,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         app.state.backup_service = BackupService(manager, drawing_files, settings.data_dir / "backups",
                                                  keep=max(1, settings.backup_keep),
                                                  trend_keep=max(0, settings.trend_backup_keep))
+        app.state.drawing_service.backups = app.state.backup_service   # backup før første beskæring af tegningsversioner (DRI-3)
         app.state.update_service = UpdateService(settings.data_dir, app.state.backup_service, state_dir=settings.update_state_dir)
         app.state.github_releases = GitHubReleases(settings.update_repo)
         app.state.network_service = NetworkService(settings.data_dir, settings.net_state_dir)
@@ -284,8 +285,20 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         # og ville vente på et langt tjek af en stor database. Resultatet sættes som ét attribut-skift (læses af HealthService).
         def integrity_check() -> None:
             app.state.db_integrity = check_db_integrity(settings.db_path)
+        # Oprydning ved opstart (DRI-3), også i en tråd: halvfærdige filer efter nedbrud/strømsvigt og gamle tegningsversioner
+        def housekeeping() -> None:
+            try:
+                app.state.backup_service.cleanup_stale(settings.data_dir, trend_path, trend_fallback=bool(trend_warning))
+            except Exception:
+                log.exception("Oprydning af halvfærdige filer fejlede")
+            try:
+                for did, versions in app.state.drawing_service.prune_all().items():
+                    app.state.audit_service.record("system", "", "drawing.prune", did, {"versions": versions, "kept": KEEP_VERSIONS})
+            except Exception:
+                log.exception("Beskæring af tegningsversioner ved opstart fejlede")
         if settings.start_runtimes:              # (ikke i tests, der ikke starter baggrundsopgaverne)
             threading.Thread(target=integrity_check, name="db-quick-check", daemon=True).start()
+            threading.Thread(target=housekeeping, name="housekeeping", daemon=True).start()
         # Kritiske opgaver til /api/health?deep=1 (DRI-5): en død opgave = tjenesten er ikke sund. Kun opgaver, der altid startes.
         app.state.critical_tasks = {"trends": trend_task, "alarms": alarm_task, "loop": lag_task}
         sdnotify.notify("READY=1")       # (harmløst under Type=simple)

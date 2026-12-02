@@ -23,6 +23,7 @@ from .errors import ServiceError
 from .schedule_engine import DAY_NAMES, TZ, changes, desired, parse_hhmm, program_from, week_segments
 from .tagsource import TagSourceError, parse_source
 from ..aio import wait_for
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 TICK_S = 15.0
@@ -325,8 +326,9 @@ class ScheduleService:
             try:
                 if not self.paused:
                     await self.tick()
+                log_throttle.ok("schedules.tick", log, "Ugeprogrammer")
             except Exception:
-                log.exception("Ugeprogrammer: gennemløb fejlede")
+                log_throttle.error("schedules.tick", "Ugeprogrammer: gennemløb fejlede", exc_info=True, logger=log)
             self._wake.clear()
             try:
                 await wait_for(self._wake.wait(), timeout=TICK_S)

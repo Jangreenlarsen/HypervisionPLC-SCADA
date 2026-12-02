@@ -109,7 +109,8 @@
       {/if}
       <div class="card"><div class="muted small">Seneste backup</div>
         <strong>{health.backup.last_age_s === null ? 'ingen' : `${fmtDuration(health.backup.last_age_s)} siden`}</strong>
-        <div class="muted small">{health.backup.interval_h > 0 ? `automatisk hver ${health.backup.interval_h}. time · ${health.backup.count} gemt` : 'automatisk backup er slået fra'}</div></div>
+        <div class="muted small">{health.backup.interval_h > 0 ? `automatisk hver ${health.backup.interval_h}. time · ${health.backup.count} gemt` : 'automatisk backup er slået fra'}</div>
+        {#if health.cleanup}<div class="muted small">Seneste oprydning: {fmtBytes(health.cleanup.freed_bytes)} frigjort ({health.cleanup.files} filer, {health.cleanup.versions} tegningsversioner) · {new Date(health.cleanup.at * 1000).toLocaleString('da-DK')}</div>{/if}</div>
       {#if health.tls}
         {@const cert = certSummary(health.tls)}
         <div class="card"><div class="muted small">HTTPS-certifikat udløber om</div>

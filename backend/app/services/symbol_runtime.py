@@ -28,6 +28,7 @@ from .svg_sanitize import describe_element, index_svg
 from .flow_calc import FlowEngine
 from .symbols import PSEUDO_KINDS, logic_pseudo_tags, logic_results, pseudo_tag
 from ..aio import wait_for
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -283,11 +284,13 @@ class SymbolRuntime:
                     pass
                 try:
                     self.evaluate(flow=False)
+                    log_throttle.ok("symbols.evaluate", log, "Symbolberegning")
                 except Exception:
-                    log.exception("Fejl i symbolberegning")
+                    log_throttle.error("symbols.evaluate", "Fejl i symbolberegning", exc_info=True, logger=log)
                 try:
                     await self.flow.evaluate_async(self.symbols, self.states)
+                    log_throttle.ok("symbols.flow", log, "Flowberegningen")
                 except Exception:
-                    log.exception("Fejl i flowberegningen")
+                    log_throttle.error("symbols.flow", "Fejl i flowberegningen", exc_info=True, logger=log)
         finally:
             self.cache.unsubscribe(queue)

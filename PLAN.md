@@ -1,54 +1,67 @@
-# Plan: Selvhelende SCADA-tjeneste (DRI-5) — 2026-12-02 — godkendt af Jan 2026-12-02 (Pi 4 ikke afgørende: målet er VM med rigeligt RAM)
+# Plan: Disk og backup (DRI-3) — 2026-12-02 — godkendt af Jan 2026-12-02 (beskæring: behold 50 nyeste + aktiv)
 
-Kilde: `docs/ANALYSE_2026-11-29.md` bølge 4, DRI-5 (fund D-09, D-18, P-22; kriterier F1, F4). Ingen nye afhængigheder.
+Kilde: `docs/ANALYSE_2026-11-29.md` bølge 4, DRI-3 (fund D-06, D-07; BUGS P1 "Backup kan blive for stor …"). Ingen nye afhængigheder (gzip er stdlib).
 
-## Nuværende tilstand (verificeret)
+## Nuværende tilstand (verificeret, demoen 2026-12-02)
 
-- `deploy/hypervisionplc-scada.service`: `Type=simple`, `Restart=always`, `RestartSec=3`. Der er ingen watchdog, intet hukommelsesloft og ingen `TimeoutStopSec`. En event-loop, der hænger (fx i et blokerende kald), bliver aldrig genstartet. Tjenesten svarer så ikke, men systemd ser den som kørende.
-- `app/__main__.py`: `uvicorn.run(...)` kører uden `timeout_graceful_shutdown`. Åbne WebSockets kan få nedlukningen til at vente, til systemd sender SIGKILL efter 90 s, og så risikerer trend-flush og `db.close()` i lifespan at blive afbrudt.
-- `HealthService.run_lag_probe` (`services/health.py:282`) måler loop-lag hvert 0,5 s. Det er det naturlige sted til et livstegn.
-- `/api/health` (`api/routes.py:116`) melder altid "ok". Den tjekker hverken databasen eller loopet. OTA-hjælperens `.ok` hviler på den.
-- LLM-tjenesten har `MemoryMax=6G` og `OOMScoreAdjust=500`. SCADA har ingen af delene, så OOM-killeren kan ramme SCADA før LLM'en.
+- **Projekt-backuppen er 18,3 MB ukomprimeret JSON.** Den indeholder alle SVG-versioner af alle tegninger, i alt 314 versioner: varme 162, test-ny-editor 119 og vandvaerk 31.
+  - Størrelsen voksede fra 11,9 til 18,3 MB på tre uger.
+  - Gendannelse via UI afviser filer over 64 MB (`api/backup.py:43`, `MAX_RESTORE_BYTES`), og nginx har samme grænse. Med den nuværende vækst rammes grænsen inden for et halvt år, og så kan backuppen ikke gendannes.
+  - Backupmappen fylder omkring 400 MB, fordi der beholdes 7 af hver slags.
+- **`save_to_server` (`services/backup.py:181`)** skriver først en `.tmp`-fil, men der er intet pladstjek. Fejler skrivningen, fx fordi disken er fuld, bliver den halve `.tmp` liggende, og intet rydder den op.
+- **`write_trend_snapshot` (`backup.py:209`)** laver en ukomprimeret kopi af hele `trends.db` (`.tmp-db`) og gzipper den bagefter. Det kræver mindst trend-databasens størrelse plus den komprimerede fil i fri plads, og den plads tjekkes ikke. Oprydningen sker i `finally`, men ikke efter et strømsvigt.
+- **Gentagne fejl logges med fuld stak hver gang**, fx "Trend: kunne ikke gemme samples" ved hver flush (`services/trends.py`) og backup-løkken. Ved fuld disk fyldes journalen.
+- `scada-maint` (`app/maint.py`) kan allerede rydde op manuelt (backups, `.moved`, afbrudte opdateringskopier), men intet sker automatisk.
 
 ## Design
 
-1. **Watchdog** (`Type=notify`, `NotifyAccess=main`, `WatchdogSec=30`, `TimeoutStartSec=300`):
-   - Ny lille modul `app/sdnotify.py` (stdlib `socket`, AF_UNIX datagram, også abstrakt `@`-adresse). Uden `NOTIFY_SOCKET` gør den ingenting, så tests, CI og dev er uændrede.
-   - `READY=1` sendes, når lifespan-opstarten er færdig. `STOPPING=1` sendes ved nedlukning.
-   - `WATCHDOG=1` sendes fra lag-proben højst hvert 10. sekund. Når loopet hænger, stopper pingene, og systemd genstarter tjenesten efter 30 s.
-   - En død baggrundsopgave (trends, alarmer) giver **ikke** en genstart. Den logges og vises på Status. Det undgår genstart-løkker på grund af én fejlende del.
-2. **Hukommelse**:
-   - `MemoryHigh=1536M` (systemd begynder at presse hukommelsen tilbage), `MemoryMax=2G` (hårdt loft, så tjenesten bliver dræbt og genstartet), `OOMScoreAdjust=-200`. Ved mangel på RAM rammes LLM'en (+500) først.
-   - Processens RSS (fra `/proc/self/status`) tilføjes til `/api/health/details` og Status, så loftet kan efterprøves på demoen. Værdien måles efter første deploy, og loftet justeres i en senere build, hvis det er nødvendigt.
-3. **Genstart uden at give op**:
-   - `StartLimitIntervalSec=0` (systemd opgiver aldrig).
-   - Voksende ventetid mellem forsøg: `RestartSec=3`, `RestartSteps=5`, `RestartMaxDelaySec=60` (systemd ≥ 254; Debian 13 har 257).
-   - En SCADA skal blive ved med at forsøge. Ventetiden forhindrer, at en fejlløkke fylder journalen.
-4. **Pæn nedlukning**:
-   - `timeout_graceful_shutdown=10` i uvicorn: åbne forbindelser lukkes efter 10 s.
-   - `TimeoutStopSec=45`: lifespan kan bruge op til 20 s på at afbryde en LLM-hentning og skal derefter nå at gemme trends og lukke databasen.
-5. **Dyb health**: `GET /api/health?deep=1` (offentlig ligesom i dag, men uden detaljer i svaret):
-   - Tjekker `SELECT 1` på `scada.db` og `trends.db`, at loop-laget er under 1 s, og at de kritiske baggrundsopgaver (trends, alarmer, lag-probe) lever.
-   - Er alt i orden, svarer den 200 `{"status":"ok", …}`. Ellers svarer den 503 `{"status":"degraded","failed":["db",…]}` med kun koder, ingen fejltekster.
-   - Uden `deep` er svaret uændret.
-   - En PLC, der ikke svarer, tæller **ikke** med. Det er ikke serverens fejl og må ikke udløse tilbagerulning.
-   - `apply-update.sh` og `install.sh` bruger `?deep=1` i godkendelsen. Den gamle version ignorerer parameteren, så tilbagerulning til den virker stadig.
+1. **Komprimeret projekt-backup**
+   - Nye server-backups gemmes som `scada-<slags>-<tid>.json.gz`. Det forventes at give 10-15 % af den nuværende størrelse, fordi SVG og JSON komprimerer godt.
+   - Liste, beskæring (`_prune`), download, backup-destinationer (`scada-auto-` som præfiks) og `scada-maint backups` håndterer både `.json` og `.json.gz`, så gamle backups fortsat vises og ryddes op.
+   - Gendannelse (upload) genkender gzip på de første bytes og accepterer både `.json` og `.json.gz`.
+   - Grænser ved gendannelse: 64 MB på selve uploaden (nginx), og en ny grænse på 256 MB udpakket JSON, som udpakkes i bidder, så en "zip-bombe" afvises.
+   - Download fra UI'et giver den komprimerede fil.
+2. **Pladstjek før backup og trend-snapshot**
+   - Før projekt-backup kræves forventet størrelse plus 200 MB fri plads. Den forventede størrelse er den seneste backups størrelse × 1,5, mindst 50 MB.
+   - Før trend-snapshot kræves trend-databasens størrelse × 1,2 plus 200 MB fri plads.
+   - Er der ikke plads nok, springes skridtet over med en specifik fejl: `ServiceError 507` med tekst om, hvor meget der mangler. Fejlen logges én gang og vises på Status som rød, med koden `backup_space`. Den automatiske backup fortsætter med de dele, der er plads til.
+   - Backup før opdatering (`updates.py:299`): mangler der plads, afvises opdateringen med samme tekst. Det er bedre end at opdatere uden backup.
+3. **Trend-snapshot uden ukomprimeret kopi af hele databasen**
+   - SQLites backup-API skal skrive til en fil, så kopien `.tmp-db` bevares, men pladstjekket i punkt 2 dækker den.
+   - Alternativet var `VACUUM INTO` direkte i gzip, men det er ikke muligt. Gevinsten ligger derfor i pladstjekket og i oprydningen i punkt 4.
+4. **Oprydning ved opstart (i en tråd)**
+   - Disse filer slettes: `*.tmp`, `*.tmp-db` og `.<navn>.<pid>.tmp` i backupmappen og datamappens `tmp/`, når de er ældre end 1 time.
+   - Også `trends.db.moved`, når den er ældre end 7 dage. `failed-restore-*`- og `interrupted-update-*`-kopierne ryddes allerede efter 30 dage af OTA-hjælperen og røres ikke her.
+   - Hver sletning logges med navn og størrelse. Samlet frigjort plads vises på Status i "Seneste oprydning".
+5. **Beskæring af tegningsversioner** (Jan 2026-12-02: N = 50)
+   - Hver tegning beholder de nyeste N versioner plus den aktive version, uanset alder. Ældre versioner slettes, både DB-rækker og SVG-filer, når en ny version gemmes, og én gang ved opstart.
+   - Hver beskæring logges i audit-loggen med tegning og versionsnumre.
+   - Versionslisten i editoren viser "ældre versioner end N slettes automatisk".
+6. **Begrænsning af gentagne fejl i loggen**
+   - Ny lille hjælper `app/logthrottle.py` til gentagne fejl. Første fejl logges med stak. Samme fejl logges derefter højst hvert 10. minut, med teksten "(gentaget N gange siden)". Når fejlen holder op, logges "i orden igen".
+   - Hjælperen bruges i trend-flush, backup-løkken, alarm- og varsel-løkkerne og PLC-pollerens løkke, kun hvor fejlen ellers ville gentage sig hvert få sekund. Optællingen kommer på `/metrics`.
 
 ## Trin og filer
 
-1. `backend/app/sdnotify.py` (ny), `backend/app/__main__.py`, `backend/app/main.py` (READY/STOPPING, opgavehåndtag til deep-tjek), `backend/app/services/health.py` (watchdog-ping i proben, RSS, `deep_check`), `backend/app/api/routes.py` (`?deep=1`).
-2. `deploy/hypervisionplc-scada.service` (punkt 1–4), `deploy/apply-update.sh` og `deploy/install.sh` (`?deep=1`). Unit-filen installeres allerede af `install.sh` ved hver opdatering; det tjekkes.
-3. Tests:
-   - sdnotify mod en rigtig AF_UNIX-socket (på Linux i CI; springes over på Windows).
-   - Ping-interval og at ping stopper, når loopet står.
-   - `deep` med død opgave og databasefejl giver 503.
-   - Svaret uden `deep` er uændret.
-4. Doku: FEATURES (DRI-5), CHANGELOG, RELEASE_NOTES, manual `13-system.md` (Status: hukommelse; genstart), `PLATFORM_OG_KRAV.md` (hukommelsesloft), `docs/KATASTROFEOEVELSE.md` hvis relevant.
-5. `reviewer` (opus, high: driftssikkerhed og OTA-godkendelse), derefter release som MINOR (v6.31.0) og deploy til demoen. På demoen verificeres `systemctl show` (Type, WatchdogUSec, MemoryMax) via OTA-loggen eller status. Dette bliver også første opdatering, som den nye hjælper fra v6.30.0 kører.
+1. `backend/app/services/backup.py` (gzip, pladstjek, oprydning, beskæring), `backend/app/api/backup.py` (upload af gzip og udpakningsgrænse), `backend/app/services/backup_targets.py` (filnavne og 507-fejl på Status), `backend/app/services/updates.py` (afvis ved manglende plads), `backend/app/maint.py` (`*.json.gz`).
+2. `backend/app/services/drawings.py`, `backend/app/storage/db.py`, `backend/app/storage/files.py` (beskæring), og `frontend` (tekst i versionslisten og Status).
+3. `backend/app/logthrottle.py` (ny) og brugen af den. `services/health.py` får `backup_space` og "seneste oprydning".
+4. Tests:
+   - gzip-rundtur og gendannelse af gammel `.json`
+   - zip-bombe afvises
+   - pladstjek med falsk `disk_usage`, og at opdateringen afvises
+   - oprydning: alder og mønstre, intet andet røres
+   - beskæring: aktiv version bevares, audit, SVG slettet
+   - logthrottle
+5. Dokumentation:
+   - `FEATURES.md` (DRI-3, nyt punkt) og `BUGS.md` (P1-backup løst)
+   - `CHANGELOG.md` og `RELEASE_NOTES.md`
+   - manual `13-system.md` (backup og Status) og editorens versionsliste
+   - `docs/PLATFORM_OG_KRAV.md` (diskbudget)
+6. `reviewer` (opus, high, fordi ændringen rører data-integritet og sletning), derefter release som MINOR (v6.32.0) og deploy. På demoen tjekkes backupstørrelsen, gendannelse af den nye `.json.gz` og beskæringen.
 
 ## Risici
 
-- **`Type=notify` uden READY** (fx et undtagelsesspor før `yield`): systemd dræber tjenesten efter `TimeoutStartSec=300` og genstarter den. Det er det samme som i dag, bare langsommere opdaget. En lang migrering på en Pi 4 skal nå at blive færdig inden for 300 s; OTA-hjælperen venter 240 s.
-- **Falsk watchdog-genstart**: et legitimt blokerende kald over 30 s på loopet, fx en stor backup. Det ville allerede i dag være en fejl (P-22), men nu bliver det synligt som en genstart. Det mindskes ved at loggen ved genstart viser seneste lag, og ved at loop-lag over 5 s logges som fejl.
-- **MemoryMax uden måling**: 2 GB er et skøn. Hvis tjenesten bruger mere, bliver den dræbt i en løkke. Derfor kommer RSS med på Status, og demoen tjekkes efter deploy.
-- **OTA-testen i CI** kører uden systemd (stub). Watchdog og notify kan derfor først efterprøves på demoen.
+- **Sletning af tegningsversioner er uigenkaldelig.** Derfor bevares den aktive version altid, sletningen logges i audit, og den første beskæring tager en backup først (`save_to_server("foer-versionsbeskaering")`).
+- **Ældre versioner kan ikke gendanne en `.json.gz`.** Går man fra v6.32.0 tilbage til v6.31.0, skal backuppen pakkes ud først. Det beskrives i manualen. Backups fra før opdateringen er ukomprimerede og virker begge veje.
+- **Backup-destinationer:** filerne bliver `.json.gz`. Destinationernes beskæring bruger kun præfikset og håndterer dem derfor.

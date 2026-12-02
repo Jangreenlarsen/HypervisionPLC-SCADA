@@ -36,8 +36,8 @@ Som admin: **System › Brugere**, udfyld **Brugernavn**, vælg **Rolle** og en 
 Klik **Bruger** i topmenuen og vælg **Skift adgangskode**. Skriv den nuværende og den nye to gange (mindst 10 tegn) og tryk **Gem**.
 
 ## Hvordan tager jeg en backup, og hvordan gendanner jeg?
-<!-- kilde: 13-system#m-backup sha:309ace81 -->
-Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil; **Gendan backup** indlæser en fil (den nuværende tilstand gemmes først). Automatisk backup og eksterne destinationer (SFTP, SMB, NFS …) sættes op samme sted; **Kør backup nu** starter en med det samme.
+<!-- kilde: 13-system#m-backup sha:e436c9b4 -->
+Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil; **Gendan backup** indlæser en fil, `.json` eller `.json.gz` (den nuværende tilstand gemmes først). Servergemte backups er komprimeret, og der tjekkes for ledig plads før hver backup. Automatisk backup og eksterne destinationer (SFTP, SMB, NFS …) sættes op samme sted; **Kør backup nu** starter en med det samme.
 
 ## Hvordan opdaterer jeg SCADA'en til en ny version?
 <!-- kilde: 13-system#m-opdatering sha:6e24aaa3 -->
