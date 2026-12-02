@@ -4,6 +4,11 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.33.0 build 0481] — 2026-12-02 — LLM-grænser (DRI-4): modellen skal passe under profilens hukommelsesloft
+
+`peak_mb` (målt spids) i kataloget, skøn = filstørrelse × 2,1 for umålte; `fits` kræver profil OG spids ≤ loft, med dansk `reason`. Hentning og installation af en uploadet pakke afvises, når modellen ikke passer (katalogets tal bruges kun, når filstørrelsen stemmer). Installeret model, der ikke passer, kører videre med gul advarsel (`llm_mem`). Ministral-3-8B og Qwen3.5-9B kun på vm-32; loftet for pi5/vm-8 hævet fra 4500 til 6000 MB (Standard passer). LLM-tjenesten: `StartLimitIntervalSec=600`/`StartLimitBurst=3`; `reset-failed` ved start og stop; SCADA læser tjenestens tilstand med `systemctl show` og viser "stoppet efter gentagne nedbrud" (`llm_down`) med Slå til-knappen.
+`deploy/llm-models.json`, `deploy/hypervisionplc-scada-llm.service`, `deploy/apply-llm.sh`, `backend/app/services/{llm_catalog,assistant,hwprofile,health}.py`, `backend/app/api/assist.py`, `backend/app/main.py`, `backend/tests/test_llm_limits.py` (ny), `frontend/src/pages/SystemAssist.svelte`, manual `13-system.md` + `llm/drift-og-system.md`, `docs/PLATFORM_OG_KRAV.md`, FEATURES, BUGS.
+
 ## [6.32.0 build 0480] — 2026-12-02 — Disk og backup (DRI-3): komprimeret backup, pladstjek, oprydning, beskæring af tegningsversioner, færre gentagne fejl i loggen
 
 Server-backups gemmes som `.json.gz` (tmp + fsync + mappe-fsync); gendannelse (UI og API) genkender gzip på de første bytes, 64 MB komprimeret upload og højst 256 MB udpakket; UI'et sender gzip uændret og pakker kun ud til forhåndsvisning (`DecompressionStream`). Pladstjek (507 med manglende MB) før projekt-backup og trend-snapshot; automatisk backup springer delen over og viser `backup_space` på Status (ryddes ved plads igen eller efter 24 t); manglende plads til backup før opdatering afviser opdateringen. Oprydning ved opstart af efterladte `*.tmp`/`*.tmp-db` (> 1 t) og `trends.db.moved` (> 7 dage, ikke ved fallback). Tegninger beholder de 50 nyeste versioner + den aktive (backup før første beskæring, audit, fælles lås med gendannelse). `app/logthrottle.py`: gentagne fejl logges med stak første gang, derefter højst hvert 10. minut med antal; tællere på `/metrics`.

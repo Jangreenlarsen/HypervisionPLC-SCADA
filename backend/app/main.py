@@ -251,6 +251,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         app.state.signal_helper = SignalHelper(app.state.assistant, db, app.state.symbol_service.drawings,
                                                app.state.symbol_service)
         app.state.llm_catalog = LlmCatalog(settings.llm_catalog, settings.update_repo)   # varianter fra GitHub (v4.4.0)
+        app.state.assistant.catalog = app.state.llm_catalog      # passer en model til profilens hukommelsesloft (DRI-4)
         # En hentning/upload, der blev afbrudt af en genstart, efterlader en halv pakke (op til 16 GB): ryd op
         (settings.data_dir / "llm" / "receiving.tar").unlink(missing_ok=True)
         app.state.trend_recorder = TrendRecorder(manager, trend_db, flush_s=settings.trend_flush_s,

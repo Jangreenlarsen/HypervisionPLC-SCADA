@@ -313,6 +313,16 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
             hint = "" if tls["self_signed"] else " — tjek fornyelsen: hypervision-letsencrypt status"
             problems.append(_problem(level, "tls", f"{who} udløber om {days} dage{hint}"))
 
+    fit = d.get("assist_fit")
+    if fit and not fit.get("fits", True):      # DRI-4: den installerede model kan sprænge hukommelsesloftet (kører videre)
+        problems.append(_problem("warn", "assist", f"Hjælperens model ({fit.get('name') or fit.get('id')}) kan overstige hukommelsesloftet: "
+                                                   f"{fit.get('reason')}. Vælg en mindre model eller en større hardwareprofil "
+                                                   "(System › Hjælper)", "llm_mem"))
+    unit = d.get("assist_unit")
+    if unit and unit.get("gave_up"):
+        problems.append(_problem("warn", "assist", "Hjælperen er stoppet efter gentagne nedbrud (fx for lidt hukommelse) — tryk Slå til "
+                                                   "under System › Hjælper", "llm_down"))
+
     for channel, error in (d.get("notify") or {}).items():
         label = {"webhook": "webhook", "email": "e-mail"}.get(channel, channel)
         problems.append(_problem("warn", "notify", f"Notifikation via {label} kan ikke sendes: {error}", f"notify_{channel}"))
@@ -456,6 +466,8 @@ class HealthService:
             "cleanup": self._cleanup(state),
             "tls": read_tls(state.settings.net_state_dir),
             "process": read_process_memory(),
+            "assist_fit": a.installed_fit() if (a := getattr(state, "assistant", None)) else None,
+            "assist_unit": a.service_unit() if a else None,
         }
 
     @staticmethod

@@ -6,7 +6,7 @@ Opdateret 2026-12-01. SCADA-serveren er én systemd-service (Python/FastAPI) på
 
 | Platform | Arkitektur | Hjælper (LLM) | Bemærkning |
 |---|---|---|---|
-| **Linux-VM, 16 GB RAM, 30 GB disk** (anbefalet) | x86_64 eller arm64 | ja: *Hurtig* og *Standard* anbefales (*Stor* er langsom på 4 vCPU og over hukommelsesloftet, se nedenfor) | Demoen (scada.laces.dk) er en VM med 15,7 GB RAM; målt 2026-11-23. Profilen *vm-16* |
+| **Linux-VM, 16 GB RAM, 30 GB disk** (anbefalet) | x86_64 eller arm64 | ja: *Hurtig* og *Standard* anbefales (*Stor* og Qwen3.5-9B kræver profilen *vm-32*: de overstiger loftet på 9000 MB, og kataloget afviser dem på *vm-16*, se nedenfor) | Demoen (scada.laces.dk) er en VM med 15,7 GB RAM; målt 2026-11-23. Profilen *vm-16* |
 | VM/PC med 8 GB RAM | x86_64 / arm64 | ja, *Hurtig* og *Standard* | Profilen *vm-8* |
 | VM/PC med 32 GB RAM eller mere | x86_64 / arm64 | ja, alle modeller | Profilen *vm-32* |
 | Raspberry Pi 5 (8-16 GB) | arm64 | ja, *Hurtig* og *Standard* | Kræver Raspberry Pi OS 13 "Trixie" eller nyere til hjælperen. Profilen *pi5* |
@@ -31,7 +31,9 @@ Pi 5 er altså **ikke et krav**. Profilen foreslås automatisk ud fra maskinen (
 
 Målt på demo-VM'en: 15,7 GB samlet og 10,3 GB tilgængelig under drift (2026-11-23).
 
-**Modellerne mod loftet på 9000 MB** (Linux, kontekst 8192, målt 2026-11-23, se `docs/LLM_ANALYSE.md`, femte måling): *Hurtig* 2,7 GB og *Standard* 5,4 GB i spids holder sig under loftet; *Stor* (Ministral-3-8B) når 10,2 GB og Qwen3.5-9B 9,4 GB og overstiger det, og Gemma 4 12B når 12,6 GB. Loftet er et hårdt `MemoryMax` på tjenesten uden swap, så *Stor* hører hjemme på *vm-32* eller kræver et højere loft på *vm-16*. På demo-VM'en (4 vCPU) tog et svar fra Ministral 341 s.
+**Profilerne *pi5* og *vm-8* (8 GB) er overbooket med vilje:** hjælperens loft (6000 MB) plus SCADA-tjenestens loft (3 GB) er mere end maskinens RAM. Lofterne er grænser, ikke reserveret hukommelse: SCADA bruger normalt 0,1-0,3 GB (Status › SCADA-tjenesten), og *Standard* ligger stabilt på 3,9 GB (spidsen på 5,4 GB tæller modelfilens sider, som kernen kan frigøre). Mangler maskinen hukommelse, vælger kernen hjælperen først (`OOMScoreAdjust=500` mod SCADA'ens `-200`), så SCADA kører videre.
+
+**Modellerne mod loftet på 9000 MB** (Linux, kontekst 8192, målt 2026-11-23, se `docs/LLM_ANALYSE.md`, femte måling): *Hurtig* 2,7 GB og *Standard* 5,4 GB i spids holder sig under loftet; *Stor* (Ministral-3-8B) når 10,2 GB og Qwen3.5-9B 9,4 GB og overstiger det, og Gemma 4 12B når 12,6 GB. Loftet er et hårdt `MemoryMax` på tjenesten uden swap, så *Stor* og 9B hører kun hjemme på *vm-32* (loft 20000 MB); kataloget (`peak_mb` i `deploy/llm-models.json`, skøn = filstørrelse × 2,1 for umålte) tillader dem ikke på *vm-16*, og på *pi5*/*vm-8* er loftet 6000 MB (*Hurtig* og *Standard* passer, *Stor* og 9B gør ikke). Hukommelsesloft pr. profil: *pi5*/*vm-8* 6000 MB, *vm-16* 9000 MB, *vm-32* 20000 MB. Tjenesten giver op efter tre nedbrud på 10 minutter (`StartLimitBurst`). På demo-VM'en (4 vCPU) tog et svar fra Ministral 341 s.
 
 ### Disk (30 GB)
 
@@ -41,7 +43,7 @@ Målt på demoen: 20,2 GB disk, 7,8 GB brugt (styresystem, SCADA, data og instal
 |---|---|---|
 | Modellen *Hurtig* (Qwen3.5-2B Q4_K_M) | 1,3 GB | `deploy/llm-models.json` |
 | Modellen *Standard* (Qwen3.5-4B Q4_K_M) | 2,7 GB | samme |
-| Modellen *Stor* (Ministral-3-8B Q4_K_M), kun *vm-16* og *vm-32* | 5,2 GB | samme |
+| Modellen *Stor* (Ministral-3-8B Q4_K_M), kun *vm-32* | 5,2 GB | samme |
 | LLM-pakke til installation (tar) | 1,4 / 2,8 / 5,3 GB | `scada-llm-*.tar` |
 | Opdateringspakke (OTA) | ca. 40 MB (inkl. ca. 20 MB hjul til x86_64 og aarch64) | `scada-<version>-b<build>.tar` |
 | Programversioner (DRI-1) | 2 versioner à skønsvis 150-250 MB (kode + venv) i `/opt/hypervisionplc-scada-releases`, under en opdatering 3 | `deploy/install.sh` |
