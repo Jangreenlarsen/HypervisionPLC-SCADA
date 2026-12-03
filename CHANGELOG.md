@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.38.1 build 0493] — 2026-12-03 — CI: OTA-testens trin 11 forventer nedgraderingsværnet (DRI-9)
+
+Trin 11 (databasekopien kan ikke gendannes, databasen har et nyere skema) forventede, at den forrige version startede på en database fra en nyere version. Med nedgraderingsværnet (6.38.0) nægter den — med en klar besked og uden at røre databasen. Testen kontrollerer nu netop det, og at versionen starter igen, når databasen er gendannet. `.github/ci/ota-test.sh`.
+
 ## [6.38.1 build 0492] — 2026-12-03 — Reviewer-rettelser til bølge 6c og 6d; 6.38.0 er nu reviewet
 
 Reviewer har godkendt 6c (runde 4) og 6d (runde 3); 6.38.0 er dermed reviewet og deployes med denne version.
