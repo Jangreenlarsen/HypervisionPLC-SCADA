@@ -18,6 +18,13 @@ def _raise(api, mock_plc):
     return _wait(lambda: _active(api).get(KEY))
 
 
+def _cache_off(api):
+    """Vent til live-cachen viser tagget som falsk (ellers kan en evaluering nå at se den gamle værdi, når testen straks efter flytter
+    udsættelsens udløb: alarmen rejses så igen)."""
+    cache = api.app.state.manager.cache
+    return _wait(lambda: cache.get("Fejl").quality == "good" and cache.get("Fejl").value in (False, 0))
+
+
 def _shelve(c, key=KEY, minutes=60, reason="Sensor mistænkes defekt"):
     return c.post("/api/alarms/shelve", json={"key": key, "minutes": minutes, "reason": reason})
 
@@ -200,7 +207,7 @@ def test_unshelve_without_condition_leaves_no_alarm(api, mock_plc):
     _raise(api, mock_plc)
     _shelve(api)
     mock_plc.state.coils[4] = False
-    time.sleep(0.5)
+    _cache_off(api)
     assert api.post("/api/alarms/unshelve", json={"key": KEY}).status_code == 200
     time.sleep(0.6)
     assert KEY not in _active(api)
@@ -221,6 +228,7 @@ def test_expiry_without_condition_just_clears_shelf(api, mock_plc):
     _raise(api, mock_plc)
     _shelve(api)
     mock_plc.state.coils[4] = False
+    _cache_off(api)
     svc = api.app.state.alarm_service
     svc.db._execute("UPDATE alarm_shelf SET until_ts = ?", (time.time() - 5,))
     _wait(lambda: _shelved(api) == [])

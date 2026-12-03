@@ -12,8 +12,12 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from types import MappingProxyType
+from typing import Any, Callable, Iterator, Mapping, NamedTuple
+
+from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
@@ -347,20 +351,62 @@ def quick_check(path: Path) -> str:
     return "ok" if msgs == ["ok"] else "; ".join(msgs) or "intet svar"
 
 
+class TransactionLost(sqlite3.OperationalError):
+    """SQLite har selv rullet den åbne `transaction()` tilbage (fx SQLITE_FULL, IOERR, NOMEM): det, der blev skrevet i den, er væk,
+    og forbindelsen står i autocommit. Skrivninger må ikke fortsætte som om intet var hændt — kalderen skal afbryde og begynde forfra."""
+
+
+class Catalog(NamedTuple):
+    """Skrivebeskyttet øjebliksbillede af PLC'er og tags (PERF-1). Rækkerne er `MappingProxyType`: en kalder kan ikke
+    ændre den delte kopi ved en fejl. `gen` er `Database.catalog_gen` da billedet blev læst."""
+    gen: int
+    tags: tuple[Mapping[str, Any], ...]               # sorteret efter navn (som list_tags)
+    by_name: Mapping[str, Mapping[str, Any]]
+    alarm_tags: tuple[Mapping[str, Any], ...]         # kun tags med alarmopsætning (grænser eller til/fra)
+    alarm_names: frozenset[str]                       # navnene på alarm_tags
+    plcs: tuple[Mapping[str, Any], ...]               # sorteret efter nøgle (som list_plcs)
+
+
+def _has_alarm_config(t: Mapping[str, Any]) -> bool:
+    return t["alarm_on"] is not None or any(t[f"alarm_{k}"] is not None for k in ("hh", "h", "l", "ll"))
+
+
+def _ro_connect(path: Path) -> sqlite3.Connection:
+    """Skrivebeskyttet læseforbindelse til en SQLite-fil (PERF-2): WAL lader læsere køre samtidig med skriveren."""
+    con = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, check_same_thread=False, timeout=30)
+    con.row_factory = sqlite3.Row
+    return con
+
+
 class Database:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = path
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         # SQLites lower() kender kun ASCII — søgning i alarmhistorikken skal også ramme æøå
         self._conn.create_function("pylower", 1, lambda s: s.lower() if isinstance(s, str) else s, deterministic=True)
-        self._lock = threading.Lock()
+        # RLock: `transaction()` holder låsen, og de almindelige metoder (der selv tager den) kaldes inde i den.
+        self._lock = threading.RLock()
+        self._tx_depth = 0
+        self._sp: list[str] = []   # åbne SAVEPOINT-navne (indlejrede skrivninger inde i transaction(), se _begin)
         # Tæller skrivninger til konfigurationen. Hver SQL-sætning ses (også dem i egne transaktioner og kaskader), så
         # en ny skrivevej aldrig kan glemme at ugyldiggøre en gemt beregning. Sessioner, audit og alarmer tæller ikke med.
         self.config_gen = 0
+        # Tæller skrivninger (og tilbagerulninger) der ændrer PLC'er eller tags — nøglen til `catalog()` (PERF-1)
+        self.catalog_gen = 0
+        self._catalog: Catalog | None = None
+        # Læseforbindelse til tunge forespørgsler (alarmhistorik, audit — PERF-2): åbnes ved første brug, egen lås, så en lang
+        # læsning aldrig holder skrivelåsen (login, alarmevaluering).
+        self._rlock = threading.Lock()
+        self._rconn: sqlite3.Connection | None = None
+        self._rclosed = False
         self._conn.set_trace_callback(self._trace)
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
+            # WAL + NORMAL: ingen korruption ved strømsvigt, højst de seneste transaktioner tabes — og ingen fsync pr. skrivning
+            # (SD-kortet, PERF-1). Samme valg som trend-databasen.
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(_SCHEMA)
             self._migrate()
@@ -370,8 +416,14 @@ class Database:
 
     def _trace(self, sql: str) -> None:
         m = _WRITE.match(sql)
-        if m and m.group(1).lower() in CONFIG_TABLES:
-            self.config_gen += 1
+        if m:
+            table = m.group(1).lower()
+            if table in CONFIG_TABLES:
+                self.config_gen += 1
+            if table in ("tags", "plcs"):
+                self.catalog_gen += 1
+        elif sql.lstrip()[:8].upper() == "ROLLBACK":
+            self.catalog_gen += 1    # en tilbagerullet skrivning kan have nået at blive læst midt i transaktionen
 
     def _migrate(self) -> None:
         """Tilføj kolonner til eksisterende databaser (CREATE TABLE IF NOT EXISTS ændrer ikke gamle tabeller)."""
@@ -399,7 +451,12 @@ class Database:
         self._conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
 
     def close(self) -> None:
-        with self._lock:
+        with self._lock:   # låsrækkefølge: `_lock` før `_rlock` (som i TrendDatabase); `_query_ro` tager kun `_rlock`
+            with self._rlock:
+                self._rclosed = True
+                if self._rconn is not None:
+                    self._rconn.close()
+                    self._rconn = None
             self._conn.close()
 
 
@@ -409,6 +466,168 @@ class Database:
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [_row(r) for r in rows]
+
+    def _query_ro(self, sql: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        """Som `_query`, men på den skrivebeskyttede læseforbindelse (PERF-2): en tung læsning (alarmhistorik, audit) holder
+        ikke skrivelåsen, så login og alarmevaluering ikke venter på den. Ser kun gemte (committede) data — ikke en
+        transaktion, der stadig er åben, heller ikke tråden egen (`transaction()`): brug den ikke til at læse egne
+        skrivninger. Kan forbindelsen ikke åbnes, bruges hovedforbindelsen (med en advarsel). Låsrækkefølge: `_lock` før `_rlock`."""
+        with self._rlock:
+            if self._rconn is None and not self._rclosed:
+                try:
+                    self._rconn = _ro_connect(self._path)
+                    self._rconn.create_function("pylower", 1, lambda s: s.lower() if isinstance(s, str) else s, deterministic=True)
+                except (sqlite3.Error, OSError, ValueError):
+                    # (begrænset: forsøget gentages ved hvert kald)
+                    log_throttle.error("db.read_conn", "Læseforbindelsen til databasen kunne ikke åbnes — bruger hovedforbindelsen",
+                                       exc_info=True, logger=log)
+                    self._rconn = None
+            con = self._rconn
+            if con is not None:
+                return [_row(r) for r in con.execute(sql, args).fetchall()]
+        return self._query(sql, args)
+
+    # ------------------------------------------------- transaktion og katalog (PERF-1)
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Alle skrivninger i blokken i ÉN transaktion (`BEGIN IMMEDIATE` … `COMMIT`; ved en undtagelse `ROLLBACK`). Holder
+        skrivelåsen hele vejen, så ingen anden tråd ser en halv tilstand; metoderne på `Database` kan kaldes frit inde i
+        blokken (RLock). Indlejret brug går ind i den yderste transaktion. Kalderen skal selv bringe tilstanden i hukommelsen
+        i takt med databasen, hvis en undtagelse ruller skrivningerne tilbage."""
+        with self._lock:
+            if self._tx_depth:
+                self._tx_depth += 1
+                try:
+                    yield
+                finally:
+                    self._tx_depth -= 1
+                return
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._tx_depth = 1
+            try:
+                yield
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self.catalog_gen += 1
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+            finally:
+                self._tx_depth = 0
+                self._sp.clear()
+
+    # --- skrivninger med egen transaktion: BEGIN IMMEDIATE udenfor `transaction()`, SAVEPOINT indeni (R3)
+
+    def in_transaction(self) -> bool:
+        """Står forbindelsen i en åben transaktion? Falsk midt i `transaction()` betyder, at SQLite selv har rullet den tilbage."""
+        return self._conn.in_transaction
+
+    def _lost(self) -> bool:
+        return self._tx_depth > 0 and not self._conn.in_transaction
+
+    def _lose(self, why: BaseException | None = None) -> TransactionLost:
+        """Den yderste transaktion er væk: glem savepoints, ugyldiggør kataloget og giv den fejl, kalderen skal kaste."""
+        self._sp.clear()
+        self.catalog_gen += 1
+        err = TransactionLost("Databasen rullede transaktionen tilbage (fx fuld disk eller I/O-fejl) — skrivningerne i den er tabt")
+        err.__cause__ = why
+        return err
+
+    def _sp_push(self) -> None:
+        if self._lost():     # ellers ville SAVEPOINT starte en ny transaktion, og de følgende RELEASE gemme den straks (autocommit)
+            raise self._lose()
+        name = f"sp{len(self._sp)}"
+        self._conn.execute(f"SAVEPOINT {name}")
+        self._sp.append(name)
+
+    def _sp_release(self) -> None:
+        self._conn.execute(f"RELEASE {self._sp[-1]}")
+        self._sp.pop()
+
+    def _sp_rollback(self) -> None:
+        """Rul tilbage til (og frigiv) det yderste åbne savepoint. Kataloget ugyldiggøres: en rullet skrivning kan være læst."""
+        name = self._sp[-1]
+        self.catalog_gen += 1
+        try:
+            self._conn.execute(f"ROLLBACK TO {name}")
+            self._conn.execute(f"RELEASE {name}")
+        finally:
+            self._sp.pop()
+
+    def _begin(self, cur: sqlite3.Cursor) -> None:
+        """Start en skrivning: `BEGIN IMMEDIATE`, eller — hvis tråden allerede er i `transaction()` — et SAVEPOINT (så
+        metoden kan kaldes indeni uden at ødelægge den yderste transaktion). Parres med `_commit`/`_rollback`."""
+        if self._nested():
+            self._sp_push()
+        else:
+            cur.execute("BEGIN IMMEDIATE")
+
+    def _commit(self, cur: sqlite3.Cursor) -> None:
+        if self._nested():
+            self._sp_release()
+        else:
+            cur.execute("COMMIT")
+
+    def _rollback(self, cur: sqlite3.Cursor) -> None:
+        if self._nested():
+            if self._lost():
+                raise self._lose()
+            if self._sp:
+                self._sp_rollback()
+        else:
+            self.catalog_gen += 1
+            cur.execute("ROLLBACK")
+
+    def _tx_open(self) -> bool:
+        """Er en `_begin` fra denne tråd endnu ikke afsluttet?"""
+        return bool(self._sp) if self._nested() else self._conn.in_transaction
+
+    def _nested(self) -> bool:
+        """Er tråden inde i `transaction()` eller `savepoint()`? Så er en skrivning et SAVEPOINT, ikke en ny transaktion."""
+        return self._tx_depth > 0 or bool(self._sp)
+
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        """Skrivningerne i blokken kan rulles tilbage hver for sig (SAVEPOINT) uden at røre resten af den omgivende
+        `transaction()` (kun inde i en sådan; ellers RuntimeError): ved en undtagelse rulles blokkens skrivninger tilbage, og
+        undtagelsen kastes videre (fejler selve tilbagerulningen, logges den, og den oprindelige fejl kastes). Har SQLite selv
+        rullet hele transaktionen tilbage, kastes `TransactionLost` — og intet skrives før kalderen er begyndt forfra."""
+        with self._lock:
+            if not self._tx_depth:
+                raise RuntimeError("savepoint() kan kun bruges inde i transaction()")
+            self._sp_push()
+            try:
+                yield
+            except BaseException as exc:
+                if self._lost():
+                    raise self._lose(exc) from exc
+                try:
+                    self._sp_rollback()
+                except Exception:
+                    log.exception("Tilbagerulning af savepoint fejlede — den oprindelige fejl kastes videre")
+                raise
+            else:
+                if self._lost():
+                    raise self._lose()
+                self._sp_release()
+
+    def catalog(self) -> Catalog:
+        """PLC'er og tags som skrivebeskyttet øjebliksbillede, genbrugt til en skrivning rører `plcs` eller `tags` (eller en
+        transaktion rulles tilbage) — en rettelse slår altså igennem ved næste kald. Dyr at bygge (alle rækker), billig at
+        hente: til de løkker, der kører hvert sekund (alarmevaluering, publicering af alarmtilstand)."""
+        with self._lock:
+            cat = self._catalog
+            if cat is not None and cat.gen == self.catalog_gen:
+                return cat
+            gen = self.catalog_gen
+            tags = tuple(MappingProxyType(r) for r in self._query("SELECT * FROM tags ORDER BY name"))
+            plcs = tuple(MappingProxyType(r) for r in self._query("SELECT * FROM plcs ORDER BY key"))
+            alarm_tags = tuple(t for t in tags if _has_alarm_config(t))
+            cat = Catalog(gen, tags, MappingProxyType({t["name"]: t for t in tags}), alarm_tags,
+                          frozenset(t["name"] for t in alarm_tags), plcs)
+            self._catalog = cat
+            return cat
 
     def _execute(self, sql: str, args: tuple[Any, ...] = ()) -> int:
         with self._lock:
@@ -442,22 +661,22 @@ class Database:
         tags imens (dem `sources` ikke kender), rulles alt tilbage → False."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if cur.execute("SELECT 1 FROM plcs WHERE key = ?", (target,)).fetchone() is None:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return False
                 for name, source in sources.items():
                     cur.execute("UPDATE tags SET source = ?, plc = ? WHERE name = ? AND plc = ?", (source, target, name, key))
                     cur.execute("UPDATE alarm_state SET plc = ? WHERE tag = ?", (target, name))
                 if cur.execute("SELECT COUNT(*) FROM tags WHERE plc = ?", (key,)).fetchone()[0]:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return False
                 cur.execute("DELETE FROM plcs WHERE key = ?", (key,))
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return True
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def remove_plc_cascade(self, key: str, names: list[str], configs: list[tuple[str, str, dict[str, Any]]],
@@ -485,14 +704,14 @@ class Database:
         now = time.time()
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if key is not None:
                     current = {r[0] for r in cur.execute("SELECT name FROM tags WHERE plc = ?", (key,)).fetchall()}
                 else:
                     current = {n for n in wanted if cur.execute("SELECT 1 FROM tags WHERE name = ?", (n,)).fetchone()}
                 if current != wanted:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return None
                 for n in names:
                     counts["bindings"] += cur.execute("DELETE FROM bindings WHERE tag = ?", (n,)).rowcount
@@ -535,10 +754,10 @@ class Database:
                     cur.execute("DELETE FROM plcs WHERE key = ?", (key,))
                 else:
                     counts["tags"] = sum(cur.execute("DELETE FROM tags WHERE name = ?", (n,)).rowcount for n in names)
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return counts
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     # ------------------------------------------------------------------- tags
@@ -587,7 +806,8 @@ class Database:
             else:
                 self._conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                                    (key, value))
-            self._conn.commit()
+            if not self._nested():   # (inde i transaction()/savepoint() er det den yderste, der gemmer)
+                self._conn.commit()
 
     # ------------------------------------------------------------- indstillinger
 
@@ -603,7 +823,8 @@ class Database:
             else:
                 self._conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                                    (f"setting.{key}", value))
-            self._conn.commit()
+            if not self._nested():   # (inde i transaction()/savepoint() er det den yderste, der gemmer)
+                self._conn.commit()
 
     # ------------------------------------------------------- gemte trend-visninger (v1.16.0)
 
@@ -719,16 +940,16 @@ class Database:
         """Slet flere egne symboler i én transaktion. Mangler et af dem (fx slettet imens), rulles alt tilbage → False."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 for t in types:
                     if cur.execute("DELETE FROM library_symbols WHERE type = ?", (t,)).rowcount != 1:
-                        cur.execute("ROLLBACK")
+                        self._rollback(cur)
                         return False
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return True
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def get_library_layout(self) -> dict[str, Any] | None:
@@ -798,7 +1019,7 @@ class Database:
         now = time.time()
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if name is not None:
                     cur.execute(
@@ -818,9 +1039,9 @@ class Database:
                 if activate:
                     cur.execute("UPDATE drawings SET active_version = ?, updated_at = ? WHERE id = ?",
                                 (version, now, drawing_id))
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
         return version
 
@@ -850,14 +1071,14 @@ class Database:
         Bindinger hører til tegningen (ikke til en version) og rammes ikke. SVG-filerne slettes af kalderen EFTER commit."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 victims = self._prune_victims(cur, drawing_id, keep)
                 for v in victims:
                     cur.execute("DELETE FROM drawing_versions WHERE drawing_id = ? AND version = ?", (drawing_id, v))
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
         return victims
 
@@ -877,7 +1098,7 @@ class Database:
         missing, old, error = False, None, None
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 rows = cur.execute("SELECT id, name, parent_id FROM drawings").fetchall()
                 parents = {r["id"]: r["parent_id"] for r in rows}
@@ -890,11 +1111,11 @@ class Database:
                         if error is None:
                             cur.execute("UPDATE drawings SET parent_id = ?, updated_at = ? WHERE id = ?",
                                         (parent_id, time.time(), drawing_id))
-                cur.execute("COMMIT")
+                self._commit(cur)
             except BaseException:
                 # Enhver fejl (også fra check) ruller tilbage — ellers står forbindelsen i en åben transaktion
-                if self._conn.in_transaction:
-                    cur.execute("ROLLBACK")
+                if self._tx_open():
+                    self._rollback(cur)
                 raise
         if missing:
             raise KeyError(drawing_id)
@@ -904,13 +1125,13 @@ class Database:
         """Slet tegningen; dens undertegninger mister forælderen i SAMME transaktion (ingen forældreløse peger)."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 cur.execute("UPDATE drawings SET parent_id = NULL WHERE parent_id = ?", (drawing_id,))
                 deleted = cur.execute("DELETE FROM drawings WHERE id = ?", (drawing_id,)).rowcount > 0
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
         return deleted
 
@@ -929,7 +1150,7 @@ class Database:
         """Erstat bindingerne for ÉT element (andre elementer røres ikke)."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 cur.execute("DELETE FROM bindings WHERE drawing_id = ? AND element = ?", (drawing_id, element))
                 for pos, item in enumerate(items):
@@ -937,9 +1158,9 @@ class Database:
                         "INSERT INTO bindings(drawing_id, element, position, tag, anim, params) VALUES (?,?,?,?,?,?)",
                         (drawing_id, element, pos, item["tag"], item["anim"], json.dumps(item.get("params", {}))),
                     )
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def list_symbol_meta(self, drawing_id: str) -> dict[str, str]:
@@ -982,7 +1203,7 @@ class Database:
         now = time.time()
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if group_id is None:
                     nxt = cur.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM symbol_groups WHERE drawing_id = ?",
@@ -993,7 +1214,7 @@ class Database:
                     n = cur.execute("UPDATE symbol_groups SET name = ?, kind = ?, updated_at = ?, updated_by = ? "
                                     "WHERE id = ? AND drawing_id = ?", (name, kind, now, user, group_id, drawing_id)).rowcount
                     if not n:
-                        cur.execute("ROLLBACK")
+                        self._rollback(cur)
                         return None
                 if members is not None:
                     cur.execute("DELETE FROM symbol_group_members WHERE group_id = ?", (group_id,))
@@ -1001,10 +1222,10 @@ class Database:
                                     [(group_id, el, i) for i, el in enumerate(members)])
                     cur.execute("DELETE FROM symbol_group_anims WHERE group_id = ? AND element NOT IN "
                                 "(SELECT element FROM symbol_group_members WHERE group_id = ?)", (group_id, group_id))
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return group_id
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def change_group_members(self, drawing_id: str, group_id: int, add: list[str], remove: list[str], user: str) -> bool:
@@ -1012,10 +1233,10 @@ class Database:
         Fjernede medlemmers animationer fjernes med. False hvis gruppen ikke findes."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if cur.execute("SELECT 1 FROM symbol_groups WHERE id = ? AND drawing_id = ?", (group_id, drawing_id)).fetchone() is None:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return False
                 nxt = cur.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM symbol_group_members WHERE group_id = ?", (group_id,)).fetchone()[0]
                 for el in add:
@@ -1028,10 +1249,10 @@ class Database:
                     cur.execute("DELETE FROM symbol_group_members WHERE group_id = ? AND element = ?", (group_id, el))
                     cur.execute("DELETE FROM symbol_group_anims WHERE group_id = ? AND element = ?", (group_id, el))
                 cur.execute("UPDATE symbol_groups SET updated_at = ?, updated_by = ? WHERE id = ?", (time.time(), user, group_id))
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return True
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def rename_element_in_groups(self, drawing_id: str, old: str, new: str, group_id: int | None = None,
@@ -1042,7 +1263,7 @@ class Database:
         Returnerer {groups, dropped: [dele], discarded: antal animationer kasseret ved sammenfald}."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 sql = ("SELECT m.group_id FROM symbol_group_members m JOIN symbol_groups g ON g.id = m.group_id "
                        "WHERE g.drawing_id = ? AND m.element = ?")
@@ -1074,28 +1295,28 @@ class Database:
                             cur.execute("INSERT INTO symbol_group_anims(group_id, element, anims, updated_at, updated_by) VALUES (?,?,?,?,?)",
                                         (gid, new, json.dumps(kept, ensure_ascii=False), time.time(), "flyt"))
                     moved += 1
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return {"groups": moved, "dropped": list(dict.fromkeys(dropped)), "discarded": discarded}
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def reorder_symbol_groups(self, drawing_id: str, ids: list[int]) -> bool:
         """Gruppernes rækkefølge (afgør hvem der vinder ved overlap). `ids` skal være præcis tegningens grupper."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 have = {r[0] for r in cur.execute("SELECT id FROM symbol_groups WHERE drawing_id = ?", (drawing_id,)).fetchall()}
                 if set(ids) != have or len(ids) != len(have):
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return False
                 for i, gid in enumerate(ids):
                     cur.execute("UPDATE symbol_groups SET sort = ? WHERE id = ?", (i, gid))
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return True
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def list_group_anims(self, drawing_id: str | None = None, group_id: int | None = None) -> list[dict[str, Any]]:
@@ -1192,7 +1413,7 @@ class Database:
         now = time.time()
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if gid is None:
                     nxt = cur.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM connection_groups WHERE drawing_id = ?", (drawing_id,)).fetchone()[0]
@@ -1202,7 +1423,7 @@ class Database:
                 elif cur.execute("UPDATE connection_groups SET name = ?, members = ?, anims = ?, updated_at = ?, updated_by = ? "
                                  "WHERE id = ? AND drawing_id = ? AND is_default = 0",
                                  (name, json.dumps(members), json.dumps(anims, ensure_ascii=False), now, username, gid, drawing_id)).rowcount != 1:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return None
                 mine = set(members)
                 for oid, om in cur.execute("SELECT id, members FROM connection_groups WHERE drawing_id = ? AND id != ? AND is_default = 0",
@@ -1212,13 +1433,13 @@ class Database:
                     if keep != old:
                         cur.execute("UPDATE connection_groups SET members = ?, updated_at = ?, updated_by = ? WHERE id = ?",
                                     (json.dumps(keep), now, username, oid))
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return gid
             except sqlite3.IntegrityError:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 return None
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def set_default_connection_group(self, drawing_id: str, anims: list[dict[str, Any]], username: str) -> None:
@@ -1240,15 +1461,15 @@ class Database:
         """Slet alle gemte signalveje og deres opsætning som symbol (`sv~<id>`: opsætning, kode og tilstand) i én transaktion."""
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 paths = cur.execute("DELETE FROM signal_paths").rowcount
                 setups = cur.execute("DELETE FROM symbol_config WHERE element GLOB 'sv~[0-9]*'").rowcount
                 cur.execute("DELETE FROM symbol_pins WHERE element GLOB 'sv~[0-9]*'")
                 cur.execute("DELETE FROM symbol_state WHERE element GLOB 'sv~[0-9]*'")
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
         log.info("Signalvejene er fjernet af %s: %d veje, %d opsætninger", username, paths, setups)
         return {"paths": paths, "setups": setups}
@@ -1274,15 +1495,15 @@ class Database:
     def delete_symbol_config(self, drawing_id: str, element: str) -> bool:
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 n = cur.execute("DELETE FROM symbol_config WHERE drawing_id = ? AND element = ?",
                                 (drawing_id, element)).rowcount
                 cur.execute("DELETE FROM symbol_pins WHERE drawing_id = ? AND element = ?", (drawing_id, element))
                 cur.execute("DELETE FROM symbol_state WHERE drawing_id = ? AND element = ?", (drawing_id, element))
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
         return n > 0
 
@@ -1408,40 +1629,40 @@ class Database:
         fields = [f for f in changes if f in USER_FIELDS]
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if cur.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone() is None:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return "missing"
                 if fields:
                     sets = ", ".join(f"{f} = ?" for f in fields)
                     cur.execute(f"UPDATE users SET {sets}, updated_at = ? WHERE username = ?",
                                 (*(_db(f, changes[f]) for f in fields), time.time(), username))
                 if keep_admin and _active_admins(cur) == 0:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return "last_admin"
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return "ok"
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def delete_user_guarded(self, username: str) -> str:
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 if cur.execute("DELETE FROM users WHERE username = ?", (username,)).rowcount == 0:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return "missing"
                 if _active_admins(cur) == 0:
-                    cur.execute("ROLLBACK")
+                    self._rollback(cur)
                     return "last_admin"
                 cur.execute("DELETE FROM sessions WHERE username = ?", (username,))
-                cur.execute("COMMIT")
+                self._commit(cur)
                 return "ok"
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     # ------------------------------------------------------------- alarmer
@@ -1536,7 +1757,7 @@ class Database:
                              f" OR (key NOT LIKE 'sym:%' AND tag IN ({','.join('?' * len(tags))})))")
                 args += [system["id"]] + tags
         sql = "SELECT * FROM alarm_events" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
-        rows = self._query(sql, tuple(args) + (limit,))
+        rows = self._query_ro(sql, tuple(args) + (limit,))   # læseforbindelsen: op til 50.000 rækker holder ikke skrivelåsen (PERF-2)
         for r in rows:
             r["value"] = json.loads(r["value"])
         return rows
@@ -1555,14 +1776,14 @@ class Database:
     def set_user_drawings(self, username: str, drawing_ids: list[str]) -> None:
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 cur.execute("DELETE FROM user_drawings WHERE username = ?", (username,))
                 for did in drawing_ids:
                     cur.execute("INSERT INTO user_drawings(username, drawing_id) VALUES (?, ?)", (username, did))
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def delete_drawing_scope(self, drawing_id: str) -> None:
@@ -1623,10 +1844,10 @@ class Database:
 
     def list_audit(self, limit: int, action_prefix: str | None = None) -> list[dict[str, Any]]:
         if action_prefix:
-            rows = self._query("SELECT * FROM audit WHERE action LIKE ? ORDER BY id DESC LIMIT ?",
+            rows = self._query_ro("SELECT * FROM audit WHERE action LIKE ? ORDER BY id DESC LIMIT ?",
                                (action_prefix.replace("%", "") + "%", limit))
         else:
-            rows = self._query("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))
+            rows = self._query_ro("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))
         for r in rows:
             r["detail"] = json.loads(r["detail"])
         return rows
@@ -1687,7 +1908,8 @@ class Database:
                 "VALUES (?,?,?,?,?,?,?,?)",
                 (s["name"], s["tag"], int(s["enabled"]), s["default_value"], json.dumps(s["entries"]),
                  json.dumps(s["exceptions"]), now, now))
-            self._conn.commit()
+            if not self._nested():   # (inde i transaction()/savepoint() er det den yderste, der gemmer)
+                self._conn.commit()
             return int(cur.lastrowid)
 
     def update_schedule(self, sid: int, s: dict[str, Any]) -> None:
@@ -1756,7 +1978,7 @@ class Database:
         now = time.time()
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            self._begin(cur)
             try:
                 # B5 (funktionsanalyse): PIN-koder er ikke i backuppen, men forsvinder med tegningerne (CASCADE) — gem dem
                 # og læg dem tilbage for symboler der stadig findes efter gendannelsen.
@@ -1865,9 +2087,9 @@ class Database:
                     cur.execute("INSERT INTO bindings(drawing_id, element, position, tag, anim, params) VALUES (?,?,?,?,?,?)",
                                 (b["drawing_id"], b["element"], b["position"], b["tag"], b["anim"],
                                  json.dumps(b["params"])))
-                cur.execute("COMMIT")
+                self._commit(cur)
             except Exception:
-                cur.execute("ROLLBACK")
+                self._rollback(cur)
                 raise
 
     def _export_groups(self) -> list[dict[str, Any]]:

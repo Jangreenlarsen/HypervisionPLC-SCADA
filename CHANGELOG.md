@@ -4,6 +4,12 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.35.1 build 0486] — 2026-12-03 — Bølge 5b ydelse: hurtig alarmevaluering og separate læseforbindelser (PERF-1/2)
+
+- **PERF-1**: alarmevalueringen bruger et skrivebeskyttet katalog over tags/PLC'er (ugyldiggøres ved skrivning eller tilbagerulning), et niveau-indeks pr. tag og kun tags med alarmopsætning; hele evalueringen er én transaktion med SAVEPOINT pr. alarm (en fejlende alarm rulles tilbage alene, forsinkelser bevares), lyttere/notifikationer kaldes først efter COMMIT, og en transaktion, SQLite selv har rullet tilbage, afbryder evalueringen (`TransactionLost`) så intet gemmes uden at blive meldt. `PRAGMA synchronous=NORMAL` på hoveddatabasen, højst én evaluering pr. 250 ms, måling i health (`alarm_eval`) og metrics (`scada_alarm_eval_seconds`, `_rollbacks_total` m.fl.). 3000 tags/300 alarmer: 118 → 2,6 ms. Metoder med egen transaktion bruger SAVEPOINT, når de kaldes indlejret (`_begin/_commit/_rollback`).
+- **PERF-2**: skrivebeskyttede læseforbindelser i `Database` (alarmhistorik, audit) og `TrendDatabase` (series, raw, stats, samples_with_prev, newest_ts), så skrivninger, trend-optagelse og deep health ikke venter på lange læsninger. Ensartet låserækkefølge.
+- Filer: `backend/app/storage/db.py`, `trends_db.py`, `services/alarms.py`, `health.py`, `metrics.py`, `ARCHITECTURE.md`; tests `test_perf_alarms.py` (31), `test_alarm_shelf.py`.
+
 ## [6.35.0 build 0485] — 2026-12-03 — Bølge 5a sikkerhed: absolut sessionslevetid, sikker live-forbindelse, adgangskode følger ikke en ny modpart (SIK-5/6/7)
 
 - **SIK-6**: absolut sessionslevetid — tekniker/admin 12 t (`SCADA_SESSION_MAX_HOURS_PRIVILEGED`), læser/operatør 24 t (`SCADA_SESSION_MAX_HOURS`), driftpanel intet loft; 0 = intet loft. Fornyelsen kappes ved loftet, WebSocket fornyer ikke sessionen (undtagen driftpanel), 401 siger "Sessionen er udløbet". Ur der går tilbage klemmes. `app/config.py`, `services/auth.py`, `api/auth.py`, `main.py`.
