@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.39.2 build 0498] — 2026-12-03 — CI: tidsjobbets "kun disse"-runder beholder "tilbyd tid"
+
+Slutstatussen i tidsjobbet forventer, at SCADA tilbyder tid; de nye "kun disse"-runder gemte med `SERVE=0`. De gemmer nu med `SERVE=1 ALLOW=10.1.1.0/24`. `.github/workflows/ci.yml`.
+
 ## [6.39.2 build 0497] — 2026-12-03 — CI: tidsjobbet afprøver både en nået og en ikke-nået kilde ved "kun disse servere"
 
 CI-containeren kører ingen chronyd, så den nye sikring (ingen kilde nået → den forrige opsætning gendannes) fik runden med "kun disse servere" til at fejle. Jobbet afprøver nu (a) at en ikke-nået kilde giver `failed` og en byte-identisk chrony.conf, og (b) med en falsk chronyc med en nået kilde, at pool kommenteres ud og gendannes. `.github/workflows/ci.yml`.

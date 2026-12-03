@@ -242,7 +242,7 @@ jobs:
           cp /etc/chrony/chrony.conf /tmp/chrony.conf.orig
           # (a) ingen kørende chronyd i containeren → ingen kilde nås: "kun disse" skal FEJLE og gendanne chrony.conf (R2-1)
           rm -f /tmp/data/config/time.request
-          printf 'ID=ci-only-x\nBY=ci\nSERVERS=ntp.example.dk\nONLY=1\nSERVE=0\nEMERGENCY=0\nTIMEZONE=Europe/Copenhagen\n' > /tmp/data/config/time.request
+          printf 'ID=ci-only-x\nBY=ci\nSERVERS=ntp.example.dk\nONLY=1\nSERVE=1\nALLOW=10.1.1.0/24\nEMERGENCY=0\nTIMEZONE=Europe/Copenhagen\n' > /tmp/data/config/time.request
           DATA=/tmp/data STATE=/tmp/net SYSTEMCTL=/tmp/stub/systemctl TIMEDATECTL=/tmp/stub/timedatectl SOURCES_WAIT=2 \
             INFO=/opt/scada/deploy/time-info.py sh /opt/scada/deploy/apply-time.sh
           grep -q '"state":"failed"' /tmp/net/time-apply.json && grep -q 'forrige opsætning' /tmp/net/time-apply.json || { cat /tmp/net/time.log; exit 1; }
@@ -252,7 +252,7 @@ jobs:
           chmod +x /tmp/stub/chronyc
           for only in 1 0; do
             rm -f /tmp/data/config/time.request
-            printf 'ID=ci-only%s\nBY=ci\nSERVERS=ntp.example.dk\nONLY=%s\nSERVE=0\nEMERGENCY=0\nTIMEZONE=Europe/Copenhagen\n' "$only" "$only" > /tmp/data/config/time.request
+            printf 'ID=ci-only%s\nBY=ci\nSERVERS=ntp.example.dk\nONLY=%s\nSERVE=1\nALLOW=10.1.1.0/24\nEMERGENCY=0\nTIMEZONE=Europe/Copenhagen\n' "$only" "$only" > /tmp/data/config/time.request
             DATA=/tmp/data STATE=/tmp/net SYSTEMCTL=/tmp/stub/systemctl TIMEDATECTL=/tmp/stub/timedatectl CHRONYC=/tmp/stub/chronyc \
               INFO=/opt/scada/deploy/time-info.py sh /opt/scada/deploy/apply-time.sh
             grep -q '"state":"ok"' /tmp/net/time-apply.json || { cat /tmp/net/time.log; exit 1; }
