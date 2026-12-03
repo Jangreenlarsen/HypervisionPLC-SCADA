@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { scopeFragment } from './svg';
+  import { trapFocus } from './focusTrap';
   // "Erstat med symbol": vælg hvilket bibliotekssymbol den markerede tegnede del skal erstattes af. Forslag ud fra delens
   // form (symbolSuggest.ts), eller søg i hele biblioteket. Selve erstatningen sker i Tegn (host-API'et), i ét fortryd-trin.
   import { previewViewBox, PIPE_IDS, type SymbolDef } from './symbols';
@@ -78,7 +80,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={onclose}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel dlg" role="dialog" aria-modal="true" aria-label="Erstat med symbol" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div class="panel dlg" role="dialog" aria-modal="true" use:trapFocus aria-label="Erstat med symbol" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <header class="row head">
       <h2>Erstat med symbol</h2>
       <span class="muted small">{describe}</span>
@@ -91,7 +93,7 @@
         <div class="grid">
           {#each suggestions.slice(0, 6) as g (g.id)}
             <button class="sym" class:sel={chosen?.id === g.id} onclick={() => choose(g.symbol)} title={g.why}>
-              <svg viewBox="-4 -4 168 152" aria-hidden="true" {@attach fit(g.id)}>{@html g.symbol.svg}</svg>
+              <svg class="hv-scope" viewBox="-4 -4 168 152" aria-hidden="true" {@attach fit(g.id)}>{@html scopeFragment(g.symbol.svg)}</svg>
               <span>{g.symbol.label}</span>
               <span class="why muted">{g.why}</span>
             </button>
@@ -108,7 +110,7 @@
           <div class="grid">
             {#each found.slice(0, 12) as s (s.id)}
               <button class="sym" class:sel={chosen?.id === s.id} onclick={() => choose(s)} title={s.hint}>
-                <svg viewBox="-4 -4 168 152" aria-hidden="true" {@attach fit(s.id)}>{@html s.svg}</svg>
+                <svg class="hv-scope" viewBox="-4 -4 168 152" aria-hidden="true" {@attach fit(s.id)}>{@html scopeFragment(s.svg)}</svg>
                 <span>{s.label}</span>
                 <span class="why muted">{sectionLabel(s)}</span>
               </button>

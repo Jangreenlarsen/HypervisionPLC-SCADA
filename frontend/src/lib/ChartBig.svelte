@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // Trendgraf i stor udgave (v1.15.0): et tryk på et trend-symbol på Overview viser grafen stort, med valg af periode og en knap
   // tilbage til tegningen (også Esc og klik udenfor). Grafen tegnes af samme kode som i tegningen (chartRender.mountChartIn).
   import { onDestroy, onMount } from 'svelte';
@@ -36,7 +37,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={onclose}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel big" role="dialog" aria-modal="true" aria-label={title} tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div class="panel big" role="dialog" aria-modal="true" use:trapFocus aria-label={title} tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <header class="row head">
       <button class="primary" onclick={onclose}>← Tilbage til tegningen</button>
       <h2>{title}</h2>

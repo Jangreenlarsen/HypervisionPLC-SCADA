@@ -41,7 +41,7 @@
     </div>
   </div>
   <p class="muted small">Hvordan SCADA-serveren og PLC'erne har det lige nu. Siden opdaterer sig selv hvert {REFRESH_MS / 1000}. sekund.</p>
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
 
   {#if health}
     <div class="summary {levelClass(health.level)}" role="status">

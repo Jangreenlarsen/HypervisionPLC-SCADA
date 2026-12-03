@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createLoadGuard, shouldLoadFromHash } from './loadGuard';
+import { createLoadGuard, drawingPrint, shouldLoadFromHash } from './loadGuard';
 
 describe('createLoadGuard', () => {
   it('kun den nyeste indlæsning er gældende', () => {
@@ -43,5 +43,21 @@ describe('shouldLoadFromHash', () => {
   it('i gang med en anden: skiftet gælder (også tilbage til den viste tegning)', () => {
     expect(shouldLoadFromHash('c', 'a', 'b')).toBe(true);
     expect(shouldLoadFromHash('a', 'a', 'b')).toBe(true);     // tilbage-knap mens b hentes: a skal vinde
+  });
+});
+
+describe('drawingPrint (UI-3)', () => {
+  it('ændres ved ny udgivet version, nyt ændringstidspunkt og deaktivering — og er ens for en uændret tegning', () => {
+    const base = { active_version: 3, updated_at: '2026-12-01T10:00:00', disabled: false };
+    expect(drawingPrint({ ...base })).toBe(drawingPrint({ ...base }));
+    expect(drawingPrint({ ...base, active_version: 4 })).not.toBe(drawingPrint(base));
+    expect(drawingPrint({ ...base, updated_at: '2026-12-02T08:00:00' })).not.toBe(drawingPrint(base));
+    expect(drawingPrint({ ...base, disabled: true })).not.toBe(drawingPrint(base));
+  });
+
+  it('version 0 er en gyldig version (ikke "ukendt"), og en ukendt tegning giver tomt aftryk', () => {
+    expect(drawingPrint({ active_version: 0 })).toBe('0||0');
+    expect(drawingPrint(undefined)).toBe('');
+    expect(drawingPrint(null)).toBe('');
   });
 });

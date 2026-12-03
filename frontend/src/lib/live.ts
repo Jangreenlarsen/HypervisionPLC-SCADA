@@ -84,11 +84,15 @@ export class LiveClient {
     if (this.timer) clearTimeout(this.timer);
     if (this.subTimer) clearTimeout(this.subTimer);
     if (this.watchdog) clearInterval(this.watchdog);
-    this.ws?.close();
+    const ws = this.ws;
+    if (ws) { ws.onopen = ws.onmessage = ws.onclose = null; }   // den lukkede forbindelse må ikke melde noget senere
+    ws?.close();
   }
 
   /** Forbindelsen er tabt: marker data som forældede og forbind igen (fra onclose og fra vagten). */
   private lost(): void {
+    // En lukket klient melder intet mere (F-24): ellers kom en sen onclose fra close() og satte "Ingen forbindelse" i topbaren efter nyt login
+    if (this.closed) return;
     if (this.connected) this.staleSince = this.lastMsg || Date.now();
     this.connected = false;
     this.onStatus(this.plcs, false, this.lastError, this.plcsKnown);
@@ -153,6 +157,10 @@ export class LiveClient {
           this.rejected = false;
           this.lastError = null;
           this.onStatus(this.plcs, true, null, this.plcsKnown);
+        } else if (msg.type === 'snapshot' && this.lastError) {
+          // et gyldigt abonnement efter en afvist (fx for mange tags): fejlen er ikke længere aktuel
+          this.lastError = null;
+          this.onStatus(this.plcs, this.connected, null, this.plcsKnown);
         }
       } else if (msg.type === 'plcs') {
         this.plcs = msg.plcs;
@@ -162,6 +170,8 @@ export class LiveClient {
       else if (msg.type === 'error') {
         console.error('Live-fejl fra server:', msg.error);
         this.lastError = typeof msg.error === 'string' ? msg.error : null;
+        // vis serverens egen tekst (UI-4: fx over 2000 tags i abonnementet) — ikke kun i konsollen
+        this.onStatus(this.plcs, this.connected, this.lastError, this.plcsKnown);
       }
       // 'ping' (livstegn): kun tidspunktet ovenfor
     };

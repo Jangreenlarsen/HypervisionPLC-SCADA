@@ -91,7 +91,7 @@
   onMount(refresh);
 </script>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 {#if info}<div class="notice">{info}</div>{/if}
 
 <section class="panel">

@@ -67,9 +67,9 @@
     Få besked, når en alarm rejses eller ophører — som webhook (til Node-RED, Home Assistant, ntfy, Slack/Teams …) og/eller e-mail.
     Adresser, token og adgangskode er skriv-kun: de gemmes kun på serveren og vises aldrig igen. Flere alarmer inden for samletiden sendes som <em>én</em> besked.
   </p>
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
   {#each failing as [channel, message]}
-    <div class="error">{CHANNEL_TEXT[channel] ?? channel} kan ikke sendes: {message}</div>
+    <div class="error" role="alert">{CHANNEL_TEXT[channel] ?? channel} kan ikke sendes: {message}</div>
   {/each}
 
   {#if form && info}

@@ -79,7 +79,7 @@
   {#if loading}<span class="muted small">Beregner …</span>{/if}
 </div>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 
 {#if !tags.length}
   <div class="panel notice">

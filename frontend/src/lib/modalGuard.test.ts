@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { shortcutsBlocked } from './modalGuard';
+import { modalAbove, shortcutsBlocked } from './modalGuard';
 
 afterEach(() => { document.body.innerHTML = ''; });
 
@@ -21,5 +21,16 @@ describe('shortcutsBlocked', () => {
   it('en lukket dialog blokerer ikke', () => {
     document.body.innerHTML = '<div role="dialog" aria-modal="false"></div><input id="c">';
     expect(shortcutsBlocked(document.getElementById('c'))).toBe(false);
+  });
+});
+
+describe('modalAbove (UI-6)', () => {
+  it('et spørgsmål efter siden i dokumentet ligger oven på siden dialog; en enlig dialog har intet over sig', () => {
+    document.body.innerHTML = '<main><div id="d" aria-modal="true"></div></main><div id="ask" aria-modal="true"></div>';
+    expect(modalAbove(document.getElementById('d'))).toBe(true);
+    expect(modalAbove(document.getElementById('ask'))).toBe(false);
+    document.getElementById('ask')!.remove();
+    expect(modalAbove(document.getElementById('d'))).toBe(false);
+    expect(modalAbove(null)).toBe(false);
   });
 });

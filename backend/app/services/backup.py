@@ -505,16 +505,21 @@ class BackupService:
 
     def list_server_backups(self) -> list[dict[str, Any]]:
         out = []
+        def stat(p: Path) -> os.stat_result | None:
+            try:
+                return p.stat()
+            except OSError:            # en fil, der blev beskåret/slettet, mens listen blev lavet — springes over, vælter ikke listen
+                return None
         for p, kind in reversed(self._config_files()):
-            st = p.stat()
-            out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime, "kind": _KIND_TEXT.get(kind, kind)})
+            if (st := stat(p)) is not None:
+                out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime, "kind": _KIND_TEXT.get(kind, kind)})
         for p in reversed(self._dr_files()):
-            st = p.stat()
-            out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime, "kind": DR_KIND_TEXT})
+            if (st := stat(p)) is not None:
+                out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime, "kind": DR_KIND_TEXT})
         for p in sorted(self.backup_dir.glob("trends-*.db.gz"), reverse=True):
-            st = p.stat()
-            out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime,
-                        "kind": "historik" if p.name.startswith("trends-auto-") else "historik før PLC fjernet"})
+            if (st := stat(p)) is not None:
+                out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime,
+                            "kind": "historik" if p.name.startswith("trends-auto-") else "historik før PLC fjernet"})
         return sorted(out, key=lambda f: f["created"], reverse=True)
 
     # ------------------------------------------------------- trend-historik
@@ -1047,8 +1052,10 @@ class BackupService:
 
     async def restore(self, backup: Any, actor: str) -> dict[str, Any]:
         async with self._lock:
-            data = self.validate(backup)
-            before = self.save_to_server("foer-restore", actor)
+            # validering og sikkerhedskopien før gendannelsen (database, tegningsfiler, gzip, fsync) er blokerende: i tråde, så live-data,
+            # alarmer og login ikke fryser, mens en stor backup behandles (DRI-9)
+            data = await asyncio.to_thread(self.validate, backup)
+            before = await asyncio.to_thread(self.save_to_server, "foer-restore", actor)
             old_plcs = {p["key"]: (p["base_url"], bool(p["verify_tls"])) for p in self.db.list_plcs()}
             old_keys = set(old_plcs)
             await asyncio.to_thread(self._swap_in_project, data)      # låsen tages i tråden: event-loopet blokeres ikke

@@ -70,7 +70,7 @@
   onDestroy(() => clearInterval(timer));
 </script>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 {#if info}<div class="notice">{info}</div>{/if}
 {#if removing}
   <PlcRemove plc={removing} onclose={() => (removing = null)} ondone={(m) => { removing = null; info = m; void refresh(); }} />

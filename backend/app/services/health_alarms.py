@@ -24,7 +24,8 @@ log = logging.getLogger(__name__)
 
 # Problemer der kun står på Status-siden: "siden opstart" varer til genstart og ville give en alarm, der aldrig ophører.
 # `dr_backup` (DRI-2: ingen katastrofekopi uden for maskinen) er en opsætningsråd til administratoren, ikke en driftsalarm til betjeningen.
-NO_ALARM_CODES = frozenset({"plc", "power_past", "dr_backup"})
+# Det samme gælder `restarts` og `units_failed` (DRI-8: varer til næste manuelle start/nulstilling af enheden) og `env` (DRI-9: tastefejl i miljøfilen).
+NO_ALARM_CODES = frozenset({"plc", "power_past", "dr_backup", "restarts", "units_failed", "env"})
 
 
 class HealthAlarms:
@@ -59,7 +60,9 @@ class HealthAlarms:
         if not self.sampled:
             self._restored = {k[4:] for k in self._stored_rows()}
             self.sampled = True
-        current = {p["code"]: p for p in problems if p.get("code") and p["code"] not in NO_ALARM_CODES}
+        # (en gul advarsel om lidt plads på en ekstra disk — backup, /var/log — er til Status, ikke en alarm til betjeningen; rød er)
+        current = {p["code"]: p for p in problems if p.get("code") and p["code"] not in NO_ALARM_CODES
+                   and not (p["code"].startswith("disk_") and p["level"] != "error")}
         for code, p in current.items():
             prev = self.active.get(code)
             fresh = prev is not None and now - prev["last"] <= self.hold_s

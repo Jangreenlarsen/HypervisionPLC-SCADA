@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import sysunits
 from .backup_targets import DR_WARN_FACTOR, expected_interval_h
 from .. import sdnotify
 from ..config import read_version
@@ -40,6 +41,8 @@ THROTTLE_RECENT_S = 300.0
 BACKUP_GRACE_S = 600.0                        # første automatiske backup tages 5 min efter start (backup.py)
 CGROUP_WARN_FRAC = 0.75                       # af cgroup'ens MemoryMax (deploy/hypervisionplc-scada.service)
 LAG_LOG_ERROR_S = 5.0                         # lag så langt, at det logges som fejl (watchdog-grænsen er 30 s)
+WAL_WARN_BYTES = 256 * 1024 ** 2             # en WAL-fil så stor betyder, at SQLite ikke kan tømme den (en langvarig læsning blokerer)
+RESTART_RECENT_S = 86400.0                    # en automatisk genstart er kun interessant, hvis den seneste ligger så kort tid tilbage
 CERT_WARN_DAYS, CERT_ERROR_DAYS = 21, 7   # certifikatets levetid (Let's Encrypt fornyes ved 30 dage; gul/rød er en fornyelse, der er stoppet)
 
 # Raspberry Pi `get_throttled`: bit 0 undervoltage, 1 frekvens begrænset, 2 throttlet, 3 blød temperaturgrænse;
@@ -295,6 +298,47 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     if (proc.get("oom_kills") or 0) > 0:
         n = proc["oom_kills"]
         problems.append(_problem("warn", "server", f"SCADA er blevet genstartet pga. hukommelsesloftet {n} gang{'e' if n != 1 else ''}", "oom"))
+    env = d.get("env_warnings") or []
+    if env:        # DRI-9: tastefejl i miljøfilen — vises, aldrig tavst
+        problems.append(_problem("warn", "server", f"Miljøfilen /etc/hypervisionplc-scada.env har {len(env)} advarsel{'er' if len(env) != 1 else ''}: "
+                                                   f"{'; '.join(env[:3])}{' …' if len(env) > 3 else ''} — ret den og genstart tjenesten", "env"))
+
+    # DRI-8: systemd-enhederne, flere mounts og databasernes WAL
+    un = d.get("units") or {}
+    sc = un.get("scada") or {}
+    if sc.get("result") == "oom-kill" and "oom" not in {p["code"] for p in problems}:
+        problems.append(_problem("warn", "server", "SCADA-tjenesten blev sidst dræbt af hukommelsesloftet (systemd: oom-kill)", "oom"))
+    if (sc.get("restarts") or 0) > 0 and d.get("uptime_s", 0) < RESTART_RECENT_S:
+        n = sc["restarts"]
+        problems.append(_problem("warn", "server", f"SCADA-tjenesten er genstartet automatisk {n} gang{'e' if n != 1 else ''} siden sidste manuelle start "
+                                                   "(nedbrud, hukommelsesloft eller watchdog) — se årsagen: scada-tool logs --fejl", "restarts"))
+    llm = un.get("llm") or {}
+    if llm.get("oom") or (llm.get("oom_kills") or 0) > 0 or llm.get("result") == "oom-kill":   # (systemd: Result=oom-kill, eller cgroup'ens tæller)
+        n = llm.get("oom_kills") or 0
+        problems.append(_problem("warn", "assist", "Hjælperens LLM-tjeneste er løbet tør for hukommelse"
+                                                   + (f" ({n} gang{'e' if n != 1 else ''} siden den startede)" if n else "") +
+                                                   " — vælg en mindre model eller en større hardwareprofil (System › Hjælper)", "llm_oom"))
+    failed = un.get("failed") or []
+    if failed:
+        problems.append(_problem("warn", "server", f"{len(failed)} af SCADA's systemd-enheder er fejlet: {', '.join(failed[:5])}"
+                                                   f"{' …' if len(failed) > 5 else ''} — se: systemctl status {failed[0]}", "units_failed"))
+    for m in d.get("mounts") or []:
+        if m.get("fstype") in ("tmpfs", "ramfs", "devtmpfs"):
+            continue      # RAM-diske (fx log2ram på en Pi) er små af natur og tømmes af systemet — ingen advarsel
+        # kun brøken: de faste byte-grænser (1 GB / 200 MB) passer til datadisken, ikke til en lille /var/log- eller backup-partition
+        mfrac = m["free"] / m["total"] if m["total"] else 1.0
+        if mfrac < DISK_ERROR_FRAC:
+            level = "error"
+        elif mfrac < DISK_WARN_FRAC:
+            level = "warn"
+        else:
+            continue
+        problems.append(_problem(level, "disk", f"{'Næsten fuld' if level == 'error' else 'Lav ledig plads på'} {m['label']} ({m['path']}): "
+                                                f"{m['free'] / 1e9:.2f} GB ledig ({mfrac * 100:.0f} %)", f"disk_{m['label']}"))
+    for name, f in (d.get("db_files") or {}).items():
+        if (f.get("wal_bytes") or 0) > WAL_WARN_BYTES:
+            problems.append(_problem("warn", "database", f"Databasens skrivelog ({name}) er {f['wal_bytes'] / 1e6:.0f} MB — SQLite kan ikke tømme den "
+                                                         "(en langvarig læsning holder den åben); genstart tjenesten, hvis det varer ved", f"wal_{name}"))
     thr = host.get("throttled")
     if thr:
         if thr["now"]:
@@ -452,6 +496,7 @@ class HealthService:
             "now": now, "started": self.started, "uptime_s": round(now - self.started),
             "version": read_version(), "plcs": plcs,
             "db_integrity": getattr(state, "db_integrity", None),       # quick_check ved opstart (DRI-1)
+            "env_warnings": list(getattr(state, "env_warnings", None) or []),   # miljøfilen (DRI-9)
             "loop": {"lag_last_s": round(self.lag_last, 4), "lag_max_s": self.lag_max(lag_window_s)},
             "ws_clients": self.ws_clients, "ws_rejected": dict(self.ws_rejected), "alarms": state.alarm_service.summary(None),
             # alarmevalueringens tid (PERF-1): sidste og største seneste minut, antal og antal over 200 ms
@@ -500,6 +545,8 @@ class HealthService:
             "cleanup": self._cleanup(state),
             "tls": read_tls(state.settings.net_state_dir),
             "process": read_process_memory(),
+            "units": sysunits.units(), "mounts": self._mounts(state),
+            "db_files": sysunits.read_db_files(state.settings.db_path, getattr(getattr(state, "trend_db", None), "path", None)),
             "assist_fit": a.installed_fit() if (a := getattr(state, "assistant", None)) else None,
             "assist_unit": a.service_unit() if a else None,
         }
@@ -530,6 +577,20 @@ class HealthService:
         except OSError:
             return None
         return {"total": du.total, "used": du.used, "free": du.free}
+
+    @staticmethod
+    def _mounts(state: Any) -> list[dict[str, Any]]:
+        """Fri plads på de diske SCADA skriver til: data, backup, trend-databasen, /var/log og / (hver disk kun én gang; datadisken
+        vurderes af `disk`, så den er ikke med her)."""
+        backup_dir = getattr(getattr(state, "backup_service", None), "backup_dir", None)
+        trend = getattr(getattr(state, "trend_db", None), "path", None)
+        paths: list[tuple[str, Path]] = [("data", state.settings.data_dir)]
+        if backup_dir is not None:
+            paths.append(("backup", Path(backup_dir)))
+        if trend is not None:
+            paths.append(("trend", Path(trend).parent))
+        paths += [("log", Path("/var/log")), ("system", Path("/"))]
+        return [m for m in sysunits.read_mounts(paths) if m["label"] != "data"]
 
     @staticmethod
     def _trends(state: Any) -> dict[str, Any]:

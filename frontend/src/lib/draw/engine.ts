@@ -3,6 +3,7 @@
 // editor: svgedit-host/scada-core.js. Her ligger kun det, SVG-Edit-appen ellers gjorde: rulleflade, zoom og tastatur.
 import SvgCanvas from '@svgedit/svgcanvas';
 import { shortcutsBlocked } from '../modalGuard';
+import { scopeSvgStyles, unscopeSvgStyles } from '../svgScope';
 // @ts-expect-error — ren JS-modul uden typer (deles med den gamle værtsside)
 import { createScada } from '../../../svgedit-host/scada-core.js';
 
@@ -25,6 +26,9 @@ export const CANVAS_CONFIG = {
   dynamicOutput: false,
   show_outside_canvas: true,
 };
+
+/** SIK-10: tegningens egen rod i lærredet — dens <style> scopes hertil, så den ikke rammer SVG-Edits greb og markeringer. */
+const DRAWING_SCOPE = '#svgcontent';
 
 /** Formværktøjerne (scada-core setShapeTool, v3.33.0). */
 export const SHAPE_TOOLS = ['polygon', 'star', 'regpoly', 'arc'];
@@ -240,7 +244,8 @@ export function createEngine(workarea: HTMLElement, textInput: HTMLInputElement,
   api = createScada({
     canvas: () => canvas,
     loadFromString: (svg: string) => {
-      const ok = canvas.setSvgString(svg) !== false;
+      // SIK-10: en <style> i tegningen gælder ellers hele siden. Den scopes til selve tegningen (`#svgcontent`, ikke lærredets greb ved siden af) og gemmes uden præfikset igen
+      const ok = canvas.setSvgString(scopeSvgStyles(svg, DRAWING_SCOPE)) !== false;
       if (ok) { updateCanvas(true); zoomFit(); }
       return ok;
     },
@@ -248,6 +253,16 @@ export function createEngine(workarea: HTMLElement, textInput: HTMLInputElement,
     gridHost: () => workarea,
     curConfig: () => canvas.getCurConfig?.(),
   });
+  // …og tegningen, der gemmes eller beregnes på, har sine <style>-regler uden præfiks (som de blev uploadet)
+  const rawGetSvg = api.getSvg.bind(api);
+  const rawPreviewSvg = api.previewSvg.bind(api);
+  const rawInsertSymbol = api.insertSymbol.bind(api);
+  const rawElementMarkup = api.elementMarkup.bind(api);
+  // et bibliotekssymbol med <style> scopes, når det kommer ind i lærredet, og markup der tages ud (Gem som symbol) får det fjernet igen
+  api.insertSymbol = (fragment: string, baseId: string, at?: unknown) => rawInsertSymbol(scopeSvgStyles(fragment, DRAWING_SCOPE), baseId, at);
+  api.elementMarkup = (id: string) => unscopeSvgStyles(rawElementMarkup(id), DRAWING_SCOPE);
+  api.getSvg = () => unscopeSvgStyles(rawGetSvg(), DRAWING_SCOPE);
+  api.previewSvg = () => { const text = rawPreviewSvg(); return typeof text === 'string' ? unscopeSvgStyles(text, DRAWING_SCOPE) : text; };
   // window.scada: samme indgang som den gamle editor havde i sin iframe — bruges af manualens skærmbillede-script
   (window as unknown as { scada?: unknown }).scada = api;
   // API'ets onMode følger værktøjsskift fra både os og lærredet (fx tilbage til Vælg efter tekst)

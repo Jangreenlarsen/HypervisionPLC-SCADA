@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // "Gem som symbol" (v3.28.0): det valgte objekt/den valgte gruppe gemmes i symbolbiblioteket med grafik, navngivne dele
   // og standardopsætning. Selve udtrækket sker på serveren (services/library.py) ud fra tegningens gemte version.
   import { post } from './api';
   import { OWN_SECTION, sections, type OwnSymbol } from './library';
   import { library, loadLibrary } from './libraryStore.svelte';
   import { sanitizeSvgFragment } from './svg';
+  import { newScopeClass } from './svgScope';
 
   let { drawingId, version, element, box, markup, suggested, onclose, ondone }: {
     drawingId: string;
@@ -23,13 +25,14 @@
   let label = $state(suggested);
   let hint = $state('');
   let section = $state(OWN_SECTION);
+  const scope = newScopeClass();   // eget scope til forhåndsvisningen (SIK-10)
   let keepTags = $state(false);
   let busy = $state(false);
   let error = $state('');
 
   // Et symbol kendes på sit navn (et omdøbt symbol beholder sin type)
   const existing = $derived<OwnSymbol | undefined>(library.own.find((s) => s.label.toLowerCase() === label.trim().replace(/\s+/g, ' ').toLowerCase()));
-  const preview = $derived(sanitizeSvgFragment(markup));
+  const preview = $derived(sanitizeSvgFragment(markup, `.${scope}`));
   const viewBox = $derived(`${box.x - 4} ${box.y - 4} ${box.w + 8} ${box.h + 8}`);
 
   async function save(): Promise<void> {
@@ -60,7 +63,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={onclose}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel dlg" role="dialog" aria-modal="true" aria-label="Gem som symbol" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div class="panel dlg" role="dialog" aria-modal="true" use:trapFocus aria-label="Gem som symbol" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <header class="row head">
       <h2>Gem som symbol</h2>
       <span class="muted small">{Math.round(box.w)} × {Math.round(box.h)}</span>
@@ -68,7 +71,7 @@
     </header>
     <div class="body">
       <div class="cols">
-        <div class="pv"><svg {viewBox} aria-label="Forhåndsvisning">{@html preview}</svg></div>
+        <div class="pv"><svg class={scope} {viewBox} aria-label="Forhåndsvisning">{@html preview}</svg></div>
         <div class="form">
           <label class="field">Navn i biblioteket
             <input bind:value={label} maxlength="40" placeholder="fx Pumpestation" />

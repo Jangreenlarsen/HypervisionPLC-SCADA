@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './lib/focusTrap';
   import { onMount } from 'svelte';
   import { BUNDLE, isStale } from './lib/staleCheck';
   import { ApiError, get, onUnauthorized, post, roleAtLeast, type Alarm, type AlarmSummary, type Me, type PlcSummary } from './lib/api';
@@ -8,36 +9,13 @@
   import { mayLeave } from './lib/leaveGuard';
   import { RELOGIN_EVENT, reloginOutcome } from './lib/sessionGuard';
   import Overview from './pages/Overview.svelte';
-  import Drawings from './pages/Drawings.svelte';
-  import Tags from './pages/Tags.svelte';
-  import Plcs from './pages/Plcs.svelte';
-  import Users from './pages/Users.svelte';
-  import Editor from './pages/Editor.svelte';
-  import DrawEditor from './pages/DrawEditor.svelte';
-  import Audit from './pages/Audit.svelte';
-  import Status from './pages/Status.svelte';
-  import Notifications from './pages/Notifications.svelte';
-  import Integrations from './pages/Integrations.svelte';
-  import Certificates from './pages/Certificates.svelte';
-  import Backup from './pages/Backup.svelte';
-  import Update from './pages/Update.svelte';
-  import SystemAssist from './pages/SystemAssist.svelte';
-  import SystemConfig from './pages/SystemConfig.svelte';
-  import Manual from './pages/Manual.svelte';
-  import Alarms from './pages/Alarms.svelte';
-  import Energy from './pages/Energy.svelte';
-  import Schedules from './pages/Schedules.svelte';
-  import Trends from './pages/Trends.svelte';
-  import SymbolTest from './pages/SymbolTest.svelte';
-  import Simulator from './pages/Simulator.svelte';
-  import SymbolEditor from './pages/SymbolEditor.svelte';
-  import { LiveClient } from './lib/live';
+  import { LiveHandle } from './lib/liveHub';
   import Login from './pages/Login.svelte';
   import ChangePassword from './pages/ChangePassword.svelte';
   import AskDialog from './lib/AskDialog.svelte';
-  import AssistPanel from './lib/AssistPanel.svelte';
+  import Lazy from './lib/Lazy.svelte';
   import { assist, refreshAssist, resetAssist } from './lib/assistStore.svelte';
-  import { clearTurns } from './lib/assist';
+  import { clearTurns } from './lib/assistTurns';
 
 
   let route = $state(location.hash.slice(1) || 'overview');
@@ -56,7 +34,7 @@
   $effect(() => { if (!me) { sessionExpired = false; reloginNote = ''; } });
   $effect(() => { if (!sessionExpired) pollStopped = false; });
   let alarmSummary = $state<AlarmSummary>({ active: 0, unacked: 0, high: 0 });
-  let alarmLive: LiveClient | null = null;
+  let alarmLive: LiveHandle | null = null;
   // NY-2: lyd (valgfri, pr. browser) og skærmlæser-besked ved en NY ukvitteret alarm; første liste efter sidens åbning er tavs
   const alarmWatcher = new AlarmWatcher();
   let liveNote = $state('');          // aria-live (polite)
@@ -87,7 +65,7 @@
   // Én let WebSocket til alarmklokken i toppen (abonnerer ikke på tags).
   $effect(() => {
     if (me && !me.must_change_password && !alarmLive) {
-      alarmLive = new LiveClient(() => {}, (p, c, err, known) => { livePlcs = p; liveUp = c; liveError = err ?? null; plcsKnown = !!known; });
+      alarmLive = new LiveHandle(() => {}, (p, c, err, known) => { livePlcs = p; liveUp = c; liveError = err ?? null; plcsKnown = !!known; });
       alarmLive.onAlarms = (s, active, resend) => { alarmSummary = s; onNewAlarms(active, resend === true); };
       alarmLive.subscribe([]);
     } else if (!me && alarmLive) {
@@ -276,6 +254,17 @@
   // Driftpanel (fx en skærm i produktionen): kun drifttegningen. Først når adgangskoden er skiftet — før det vises
   // det almindelige skift-adgangskode-billede.
   const isPanel = $derived(me?.role === 'panel' && !me.must_change_password && !changingPassword);
+  // Driftpanelet henter kun Overview ved start (UI-5). Alarmer og Trends hentes lidt efter, mens forbindelsen er der — en skærm på et ustabilt
+  // net skal kunne åbne dem senere uden at hente dem dér. Mislykkes det, forsøger siden igen, når den åbnes (Lazy prøver flere gange).
+  $effect(() => {
+    if (!isPanel) return;
+    const t = setTimeout(() => {
+      for (const load of [() => import('./pages/Alarms.svelte'), () => import('./pages/Trends.svelte')]) {
+        load().catch((e) => console.warn('Forhåndshentning af en side fejlede (hentes igen ved brug):', e));
+      }
+    }, 3000);
+    return () => clearTimeout(t);
+  });
   // Driftpanelet må åbne Alarmer (kvittering) og Trends fra genvejene i tegningen; rettighederne håndhæves i backend
   const panelPage = $derived(isPanel && (page === 'alarms' || page === 'trends') ? page : null);
 </script>
@@ -293,11 +282,11 @@
   <!-- Driftpanel: kun drifttegningen — ingen topmenu, alarmklokke eller sidefod (kildekode-linket står i kolonnen) -->
   <main class="panel-mode" inert={sessionExpired}>
     {#if stale}{@render staleBanner()}{/if}
-    {#if error}<div class="error">{error}</div>{/if}
+    {#if error}<div class="error" role="alert">{error}</div>{/if}
     {#if panelPage === 'alarms'}
-      <Alarms canAck={true} />
+      <Lazy load={() => import('./pages/Alarms.svelte')} canAck={true} />
     {:else if panelPage === 'trends'}
-      <Trends canEdit={false} {route} />
+      <Lazy load={() => import('./pages/Trends.svelte')} canEdit={false} {route} />
     {:else}
       <Overview {route} canOperate={true} panel sourceUrl={info?.source_url ?? ''} onlogout={logout} />
     {/if}
@@ -374,12 +363,12 @@
   <span class="ver" title="HypervisionPLC SCADA v{v.version} build {v.build}">v{v.version}<span class="verbuild">{' · b'}{v.build}</span></span>
 {/snippet}
 
-{#if me && !me.must_change_password && !isPanel && assist.available}<AssistPanel {route} {page} />{/if}
+{#if me && !me.must_change_password && !isPanel && assist.available}<Lazy load={() => import('./lib/AssistPanel.svelte')} {route} {page} />{/if}
 
 <!-- Åbent hjælper-panel: på brede skærme rykker indholdet til side (panelet må ikke dække fx Kvittér/Forklar) -->
 <main class:with-assist={assist.open && assist.available} inert={sessionExpired}>
   {#if stale}{@render staleBanner()}{/if}
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
   {#if !checked}
     <p class="muted">Indlæser …</p>
   {:else if !me}
@@ -391,51 +380,51 @@
       oncancel={() => (changingPassword = false)}
     />
   {:else if page === 'schedules'}
-    <Schedules />
+    <Lazy load={() => import('./pages/Schedules.svelte')} />
   {:else if page === 'energy'}
-    <Energy {canEdit} />
+    <Lazy load={() => import('./pages/Energy.svelte')} {canEdit} />
   {:else if page === 'trends'}
-    <Trends {canEdit} {route} />
+    <Lazy load={() => import('./pages/Trends.svelte')} {canEdit} {route} />
   {:else if page === 'alarms'}
-    <Alarms canAck={roleAtLeast(me.role, 'operator')} />
+    <Lazy load={() => import('./pages/Alarms.svelte')} canAck={roleAtLeast(me.role, 'operator')} />
   {:else if page === 'draw'}
-    <DrawEditor {route} />
+    <Lazy load={() => import('./pages/DrawEditor.svelte')} {route} />
   {:else if page === 'editor'}
-    <Editor {route} />
+    <Lazy load={() => import('./pages/Editor.svelte')} {route} />
   {:else if page === 'drawings'}
-    <Drawings {canEdit} />
+    <Lazy load={() => import('./pages/Drawings.svelte')} {canEdit} />
   {:else if page === 'tags'}
-    <Tags {canEdit} />
+    <Lazy load={() => import('./pages/Tags.svelte')} {canEdit} />
   {:else if page === 'symboltest'}
-    <SymbolTest />
+    <Lazy load={() => import('./pages/SymbolTest.svelte')} />
   {:else if page === 'simulator'}
-    <Simulator {route} />
+    <Lazy load={() => import('./pages/Simulator.svelte')} {route} />
   {:else if page === 'symbols'}
-    <SymbolEditor {route} />
+    <Lazy load={() => import('./pages/SymbolEditor.svelte')} {route} />
   {:else if page === 'plcs'}
-    <Plcs isAdmin={me.role === 'admin'} />
+    <Lazy load={() => import('./pages/Plcs.svelte')} isAdmin={me.role === 'admin'} />
   {:else if page === 'status'}
-    <Status />
+    <Lazy load={() => import('./pages/Status.svelte')} />
   {:else if page === 'notifications'}
-    <Notifications />
+    <Lazy load={() => import('./pages/Notifications.svelte')} />
   {:else if page === 'integration'}
-    <Integrations />
+    <Lazy load={() => import('./pages/Integrations.svelte')} />
   {:else if page === 'certificates'}
-    <Certificates />
+    <Lazy load={() => import('./pages/Certificates.svelte')} />
   {:else if page === 'audit'}
-    <Audit />
+    <Lazy load={() => import('./pages/Audit.svelte')} />
   {:else if page === 'backup'}
-    <Backup />
+    <Lazy load={() => import('./pages/Backup.svelte')} />
   {:else if page === 'assist'}
-    <SystemAssist />
+    <Lazy load={() => import('./pages/SystemAssist.svelte')} />
   {:else if page === 'update'}
-    <Update />
+    <Lazy load={() => import('./pages/Update.svelte')} />
   {:else if page === 'config'}
-    <SystemConfig />
+    <Lazy load={() => import('./pages/SystemConfig.svelte')} />
   {:else if page === 'manual'}
-    <Manual {route} />
+    <Lazy load={() => import('./pages/Manual.svelte')} {route} />
   {:else if page === 'users'}
-    <Users {me} />
+    <Lazy load={() => import('./pages/Users.svelte')} {me} />
   {:else}
     <Overview {route} {canEdit} canOperate={roleAtLeast(me.role, 'operator')} />
   {/if}
@@ -449,7 +438,7 @@
 <!-- Sessionen er udløbet: login oven på siden (ikke i stedet for den), så ugemt arbejde ikke afmonteres. z-index under AskDialog (60) -->
 {#if me && sessionExpired}
   <div class="relogin-backdrop">
-    <div class="panel relogin" role="dialog" aria-modal="true" aria-labelledby="relogin-title">
+    <div class="panel relogin" role="dialog" aria-modal="true" use:trapFocus tabindex="-1" aria-labelledby="relogin-title">
       <h2 id="relogin-title">Sessionen er udløbet</h2>
       <p class="muted">Log ind igen for at fortsætte. Siden bag dette vindue er uændret — ugemte ændringer er bevaret, og du kan trykke Gem, når du er logget ind.</p>
       {#if reloginNote}<div class="notice" role="alert">{reloginNote}</div>{/if}
@@ -522,7 +511,7 @@
   .bell .unack { font-variant-numeric: tabular-nums; min-width: 4.8em; white-space: nowrap; }
   .bell .off { visibility: hidden; }
   .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-  .bell.medium { background: #b26a00; color: #fff; border-color: #b26a00; }
+  .bell.medium { background: var(--warn); color: #fff; border-color: var(--warn); }
   .bell.high { background: #c62828; color: #fff; border-color: #c62828; }
   .bell.unacked { animation: bell 1s steps(2, start) infinite; }
   @keyframes bell { to { opacity: .55; } }
@@ -533,7 +522,7 @@
   .plcchip .dot { width: .6rem; height: .6rem; border-radius: 50%; flex: none; background: #9a9a9a; }
   .plcchip .ctext { overflow: hidden; text-overflow: ellipsis; }
   .plcchip.ok .dot { background: #4caf50; }
-  .plcchip.warn { background: #b26a00; border-color: #b26a00; color: #fff; }
+  .plcchip.warn { background: var(--warn); border-color: var(--warn); color: #fff; }
   .plcchip.warn .dot { background: #fff; }
   .plcchip.error { background: #c62828; border-color: #c62828; color: #fff; font-weight: 600; }
   .plcchip.error .dot { background: #fff; }

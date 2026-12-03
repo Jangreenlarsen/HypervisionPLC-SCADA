@@ -2,7 +2,8 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import BackToDrawing from '../lib/BackToDrawing.svelte';
   import { ask as askUser, askText } from '../lib/ask';
-  import { api, get, patch } from '../lib/api';
+  import { ApiError, api, get, patch } from '../lib/api';
+  import { createLatestOnly } from '../lib/latestOnly';
   import { availableHeight, onLayoutChange } from '../lib/canvas';
   import TrendChart, { type ChartSeries } from '../lib/TrendChart.svelte';
   import { align, AVERAGE_CHOICES, assignColors, colorOf, contrastColor, dashOf, groupTags, MAX_SERIES, movingAverage, type Divider, RANGES, type Point } from '../lib/trendData';
@@ -212,6 +213,9 @@
       colors = assignColors(selected, {});
       saveSelection();
       resp = data;
+      respAt = Date.now();
+      polls.next();   // et poll, der startede med det gamle udvalg, må ikke overskrive visningens data
+      loading = false;   // …og dets 'Henter …' slukkes ikke længere af det selv
       error = '';
       viewMsg = notes.join(' ');
       restartTimer();
@@ -395,19 +399,30 @@
     return { ...r, start, series, ...(avgMode === 'both' ? { avg } : {}) };
   }
 
+  // F-14: svar fra et ældre poll (langsomt svar, valg skiftet imens) må ikke overskrive et nyere
+  const polls = createLatestOnly();
+  let respAt = 0;   // hvornår `resp` blev hentet
   async function load(): Promise<void> {
+    const token = polls.next();
     if (!selected.length) {
       resp = null;
+      loading = false;
       return;
     }
-    error = '';
     loading = true;
     try {
-      resp = await fetchData(selected, range);
+      const data = await fetchData(selected, range);
+      if (!polls.isLatest(token)) return;
+      resp = data;
+      respAt = Date.now();
+      error = '';
     } catch (e) {
-      error = (e as Error).message;
+      if (!polls.isLatest(token)) return;
+      const msg = (e as Error).message;
+      // Ét fejlet poll blanker ikke kurverne (F-23): de står, og fejlen siger at de er forældede
+      error = resp && e instanceof ApiError ? `Opdateringen fejlede — kurverne er fra ${new Date(respAt).toLocaleTimeString('da-DK')}: ${msg}` : msg;
     } finally {
-      loading = false;
+      if (polls.isLatest(token)) loading = false;
     }
   }
 
@@ -697,7 +712,7 @@
   {#if loading}<span class="muted small">Henter …</span>{/if}
 </div>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 {#if info2}<div class="notice">{info2}</div>{/if}
 
 <div class="layout">

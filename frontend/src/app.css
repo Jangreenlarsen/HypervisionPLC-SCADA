@@ -8,7 +8,7 @@
   --muted: #5c5c5c;
   --accent: #1f5f99;
   --ok: #2e7d32;
-  --warn: #b26a00;
+  --warn: #8a5100;   /* WCAG AA (≥ 4,5:1) som tekst mod --bg, --panel og hvid; hvid tekst på --warn: 6,5:1 */
   --alarm: #c62828;
   --writable: #6a1b9a;
   --radius: 4px;
@@ -138,6 +138,8 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
   85% { transform: scale(1.02, .97) skewX(2.5deg); }
 }
 .hv-clickable { cursor: pointer; }
+/* SIK-10: en tegning (og dens <style>) bliver inden for sin container: ingen position: fixed ud over siden, ingen maling udenfor, eget lag */
+.hv-drawing { contain: layout paint; isolation: isolate; }
 /* Genvej til Alarmer (v0.75.0): mærket med antal aktive alarmer — orange når kvitteret, rødt og blinkende når ukvitteret */
 circle.hv-nav-badge-active { fill: #b26a00; }
 circle.hv-nav-badge-unack { fill: #c62828; animation: hv-nav-badge 1s steps(2, start) infinite; }

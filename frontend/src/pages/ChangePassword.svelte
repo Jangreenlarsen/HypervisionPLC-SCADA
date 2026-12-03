@@ -30,7 +30,7 @@
 <form class="panel pw" onsubmit={submit}>
   <h2>Skift adgangskode</h2>
   {#if forced}<div class="notice">Du skal vælge en ny adgangskode, før du kan fortsætte.</div>{/if}
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
   <label>Nuværende adgangskode<input type="password" bind:value={oldPw} autocomplete="current-password" required /></label>
   <label>Ny adgangskode (mindst 10 tegn)<input type="password" bind:value={newPw} autocomplete="new-password" minlength="10" required /></label>
   <label>Gentag ny adgangskode<input type="password" bind:value={repeat} autocomplete="new-password" required /></label>

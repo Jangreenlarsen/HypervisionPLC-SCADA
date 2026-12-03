@@ -110,7 +110,7 @@
     <strong>kun én gang</strong>, og serveren gemmer kun en kontrolsum. Beskrivelse af grænsefladen (OpenAPI):
     <a href="/api/v1/integration/openapi.json" target="_blank" rel="noopener">openapi.json</a>. Styring (skrivning) er ikke slået til.
   </p>
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
 
   {#if fresh && sample}
     <div class="notice warn">
@@ -188,7 +188,7 @@
         {#each Object.entries(preview.perPrefix) as [p, n] (p)}<span class="muted"> · <span class="mono">{p}</span> → {n}</span>{/each}
       {:else}<span class="muted"> (også nye tags, der oprettes senere)</span>{/if}
       {#if preview.matched.length}<div class="mono muted names">{preview.matched.join(', ')}</div>{/if}
-      {#if preview.unknown.length}<div class="error">Ukendte tags: {preview.unknown.join(', ')}</div>{/if}
+      {#if preview.unknown.length}<div class="error" role="alert">Ukendte tags: {preview.unknown.join(', ')}</div>{/if}
       {#if preview.emptyPrefixes.length}<div class="warn-text">Præfiks uden træffere: {preview.emptyPrefixes.join(', ')}</div>{/if}
     </div>
     <label>Kun fra disse IP-adresser/netværk (valgfrit)

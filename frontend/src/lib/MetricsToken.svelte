@@ -56,7 +56,7 @@
 {#if visible}
   <h3>Prometheus (<span class="mono">/metrics</span>)</h3>
   <div class="card">
-    {#if error}<div class="error">{error}</div>{/if}
+    {#if error}<div class="error" role="alert">{error}</div>{/if}
     {#if info}
       <p class="small">
         {#if info.enabled}<span class="badge ok">slået til</span>{:else}<span class="badge off">slået fra</span>{/if}

@@ -36,3 +36,9 @@ export function createLoadGuard(): LoadGuard {
 export function shouldLoadFromHash(id: string, selected: string, inFlight: string | null): boolean {
   return inFlight !== null ? id !== inFlight : id !== selected;
 }
+
+/** Aftryk af en tegning i tegningslisten (udgivet version, ændringstidspunkt, deaktiveret) — ændres det, er tegningen på skærmen forældet
+ *  (en ny udgivelse, deaktivering, omdøbning eller nyt hierarki), og Overview henter den igen (UI-3). Ukendt tegning → ''. */
+export function drawingPrint(d: { active_version?: number | null; updated_at?: unknown; disabled?: boolean } | null | undefined): string {
+  return d ? `${d.active_version ?? ''}|${String(d.updated_at ?? '')}|${d.disabled ? 1 : 0}` : '';
+}

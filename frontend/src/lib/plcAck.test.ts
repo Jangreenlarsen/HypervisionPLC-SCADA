@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pruneAcked, splitProblems } from './plcAck';
+import { pruneAcked, pruneAckedWhenKnown, splitProblems } from './plcAck';
 
 const plcs = { a: { state: 'error', message: 'tabt' }, b: { state: 'ok' }, c: { state: 'error' } };
 
@@ -17,5 +17,12 @@ describe('kvittering af PLC-fejl', () => {
     const recovered = { ...plcs, a: { state: 'ok' } };
     expect(pruneAcked(new Set(['a']), recovered).size).toBe(0);
     expect(splitProblems({ ...recovered, a: { state: 'error' } }, pruneAcked(new Set(['a']), recovered)).open.map(([k]) => k)).toContain('a');
+  });
+  it('før serveren har sendt PLC-status (tom liste) beholdes kvitteringerne — en genindlæsning mistede dem ellers (F-21)', () => {
+    const acked = new Set(['a']);
+    expect([...pruneAckedWhenKnown(acked, {}, false)]).toEqual(['a']);       // første snapshot kommer før 'plcs'-beskeden
+    expect([...pruneAckedWhenKnown(acked, {}, undefined)]).toEqual(['a']);
+    expect(pruneAckedWhenKnown(acked, {}, true).size).toBe(0);                // status kendt, og PLC'en findes ikke/er ikke i fejl
+    expect([...pruneAckedWhenKnown(acked, plcs, true)]).toEqual(['a']);       // stadig i fejl: kvitteringen står
   });
 });

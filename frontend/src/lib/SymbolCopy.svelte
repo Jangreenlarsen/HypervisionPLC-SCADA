@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // "Anvend på flere …" fra symbolguiden (v0.59.0): kopiér symbolets gemte opsætning (tag + animationer) til andre symboler.
   // Serveren oversætter delene efter navn og validerer hver kopi som et almindeligt gem; hver kopi kan rettes enkeltvis bagefter.
   import { onMount } from 'svelte';
@@ -63,7 +64,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={() => !busy && onclose()}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel dlg" role="dialog" aria-modal="true" aria-label="Anvend opsætningen på flere symboler" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div class="panel dlg" role="dialog" aria-modal="true" use:trapFocus aria-label="Anvend opsætningen på flere symboler" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <header class="row head">
       <h2>Anvend opsætningen på flere</h2>
       <span class="muted small">fra {name}</span>
@@ -120,7 +121,7 @@
           </tbody>
         </table>
       {/if}
-      {#if error}<p class="error">{error}</p>{/if}
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
 
     <footer class="row">

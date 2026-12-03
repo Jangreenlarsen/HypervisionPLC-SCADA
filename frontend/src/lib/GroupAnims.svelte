@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // Animationer ejet af en gruppe (v0.131.0): for hvert medlem af gruppen sættes gruppens egne animationer op. De gælder
   // ved siden af symbolets egne og andre gruppers — som vises skrivebeskyttet i deres farver, så man kan se hvad man ikke skal røre.
   import { onMount } from 'svelte';
@@ -87,8 +88,8 @@
     try { withAnims = new Set(Object.keys(await getGroupAnims(drawingId, group.id))); } catch { /* kun en markering i listen */ }
   }
   onMount(() => {
-    fetch(`/api/drawings/${enc(drawingId)}/svg`, { credentials: 'same-origin' }).then((r) => (r.ok ? r.text() : ''))
-      .then((svg) => (drawingSvg = svg)).catch((e) => console.error('Tegningens farver kunne ikke hentes:', e));
+    get<string>(`/api/drawings/${enc(drawingId)}/svg`)   // api(): fælles fejl- og 401-håndtering (UI-3); SVG-teksten er ikke JSON og returneres som tekst
+      .then((svg) => (drawingSvg = typeof svg === 'string' ? svg : '')).catch((e) => console.error('Tegningens farver kunne ikke hentes:', e));
     if (!tagsProp.length) get<TagRow[]>('/api/tags').then((t) => (fetchedTags = t)).catch((e) => (error = `Tags kunne ikke hentes: ${(e as Error).message}`));
     element = group.members[0] ?? ''; void loadMarks(); if (element) void loadElement(element); });
 
@@ -183,7 +184,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={close}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel dlg" role="dialog" aria-modal="true" aria-label="Animationer for gruppen {group.name}" tabindex="-1"
+  <div class="panel dlg" role="dialog" aria-modal="true" use:trapFocus aria-label="Animationer for gruppen {group.name}" tabindex="-1"
     onclick={(e) => e.stopPropagation()} style:--c={color}>
     <header class="row head">
       <h2><span class="chip" style:background={color}></span> Animationer for gruppen {group.name}</h2>
@@ -290,7 +291,7 @@
         <div class="small notice">Overlap med andre ejere — rækkefølgen afgør, hvem der vinder (symbolets egne først, så grupperne i deres rækkefølge; ▲▼ i gruppelisten):
           <ul>{#each warnings as w}<li>{w}</li>{/each}</ul></div>
       {/if}
-      {#if error}<p class="error">{error}</p>{/if}
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if info}<p class="small muted">{info}</p>{/if}
     </div>
 

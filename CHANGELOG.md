@@ -4,6 +4,25 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.38.0 build 0491] — 2026-12-03 — Bølge 6c (frontend, SIK-10) og 6d (drift) — AFVENTER REVIEWER, ikke deployet
+
+**Status:** committet på `dev` efter aftale med Jan, mens underagenterne er spærret (ugentlig grænse til 2026-12-07). Reviewer mangler: 6c runde 3 (efter omskrivning af SIK-10 til browserens CSSOM), 6d runde 2. Ingen deploy til demoen og ingen merge til `main` før reviewer har godkendt. BUGS.md/FEATURES.md opdateres ved godkendelse.
+
+### 6c — frontend
+- **UI-3** Overview genindlæser en ny udgivet tegning (tjek hvert 30 s og ved synlig fane; udskydes under dialog/træk), en fejlet indlæsning beholder den viste tegning; Trends med sekvenstæller (`lib/latestOnly.ts`), grafen viser "Forældet" i stedet for at blanke; rå `fetch` → `get()`.
+- **UI-4** serverens fejl ved for mange tags vises; Tags-listen virtualiseret (`lib/virtualList.ts`, fast layout), kun synlige rækker abonneres.
+- **UI-5** kodeopdeling (`lib/Lazy.svelte`, retry med backoff, forhåndshentning i panel-tilstand): entry 2677 → 186 kB.
+- **UI-6** fokusfælde (`lib/focusTrap.ts`) i dialoger, fokus på Annullér ved farlige handlinger og i Overviews betjeningsdialoger, tegningselementer betjenes med tastatur (aktiveres ved keyup — auto-repeat sender intet), `--warn` #8a5100 (AA), `role="alert"`.
+- **UI-7** PLC-kvittering overlever reload, fast plads/samlet mærke for PLC-badges, én delt WebSocket pr. fane (`lib/liveHub.ts`).
+- **SIK-10** `<style>` i tegninger: browserens CSSOM (`replaceSync`) parser, og stylesheetet bygges op igen fra regel-objekterne med `:where(<scope>) `-præfiks (unikt scope pr. container, Tegn scoper til `#svgcontent`); positivliste (@media/@supports/@layer/@container rekursivt, @keyframes med sikkert navn); CSS-nesting, @font-face, @scope, @import m.fl. kasseres; fail closed uden CSSOM; `.hv-drawing { contain: layout paint; isolation: isolate }`. Bibliotekets symbol-svg gemmes uscopet. Afprøvet mod 16 fjendtlige stylesheets i Chromium (bad-string, bad-url, nesting, escapede @-navne): intet rammer siden uden for tegningen.
+
+### 6d — drift
+- **DRI-8** Status/metrics: genstarter (NRestarts), OOM (Result=oom-kill, cgroup), LLM-cgroup, fejlede langtkørende enheder/timere, fri plads på mounts (brøk for ikke-data-mounts, tmpfs springes over), DB/WAL-størrelse (`services/sysunits.py`).
+- **DRI-9** miljøfil valideres (`app/envcheck.py`, exit 78 kun ved sikre fejl, `RestartPreventExitStatus=78`); nedgraderingsværn (`SchemaTooNew`); død venv → systemets python3 i hjælperne + `scada-tool repair-venv` (venv.new, --force, afvist under opdatering); `install.sh --hw` bevarer admins valg; automatisk fornyelse af eget selvsigneret certifikat (`deploy/tls-renew.sh`, certrenew-timer, hærdet); logrotate og journald `SystemMaxUse`; backup/restore i tråde.
+- **DRI-10** netværksændring: gateway i subnet (også i root-hjælperen), ARP og TCP til PLC'erne (parallelt) før bekræftelse; bekræftelse ved fejl kræver `override` (409 ellers, auditeret); ukontrollerbare PLC'er meldes.
+- `.gitattributes`: `deploy/**` og `.github/**` altid LF (logrotate-filen uden endelse fik ellers CRLF via `git archive`).
+- Tests: `svgScope`, `latestOnly`, `virtualList`, `focusTrap`, `liveHub`, `netChecks` m.fl.; `test_dri8.py`, `test_dri9.py`, `test_dri10.py`. Manual 02, 05, 13.
+
 ## [6.37.1 build 0490] — 2026-12-03 — Ugeprogrammer følger RFC 5545 natten til sommertid (TID-2)
 
 Et lokalt klokkeslæt, der ikke findes natten til sommertid (02:00-03:00), flyttes frem med hullets længde — ensartet for start og slut (02:15-02:45 → 03:15-03:45; start 02:30 → 03:30; slut 02:30 → 03:30). Perioder vurderes som reelle tidsintervaller [start, slut); `changes()` bruger de samme tidsstempler. Natten til vintertid uændret (første forekomst, ingen dobbelt skrivning). Jans beslutning: følg standarden. `backend/app/services/schedule_engine.py`, `tests/test_schedule_engine.py` (bl.a. minut-for-minut-test over begge skift), manual 12-ugeprogrammer.

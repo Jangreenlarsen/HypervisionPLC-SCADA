@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { ask } from '../lib/ask';
   import { api, get } from '../lib/api';
+  import { checkLines, confirmBody, needsAck, type NetChecks } from '../lib/netChecks';
 
   interface Nic { name: string; mac: string; state: string; addresses: { ip: string; prefix: number | null }[] }
   interface Config {
@@ -18,7 +19,7 @@
   interface NetTarget { interface: string; mode: string; ip: string; prefix: number; gateway: string; dns: string[]; hostname: string; fallback_after?: number }
   interface Watchdog { state: string; message: string; mode: string; fails: number; threshold: number; fallback_active: boolean; ts: number; stale?: boolean }
   interface NetState { enabled: boolean; disabled_reason?: string; backend?: string; dhcp_available?: boolean; watchdog?: Watchdog | null; state: string; message: string; deadline: number | null; confirm_s: number; busy: boolean;
-    target: NetTarget | null; saved: NetTarget | null }
+    target: NetTarget | null; saved: NetTarget | null; checks?: NetChecks | null }
 
   let cfg = $state<Config | null>(null);
   let error = $state('');
@@ -158,10 +159,14 @@
       netBusy = false;
     }
   }
+  // Kontrollen før bekræftelse (DRI-10): ved et problem kræves et aktivt valg ("bekræft alligevel")
+  let netAck = $state(false);
+  const netNeedsAck = $derived(needsAck(net?.checks));
+  $effect(() => { if (net?.state !== 'waiting_confirm') netAck = false; });
   async function confirmNet(): Promise<void> {
     netBusy = true;
     try {
-      net = await api<NetState>('POST', '/api/system/config/network/confirm');
+      net = await api<NetState>('POST', '/api/system/config/network/confirm', confirmBody(net?.checks, netAck));
       netError = '';
       await refresh();
     } catch (e) {
@@ -399,8 +404,19 @@
             <p>Du har <strong>{left} sekunder</strong>.
               {#if net.target && net.target.mode !== 'dhcp'}Åbn siden på <a href="http://{net.target.ip}/">http://{net.target.ip}/</a> og tryk <em>Bekræft</em>.{:else}Find maskinens nye adresse (routerens liste) og tryk <em>Bekræft</em> derfra.{/if}
               Trykker du ikke, gendannes den gamle opsætning.</p>
+            {#if net.checks}
+              <ul class="netchecks" aria-label="Kontrol af det nye netværk">
+                {#each checkLines(net.checks) as l}
+                  <li class:bad={l.ok === false} class:good={l.ok === true}><span class="mark" aria-hidden="true">{l.ok === true ? '✓' : l.ok === false ? '✗' : '–'}</span> {l.text}</li>
+                {/each}
+              </ul>
+              {#if netNeedsAck}
+                <p class="error">Kontrollen fandt problemer: {net.checks.problems.join('; ')}. Bekræfter du alligevel, kan maskinen miste forbindelsen til nettet eller til PLC'erne — tryk hellere <em>Fortryd nu</em>.</p>
+                <label class="ack"><input type="checkbox" bind:checked={netAck} /> Jeg har forstået det og vil bekræfte alligevel</label>
+              {/if}
+            {/if}
             <div class="row">
-              <button class="primary" onclick={confirmNet} disabled={netBusy}>Bekræft</button>
+              <button class="primary" onclick={confirmNet} disabled={netBusy || (netNeedsAck && !netAck)}>{netNeedsAck ? 'Bekræft alligevel' : 'Bekræft'}</button>
               <button onclick={revertNet} disabled={netBusy}>Fortryd nu</button>
             </div>
           {/if}
@@ -490,6 +506,12 @@
 
 <style>
   .notice.warn { border-left-color: #d9822b; }
+  .netchecks { list-style: none; margin: .4rem 0; padding: 0; }
+  .netchecks li { padding: .1rem 0; }
+  .netchecks .mark { display: inline-block; width: 1.2em; text-align: center; font-weight: 700; }
+  .netchecks li.good .mark { color: var(--ok, #2e8b57); }
+  .netchecks li.bad { color: var(--alarm); font-weight: 600; }
+  .ack { display: flex; gap: .5rem; align-items: center; margin: .4rem 0; }
   .settings { display: grid; gap: .5rem; max-width: 24rem; margin: .5rem 0; }
   .settings label { display: grid; gap: .15rem; font-size: .9rem; }
   .num { text-align: right; white-space: nowrap; }

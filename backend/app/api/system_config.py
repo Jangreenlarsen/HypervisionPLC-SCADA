@@ -113,10 +113,18 @@ async def put_network(body: NetworkBody, request: Request, user: CurrentUser = D
     return result
 
 
+class ConfirmBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    override: bool = False   # "bekræft alligevel": kontrollen før bekræftelse fandt problemer (DRI-10)
+
+
 @router.post("/network/confirm", dependencies=[ADMIN])
-async def confirm_network(request: Request) -> dict[str, Any]:
-    result = _net(request).confirm()
-    audit(request, "system.config.network.confirm", "", {})
+async def confirm_network(request: Request, body: ConfirmBody | None = None) -> dict[str, Any]:
+    net = _net(request)
+    override = bool(body and body.override)
+    problems = ((net.status().get("checks") or {}).get("problems")) or []
+    result = net.confirm(override)
+    audit(request, "system.config.network.confirm", "", {"override": True, "problems": problems} if override and problems else {})
     return result
 
 
