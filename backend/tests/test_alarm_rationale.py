@@ -153,3 +153,42 @@ def test_assist_alarm_text_includes_rationale(api, mock_plc):
     text, tag, _ = tools.alarm(None, "tag:Temp:high", 1e10)
     assert "Konsekvens: Kedlen stopper" in text and "Foreskrevet handling: Åbn V2" in text and "Svartid: 10 min" in text
     assert tag == "Temp"
+
+
+def test_tag_update_audit_has_old_and_new_value_for_alarm_settings(api):
+    """NY-3: auditloggen skal kunne vise, hvad en grænse var og blev til — ikke kun den nye værdi."""
+    r = api.patch("/api/tags/Temp", json={"alarm_h": 75, "alarm_priority": "high", "alarm_delay_s": 5,
+                                          "alarm_hh": 90, "description": "Kedeltemperatur"})
+    assert r.status_code == 200, r.text
+    entry = api.get("/api/audit?action=tag.update").json()[0]
+    assert entry["target"] == "Temp"
+    changes = entry["detail"]["changes"]
+    assert changes["alarm_h"] == {"old": 80, "new": 75}
+    assert changes["alarm_priority"] == {"old": None, "new": "high"}
+    assert changes["alarm_delay_s"] == {"old": 0, "new": 5}
+    assert "alarm_hh" not in changes and "description" not in changes     # sendt, men uændret
+    api.patch("/api/tags/Temp", json={"alarm_h": None})                   # grænse fjernet
+    assert api.get("/api/audit?action=tag.update").json()[0]["detail"]["changes"] == {"alarm_h": {"old": 75, "new": None}}
+
+
+def test_tag_update_without_changes_is_audited_with_empty_changes(api):
+    assert api.patch("/api/tags/Temp", json={"alarm_h": 80}).status_code == 200
+    assert api.get("/api/audit?action=tag.update").json()[0]["detail"] == {"changes": {}}
+
+
+def test_failed_tag_update_is_not_audited_and_missing_tag_is_404(api):
+    assert api.patch("/api/tags/Findes_ikke", json={"alarm_h": 1}).status_code == 404
+    assert api.patch("/api/tags/Temp", json={"alarm_h": 95}).status_code == 400    # over HH
+    assert api.get("/api/audit?action=tag.update").json() == []
+
+
+def test_tag_update_audit_includes_fields_the_change_moved_itself(api):
+    """Reviewer 7: ikke kun de sendte felter — skift fra ekstern til intern kilde nulstiller prioriteten, og trend-felter er med."""
+    assert api.post("/api/tags", json={"name": "Ext", "source": "plc1:rtu:90:hr:0", "priority": "high"}).status_code == 201
+    r = api.patch("/api/tags/Ext", json={"source": "plc1:hr:7", "trend": True})
+    assert r.status_code == 200, r.text
+    changes = api.get("/api/audit?action=tag.update").json()[0]["detail"]["changes"]
+    assert changes["source"] == {"old": "plc1:rtu:90:hr:0", "new": "plc1:hr:7"}
+    assert changes["priority"] == {"old": "high", "new": "normal"}      # ikke sendt, men flyttet af ændringen
+    assert changes["trend"] == {"old": 0, "new": 1} or changes["trend"] == {"old": False, "new": True}
+    assert "plc" not in changes and "updated_at" not in changes

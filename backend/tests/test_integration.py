@@ -51,11 +51,10 @@ def api(tmp_path, mock_plc):
 
 
 def make_key(api, name="node-red", scope=None, **extra):
-    key = new_key()
-    body = {"name": name, "key": key, "scope": scope or {"all": True}, **extra}
+    body = {"name": name, "scope": scope or {"all": True}, **extra}
     r = api.post("/api/system/integration/keys", json=body)
     assert r.status_code == 201, r.text
-    return key, r.json()
+    return r.json()["key"], r.json()
 
 
 def anon(api):
@@ -80,7 +79,7 @@ def test_key_management_is_admin_only(api):
 
 def test_key_is_write_only_only_the_hash_is_stored_and_nothing_leaks(api):
     key, created = make_key(api)
-    assert key not in json.dumps(created) and "key_hash" not in created and created["prefix"] == key[:11]
+    assert created["key"] == key and "key_hash" not in created and created["prefix"] == key[:11]      # nøglen står kun i oprettelsessvaret
     rows = api.app.state.integration_service.db.list_api_keys()
     assert len(rows) == 1 and rows[0]["key_hash"] == hashlib.sha256(key.encode()).hexdigest()
     assert key not in json.dumps(rows) and key[11:] not in json.dumps(rows)
@@ -92,8 +91,6 @@ def test_key_is_write_only_only_the_hash_is_stored_and_nothing_leaks(api):
 
 
 @pytest.mark.parametrize("patch, message", [
-    ({"key": "kort"}, "hv_"), ({"key": "hv_" + "a" * 42}, "hv_"), ({"key": "hv_" + "a" * 44}, "hv_"), ({"key": "xx_" + "a" * 43}, "hv_"),
-    ({"key": "hv_" + "a" * 42 + " "}, "hv_"),
     ({"name": "a"}, "Navnet"), ({"name": "-ugyldigt"}, "Navnet"), ({"name": "x" * 80}, "Navnet"), ({"name": "med;semikolon"}, "Navnet"),
     ({"scope": {"all": False}}, "mindst ét"), ({"scope": {"tags": ["findes_ikke"]}}, "Ukendte tags"),
     ({"scope": {"prefixes": ["har mellemrum"]}}, "præfiks"), ({"scope": {"prefixes": ["x" * 50]}}, "præfiks"),
@@ -101,7 +98,7 @@ def test_key_is_write_only_only_the_hash_is_stored_and_nothing_leaks(api):
     ({"expires_at": time.time() - 10}, "fremtiden"), ({"expires_at": time.time() + 40 * 365 * 86400}, "langt ude"),
 ])
 def test_create_validation(api, patch, message):
-    body = {"name": "gyldigt navn", "key": new_key(), "scope": {"all": True}}
+    body = {"name": "gyldigt navn", "scope": {"all": True}}
     body.update(patch)
     r = api.post("/api/system/integration/keys", json=body)
     assert r.status_code in (400, 422) and message in r.json()["error"], r.text
@@ -109,19 +106,24 @@ def test_create_validation(api, patch, message):
 
 
 def test_unknown_fields_are_rejected(api):
-    r = api.post("/api/system/integration/keys", json={"name": "abc", "key": new_key(), "scope": {"all": True}, "role": "admin"})
+    r = api.post("/api/system/integration/keys", json={"name": "abc", "scope": {"all": True}, "role": "admin"})
     assert r.status_code == 422
+
+
+def test_a_client_cannot_choose_the_key(api):
+    for key in (new_key(), "kort", None):
+        r = api.post("/api/system/integration/keys", json={"name": "egen-noegle", "key": key, "scope": {"all": True}})
+        assert r.status_code == 422, r.text
+    assert api.get("/api/system/integration/keys").json() == []
 
 
 def test_duplicate_name_and_duplicate_key_are_conflicts_and_max_keys_is_enforced(api):
     key, _ = make_key(api, "Min nøgle")
-    r = api.post("/api/system/integration/keys", json={"name": "min NØGLE", "key": new_key(), "scope": {"all": True}})
+    r = api.post("/api/system/integration/keys", json={"name": "min NØGLE", "scope": {"all": True}})
     assert r.status_code == 409 and "findes allerede" in r.json()["error"]
-    r = api.post("/api/system/integration/keys", json={"name": "anden", "key": key, "scope": {"all": True}})
-    assert r.status_code == 409
     import app.services.integration as m
     api.app.state.integration_service.db.count_api_keys = lambda: m.MAX_KEYS       # fyldt op
-    r = api.post("/api/system/integration/keys", json={"name": "en-mere", "key": new_key(), "scope": {"all": True}})
+    r = api.post("/api/system/integration/keys", json={"name": "en-mere", "scope": {"all": True}})
     assert r.status_code == 409 and "højst" in r.json()["error"]
 
 
@@ -418,7 +420,7 @@ def test_refusals_of_a_known_key_are_counted_per_key(api):
 
 def test_nan_and_infinite_expiry_is_rejected(api):
     for bad in ("NaN", "Infinity", "-Infinity"):
-        body = '{"name":"nan-test","key":"%s","scope":{"all":true},"expires_at":%s}' % (new_key(), bad)
+        body = '{"name":"nan-test","scope":{"all":true},"expires_at":%s}' % bad
         r = api.post("/api/system/integration/keys", content=body, headers={"content-type": "application/json"})
         assert r.status_code in (400, 422), (bad, r.text)
     assert api.get("/api/system/integration/keys").json() == []
@@ -435,7 +437,7 @@ def test_concurrent_duplicate_name_gives_conflict_not_500(api):
     make_key(api, "samme")
     svc = api.app.state.integration_service
     svc._validate_name = lambda name, current_id=None: name            # som om begge forespørgsler passerede tjekket samtidig
-    r = api.post("/api/system/integration/keys", json={"name": "samme", "key": new_key(), "scope": {"all": True}})
+    r = api.post("/api/system/integration/keys", json={"name": "samme", "scope": {"all": True}})
     assert r.status_code == 409 and "findes allerede" in r.json()["error"]
     other, ko = make_key(api, "anden-nogle")
     r = api.patch(f"/api/system/integration/keys/{ko['id']}", json={"name": "samme"})

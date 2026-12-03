@@ -325,7 +325,8 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
             await manager.stop_all()
             db.close()
 
-    app = FastAPI(title="HypervisionPLC SCADA", version=read_version()["version"], lifespan=lifespan)
+    docs_kw: dict[str, Any] = {} if settings.api_docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="HypervisionPLC SCADA", version=read_version()["version"], lifespan=lifespan, **docs_kw)
     install_error_handlers(app)
 
     @app.middleware("http")

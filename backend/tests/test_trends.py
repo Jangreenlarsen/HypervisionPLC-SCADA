@@ -418,3 +418,74 @@ def test_flush_keeps_rows_when_database_write_fails(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         rec.flush(now=300.0, purge=False)
     assert [t for _, t, _ in rec._buffer] == [2.0, 3.0, 4.0]
+
+
+def test_short_pulse_in_the_queue_is_recorded_from_the_event_not_the_cache(rec):
+    """DAT-8: 0→1→0 mellem to læsninger af køen. Opsamleren brugte cachens nu-værdi (0) for alle tre hændelser og tabte pulsen."""
+    import asyncio
+    r, tdb, mgr = rec
+    r.flush_s = 0.05
+    now = time.time()
+
+    async def scenario():
+        task = asyncio.create_task(r.run())
+        await asyncio.sleep(0.1)                       # abonnementet er oprettet
+        mgr.cache.update({"B": _good(False, now)})
+        mgr.cache.update({"B": _good(True, now + 1)})  # pulsen
+        mgr.cache.update({"B": _good(False, now + 2)})
+        await asyncio.sleep(0.4)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert [v for _, v in _rows(tdb, "B")] == [0.0, 1.0, 0.0]
+
+
+def test_event_value_is_used_not_the_current_cache_value(rec):
+    r, tdb, mgr = rec
+    mgr.cache.update({"A": _good(99, 5000)})   # cachen har allerede en nyere værdi end hændelsen
+    r.offer("A", r._from_event({"value": 5, "quality": "good", "ts": 4000, "error": None}))
+    r.flush(now=4001)
+    assert _rows(tdb, "A") == [(4000, 5.0)]
+
+
+def test_event_older_than_the_stored_value_does_not_move_last_backwards(rec):
+    """Reviewer 1: en hændelse fra en kø-backlog, der er ældre end en "jeg lever"-række, må ikke give en forældet række bagefter."""
+    r, tdb, mgr = rec
+    mgr.cache.update({"B": _good(False, 1000)})
+    r.offer("B", _good(False, 1000))
+    r.flush(now=1400, purge=False)     # keepalive (300 s) gemmer den nuværende værdi med tiden 1400
+    r.offer("B", _good(True, 1001))    # backlog: ældre end det gemte
+    r.offer("B", _good(False, 1002))
+    assert r._last["B"] == (1400, 0.0) and "B" not in r._pending
+    r.flush(now=1401)
+    assert _rows(tdb, "B") == [(1000, 0.0), (1400, 0.0)]
+
+
+def test_queue_is_drained_before_the_flush_check(rec):
+    """Reviewer 1: alt, der ligger i køen, behandles, før der flushes — ellers kan en keepalive overhale ældre hændelser."""
+    import asyncio
+    r, tdb, mgr = rec
+    r.flush_s = 0.02
+    seen_in_queue = []
+    orig = r.flush_async
+
+    async def spy(now=None):
+        seen_in_queue.append(sum(q.qsize() for q in mgr.cache._subscribers))
+        return await orig(now)
+
+    r.flush_async = spy
+    now = time.time()
+
+    async def scenario():
+        task = asyncio.create_task(r.run())
+        await asyncio.sleep(0.1)
+        for i in range(40):                       # 40 hændelser på én gang (uden at give loopet kontrol)
+            mgr.cache.update({"B": _good(bool(i % 2), now + i)})
+        await asyncio.sleep(0.3)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert seen_in_queue and max(seen_in_queue) == 0
+    assert len(_rows(tdb, "B")) >= 40

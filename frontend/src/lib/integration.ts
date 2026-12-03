@@ -1,6 +1,5 @@
-// System › Integrationer (v3.21.0): API-nøgler til Node-RED, Home Assistant og andre systemer. Nøglen genereres her i browseren og sendes
-// til serveren, som kun gemmer en kontrolsum — værdien kan aldrig hentes igen og vises kun lige efter, den er oprettet.
-import { generateToken } from './metricsToken';
+// System › Integrationer (v3.21.0): API-nøgler til Node-RED, Home Assistant og andre systemer. Nøglen genereres på serveren (SIK-11) og
+// returneres kun i svaret på oprettelsen; serveren gemmer kun en kontrolsum — værdien kan aldrig hentes igen.
 
 export interface Scope { all: boolean; tags: string[]; prefixes: string[] }
 export interface ApiKey {
@@ -10,11 +9,6 @@ export interface ApiKey {
 }
 export interface KeyForm {
   name: string; scopeMode: 'all' | 'selected'; tags: string; prefixes: string; ips: string; expires: string;   // expires: YYYY-MM-DD eller tom
-}
-
-/** `hv_` + 43 tilfældige URL-sikre tegn (256 bit). `rng` kan udskiftes i test. */
-export function generateKey(rng?: (a: Uint8Array) => Uint8Array): string {
-  return 'hv_' + generateToken(rng);
 }
 
 /** "a, b;c\nd" → liste uden tomme (komma, semikolon, mellemrum og linjeskift). */
@@ -40,8 +34,8 @@ export function scopeBody(f: KeyForm): Scope {
   return f.scopeMode === 'all' ? { all: true, tags: [], prefixes: [] } : { all: false, tags: parseList(f.tags), prefixes: parseList(f.prefixes) };
 }
 
-export function createBody(f: KeyForm, key: string): Record<string, unknown> {
-  return { name: f.name.trim(), key, scope: scopeBody(f), ip_allow: parseList(f.ips), expires_at: expiryFromDate(f.expires) };
+export function createBody(f: KeyForm): Record<string, unknown> {
+  return { name: f.name.trim(), scope: scopeBody(f), ip_allow: parseList(f.ips), expires_at: expiryFromDate(f.expires) };
 }
 
 /** Kun de felter, der er ændret (ellers kan man ikke omdøbe en udløbet nøgle, og et slettet tag i afgrænsningen blokerer alt). */

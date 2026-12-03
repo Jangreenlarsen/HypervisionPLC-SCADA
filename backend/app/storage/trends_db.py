@@ -47,6 +47,9 @@ class TrendDatabase:
         self._rclosed = False
         self._ids: dict[str, int] = {}
         with self._lock:
+            # SIK-11: en uploadet historik (merge_from → ATTACH) er upålidelig. Med trusted_schema=OFF kan views, triggere og
+            # SQL-funktioner i dens skema ikke køre kode/funktioner på tjenestens forbindelse. Gælder også vedhæftede databaser.
+            self._conn.execute("PRAGMA trusted_schema=OFF")
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")  # skåner SD-kortet; WAL gør det sikkert nok
             self._conn.executescript(_SCHEMA)
@@ -118,6 +121,7 @@ class TrendDatabase:
                     raise OSError(f"Kopien har {copied} rækker, originalen {original}")
                 os.replace(tmp, new_path)
                 conn = sqlite3.connect(str(new_path), check_same_thread=False, isolation_level=None)
+                conn.execute("PRAGMA trusted_schema=OFF")
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
                 conn.executescript(_SCHEMA)
@@ -159,6 +163,7 @@ class TrendDatabase:
         except sqlite3.Error:
             raise ValueError("Filen kan ikke åbnes som database") from None
         try:
+            con.execute("PRAGMA trusted_schema=OFF")     # filen er upålidelig (SIK-11)
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             if not {"trend_tags", "samples"} <= tables:
                 raise ValueError("Filen er ikke en trend-historik fra HypervisionPLC SCADA")

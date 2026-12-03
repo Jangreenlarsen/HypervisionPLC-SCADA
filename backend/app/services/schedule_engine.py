@@ -1,6 +1,11 @@
 """Ugeprogrammer — ren beregning (ingen I/O): hvilken værdi ønskes nu, og hvornår skifter den.
 
 - Tider er lokal dansk vægur-tid (SCADA_TZ): 06:00 er 06:00 året rundt, også omkring sommertid.
+- Sommertid (TID-2, efter RFC 5545 §3.3.5 som kalendere og cron): et klokkeslæt, der ikke findes natten til sommertid
+  (02:00-03:00), flyttes frem med hullets længde — 02:15 gælder kl. 03:15, 02:30 kl. 03:30. Det gælder start og slut ens,
+  så 02:15-02:45 udføres 03:15-03:45. Ved skift til vintertid findes 02:00-03:00 to gange; et klokkeslæt gælder første
+  gang (så en periode ikke slår fra og til igen, og ingen værdi skrives to gange).
+  Perioderne vurderes som tidsintervaller [start, slut) i virkeligheden, ikke på vægurtiden.
 - En periode "22:00–06:00" går over midnat og hører til startdagen.
 - Overlapper perioder, vinder den der står senest i listen.
 - En undtagelse (fx ferie) gælder hele datoer [fra, til] og erstatter ugeplanen; value None = standardværdien.
@@ -66,23 +71,35 @@ def program_from(data: dict[str, Any]) -> Program:
     )
 
 
-def _active(e: Entry, d: date, minute: int) -> bool:
-    wd = d.isoweekday()
-    if e.start < e.end:
-        return wd in e.days and e.start <= minute < e.end
-    # Over midnat: fra start på startdagen til slut næste dag
-    prev = 7 if wd == 1 else wd - 1
-    return (wd in e.days and minute >= e.start) or (prev in e.days and minute < e.end)
+def _at(d: date, minutes: int) -> float:
+    """Tidsstemplet for vægurtiden `minutes` (0-1440) på dagen `d`. Et klokkeslæt, der ikke findes (sommertidshullet), flyttes
+    frem med hullets længde (02:30 → 03:30); et gentaget (vintertid) gælder første gang. 1440 er midnat efter dagen."""
+    if minutes >= 1440:
+        d, minutes = d + timedelta(days=1), 0
+    return datetime.combine(d, time(minutes // 60, minutes % 60), TZ).timestamp()   # fold=0: offset før skiftet
+
+
+def _active(e: Entry, local: datetime) -> bool:
+    """Ligger tidspunktet i perioden [start, slut)? Startdagen er i dag eller (over midnat) i går."""
+    t = local.timestamp()
+    today = local.date()
+    for d in (today, today - timedelta(days=1)):
+        if d.isoweekday() not in e.days:
+            continue
+        end_day = d if e.start < e.end else d + timedelta(days=1)    # slut ≤ start = over midnat
+        if _at(d, e.start) <= t < _at(end_day, e.end):
+            return True
+    return False
 
 
 def desired(p: Program, now: datetime) -> float | None:
     local = now.astimezone(TZ)
-    d, minute = local.date(), local.hour * 60 + local.minute
+    d = local.date()
     for x in reversed(p.exceptions):
         if x.date_from <= d <= x.date_to:
             return p.default if x.value is None else x.value
     for e in reversed(p.entries):
-        if _active(e, d, minute):
+        if _active(e, local):
             return e.value
     return p.default
 
@@ -90,20 +107,22 @@ def desired(p: Program, now: datetime) -> float | None:
 def changes(p: Program, start: datetime, days: int = 7) -> list[tuple[datetime, float | None]]:
     """Skift i [start, start + days): (tidspunkt, ny værdi). Første element er værdien ved `start`."""
     local = start.astimezone(TZ)
-    candidates: set[datetime] = set()
+    candidates: list[float] = []
     for i in range(days + 1):
         d = local.date() + timedelta(days=i)
-        candidates.add(datetime.combine(d, time(0, 0), TZ))
+        candidates.append(_at(d, 0))
         for e in p.entries:
             for m in (e.start, e.end):
                 if m < 1440:
-                    candidates.add(datetime.combine(d, time(m // 60, m % 60), TZ))
+                    candidates.append(_at(d, m))
     end = local + timedelta(days=days)
+    start_ts, end_ts = local.timestamp(), end.timestamp()   # (tidsstempler: datetimes med samme tzinfo sammenlignes på vægurtiden)
     out: list[tuple[datetime, float | None]] = [(local, desired(p, local))]
-    for t in sorted(c for c in candidates if local < c < end):
-        v = desired(p, t)
+    for ts in sorted({t for t in candidates if start_ts < t < end_ts}):
+        c = datetime.fromtimestamp(ts, TZ)
+        v = desired(p, c)
         if v != out[-1][1]:
-            out.append((t, v))
+            out.append((c, v))
     return out
 
 

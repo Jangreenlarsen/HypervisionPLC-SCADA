@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { BUNDLE, isStale } from './lib/staleCheck';
-  import { ApiError, get, onUnauthorized, post, roleAtLeast, type AlarmSummary, type Me, type PlcSummary } from './lib/api';
+  import { ApiError, get, onUnauthorized, post, roleAtLeast, type Alarm, type AlarmSummary, type Me, type PlcSummary } from './lib/api';
+  import { AlarmWatcher, announcement, playAlarm, soundEnabled, unlockAudio } from './lib/alarmSound';
   import { clockTitle, formatClock, plcChip, shortName } from './lib/topbar';
   import { NAV_ICON, groupOf, navFor, navHref, pageFor } from './lib/nav';
   import { mayLeave } from './lib/leaveGuard';
@@ -36,6 +37,7 @@
   import AskDialog from './lib/AskDialog.svelte';
   import AssistPanel from './lib/AssistPanel.svelte';
   import { assist, refreshAssist, resetAssist } from './lib/assistStore.svelte';
+  import { clearTurns } from './lib/assist';
 
 
   let route = $state(location.hash.slice(1) || 'overview');
@@ -55,17 +57,44 @@
   $effect(() => { if (!sessionExpired) pollStopped = false; });
   let alarmSummary = $state<AlarmSummary>({ active: 0, unacked: 0, high: 0 });
   let alarmLive: LiveClient | null = null;
+  // NY-2: lyd (valgfri, pr. browser) og skærmlæser-besked ved en NY ukvitteret alarm; første liste efter sidens åbning er tavs
+  const alarmWatcher = new AlarmWatcher();
+  let liveNote = $state('');          // aria-live (polite)
+  let liveAlert = $state('');         // aria-live (assertive): høj prioritet
+  let announceTimer: ReturnType<typeof setTimeout> | undefined;
+  // En aria-live-region oplæses kun, når teksten ÆNDRES: ryd først, og sæt teksten lidt efter, så to ens beskeder i træk begge læses
+  function say(text: string, urgent: boolean): void {
+    liveNote = '';
+    liveAlert = '';
+    clearTimeout(announceTimer);
+    announceTimer = setTimeout(() => { if (urgent) liveAlert = text; else liveNote = text; }, 100);
+  }
+  function onNewAlarms(active: Alarm[], resend: boolean): void {
+    if (resend) alarmWatcher.reset();   // listen er sendt igen pga. ændret synlighed: nyt udgangspunkt, ingen lyd for gamle alarmer
+    const fresh = alarmWatcher.update(active);
+    const note = announcement(fresh);
+    if (!note) return;
+    say(note.text, note.urgent);
+    if (soundEnabled()) playAlarm(fresh);
+  }
+  $effect(() => {
+    const unlock = (): void => { if (soundEnabled()) unlockAudio(); };   // autoplay-reglen: lyd kræver en brugerhandling først
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => { window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); };
+  });
 
   // Én let WebSocket til alarmklokken i toppen (abonnerer ikke på tags).
   $effect(() => {
     if (me && !me.must_change_password && !alarmLive) {
       alarmLive = new LiveClient(() => {}, (p, c, err, known) => { livePlcs = p; liveUp = c; liveError = err ?? null; plcsKnown = !!known; });
-      alarmLive.onAlarms = (s) => (alarmSummary = s);
+      alarmLive.onAlarms = (s, active, resend) => { alarmSummary = s; onNewAlarms(active, resend === true); };
       alarmLive.subscribe([]);
     } else if (!me && alarmLive) {
       alarmLive.close();
       alarmLive = null;
       alarmSummary = { active: 0, unacked: 0, high: 0 };
+      alarmWatcher.reset();
       livePlcs = {};
       plcsKnown = false;
       liveUp = true;
@@ -114,6 +143,7 @@
     } catch (e) {
       console.error('Logout fejlede:', e); // sessionen ryddes alligevel lokalt nedenfor
     }
+    clearTurns();                       // hjælperens samtale må ikke følge med til næste bruger af fanen (SIK-11)
     me = null;
   }
 
@@ -136,7 +166,7 @@
       }
       // En anden bruger: rettigheder og tegninger kan være anderledes → genindlæs, men først efter en advarsel om ugemte ændringer
       const was = me.username;
-      if (await mayLeave()) { location.reload(); return; }
+      if (await mayLeave()) { clearTurns(); location.reload(); return; }
       // Brugeren vil beholde de ugemte ændringer: den nye session lukkes igen, og overlayet står, så den oprindelige bruger kan logge ind
       try {
         await post('/api/auth/logout', {});
@@ -302,9 +332,13 @@
     </span>
     <span class="clock" role="timer" title={clockTitle(now)}>{formatClock(now)}</span>
     <a href="#alarms" class="bell {alarmSummary.unacked ? 'unacked' : ''} {alarmSummary.high ? 'high' : alarmSummary.active ? 'medium' : ''}"
-       title="{alarmSummary.active} aktive alarmer, {alarmSummary.unacked} ukvitterede">
-      {@render icon('alarms')}<span class="count">{alarmSummary.active}</span>{#if alarmSummary.unacked}<span class="unack">· {alarmSummary.unacked} ny</span>{/if}
+       title="{alarmSummary.active} aktive alarmer, {alarmSummary.unacked} ukvitterede, {alarmSummary.high} med høj prioritet"
+       aria-label="Alarmer: {alarmSummary.active} aktive, {alarmSummary.unacked} ukvitterede, {alarmSummary.high} med høj prioritet">
+      {@render icon('alarms')}<span class="count">{alarmSummary.active}</span><span class="prio" class:off={!alarmSummary.high}>▲ {alarmSummary.high} høj</span><span class="unack" class:off={!alarmSummary.unacked}>· {alarmSummary.unacked} ny</span>
     </a>
+    <!-- NY-2: nye alarmer læses op af skærmlæsere (ikke kun farve og blink) -->
+    <div class="sr" role="status" aria-live="polite" aria-atomic="true">{liveNote}</div>
+    <div class="sr" role="alert" aria-live="assertive" aria-atomic="true">{liveAlert}</div>
     <!-- AGPL-3.0 §13: link til kildekoden altid synligt -->
     <a class="src" href={info?.source_url ?? 'https://github.com/Jangreenlarsen/HypervisionPLC-SCADA'} target="_blank" rel="noopener"
        title="Fri software under AGPL-3.0{info ? ` · v${info.version} build ${info.build}` : ''}">AGPL<span class="srcfull"> · kildekode</span></a>
@@ -481,7 +515,13 @@
   }
   .helper:hover { color: #fff; border-color: #999; }
   .helper.on { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .bell .count { font-weight: 700; font-variant-numeric: tabular-nums; }
+  /* Faste pladser (tæller, høj, ny) med tabulartal: klokken har samme bredde med og uden ukvitterede/høje alarme, så topmenuen ikke flytter sig.
+     De tomme pladser er usynlige (visibility), ikke fjernet — og læses ikke op (aria-label på klokken har tallene). */
+  .bell .count { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
+  .bell .prio { font-weight: 700; font-size: .8rem; font-variant-numeric: tabular-nums; min-width: 5.4em; white-space: nowrap; }
+  .bell .unack { font-variant-numeric: tabular-nums; min-width: 4.8em; white-space: nowrap; }
+  .bell .off { visibility: hidden; }
+  .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .bell.medium { background: #b26a00; color: #fff; border-color: #b26a00; }
   .bell.high { background: #c62828; color: #fff; border-color: #c62828; }
   .bell.unacked { animation: bell 1s steps(2, start) infinite; }
@@ -528,6 +568,7 @@
     .crumb, .menu.user .name, .srcfull, .caret, .hname { display: none; }   /* alle fire menupunkter, klokken og AGPL-linket skal være på én linje */
     .top { padding: 0 .4rem; font-size: .88rem; }
     .helper, .bell { padding: .15rem .35rem; }   /* plads til Hjælper-knappen: versionen skal stadig stå yderst til højre */
+    .bell .prio { display: none; }   /* smal visning: prioriteten står i title/aria-label (plads til versionen yderst til højre) */
     .menubar { gap: 0; }
     .menu.user { margin-left: 0; padding-left: .25rem; }
     .plcchip { width: auto; padding: .3rem; border-color: transparent; }

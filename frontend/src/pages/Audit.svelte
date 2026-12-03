@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { get } from '../lib/api';
+  import { formatChanges } from '../lib/auditChanges';
 
   interface Entry {
     id: number; ts: number; username: string; ip: string; action: string; target: string;
@@ -49,6 +50,7 @@
       return parts.join(' ');
     }
     if (e.action === 'pulse') return `${d.ms} ms`;
+    if (e.action === 'tag.update' && d.changes !== undefined) return formatChanges(d.changes) || 'ingen ændring';
     const keys = Object.keys(d).filter((k) => k !== 'report' && k !== 'bindings');
     return keys.map((k) => `${k}=${typeof d[k] === 'object' ? JSON.stringify(d[k]) : d[k]}`).join(', ').slice(0, 160);
   }

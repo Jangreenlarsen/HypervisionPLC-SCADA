@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..csvsafe import cell as csv_cell
 from ..services.alarms import EVENT_TYPES, KEEP_EVENTS, PRIORITIES, AlarmService
 from ..services.bindings import binding_tags
 from ..services.auth import CurrentUser
@@ -122,12 +123,7 @@ def _parse_time(value: str, name: str, end: bool) -> float:
     return dt.timestamp()
 
 
-def _cell(value: Any) -> Any:
-    """CSV-celle: tekst der starter som en formel (=, +, -, @, tab, CR) får ' foran, så Excel ikke udfører den.
-    Kun tekst — tal (også negative) står uændret."""
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + value
-    return value
+_cell = csv_cell   # SIK-9: fælles formel-neutralisering (app/csvsafe.py)
 
 
 def _history_filter(request: Request, user: CurrentUser, q: str, from_: str | None, to: str | None,

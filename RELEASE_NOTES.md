@@ -2,6 +2,20 @@
 
 ---
 
+## v6.37.1 — 2026-12-03 — Ugeprogrammer natten til sommertid
+
+- Natten til sommertid (uret springer fra 02:00 til 03:00) flyttes tider i den manglende time nu en time frem, som i kalendere og cron: en periode 02:15-02:45 kører 03:15-03:45. Før blev en sådan periode sprunget over. En periode 02:00-03:00 varer 0 minutter den nat — læg noget, der skal køre, uden for 02-03.
+
+## v6.37.0 — 2026-12-03 — Alarmbelastning, alarmlyd og sikrere hemmeligheder
+
+- **Status viser alarmbelastningen** (EEMUA 191): alarmer pr. 10 minutter, stående alarmer og de hyppigste alarmer den seneste uge.
+- **Valgfri lyd ved en ny alarm** (Alarmer › *Lyd ved ny alarm*, slået fra som standard). Klokken viser nu antallet af høj-prioritets-alarmer med tekst, ikke kun farve, og nye alarmer læses op af skærmlæsere.
+- **Audit viser gammel og ny værdi**, når et tags alarmgrænser eller andre felter ændres.
+- **Trends taber ikke længere korte pulser**, energitællere, der løber rundt (fx 65535 → 0), giver ikke længere falsk forbrug, og ugeprogrammer skifter rigtigt ved sommertid (natten til vintertid kørte timen 02-03 to gange). En periode, der ligger helt inden for timen, der springes over natten til sommertid, udføres ikke den nat.
+- **API-nøgler laves nu altid af serveren** og vises kun én gang. Scripts, der selv sendte en nøgle, skal i stedet bruge den, serveren giver.
+- **API-dokumentationen (`/docs`) er slået fra** som standard (`SCADA_API_DOCS=1` slår den til). Integrationens egen dokumentation er uændret.
+- **`secrets.json` er robust**: en ødelagt fil erstattes af den forrige gode version, og Status siger det tydeligt.
+
 ## v6.36.1 — 2026-12-03 — Intet tab af ugemt arbejde
 
 - **Udløber sessionen, mens du tegner eller binder, vises login oven på siden** — dine ændringer bliver stående, og du trykker blot Gem igen efter login. Live-værdier og alarmklokken kommer selv tilbage.

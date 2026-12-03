@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { certSummary, fmtBytes, fmtDuration, fmtMs, fmtPercent, issuerName, levelClass } from './status';
+import { alarmLoadClass, certSummary, fmtBytes, fmtDuration, fmtMs, fmtPercent, fmtRate, issuerName, levelClass } from './status';
 
 describe('status-formatering', () => {
   it('bytes', () => {
@@ -44,5 +44,24 @@ describe('certifikatkortet', () => {
     expect(certSummary({ ...tls, days_left: 0 }).big).toBe('0 dage');            // 0 er en gyldig værdi
     expect(certSummary({ ...tls, days_left: -2 }).big).toBe('udløbet');
     expect(certSummary({ ...tls, self_signed: true }).note).toContain('Selvsigneret');
+  });
+});
+
+describe('alarm-KPI (NY-1)', () => {
+  const kpi = { raises_1h: 3, raises_24h: 30, rate_1h: 0.5, rate_24h: 0.2, peak_10min_24h: 4, standing: 0, standing_h: 24,
+                overload_per_10min: 10, top_days: 7, top: [] };
+  it('fmtRate: ét ciffer med komma, 0 er en værdi og manglende er tankestreg', () => {
+    expect(fmtRate(0.5)).toBe('0,5');
+    expect(fmtRate(0)).toBe('0,0');
+    expect(fmtRate(12)).toBe('12,0');
+    expect(fmtRate(null)).toBe('—');
+    expect(fmtRate(undefined)).toBe('—');
+  });
+  it('alarmLoadClass: rød over EEMUA-grænsen, gul ved stående eller høj rate, ellers ingen', () => {
+    expect(alarmLoadClass(kpi)).toBe('');
+    expect(alarmLoadClass({ ...kpi, peak_10min_24h: 10 })).toBe('');          // præcis grænsen er ikke over
+    expect(alarmLoadClass({ ...kpi, peak_10min_24h: 11 })).toBe('bad');
+    expect(alarmLoadClass({ ...kpi, standing: 1 })).toBe('warnText');
+    expect(alarmLoadClass({ ...kpi, standing: null, rate_1h: 3 })).toBe('warnText');
   });
 });

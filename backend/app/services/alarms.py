@@ -48,6 +48,9 @@ PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 SEVERITY = {"H": 1, "HH": 2, "L": 1, "LL": 2}
 KEEP_EVENTS = 50_000
 HISTORY_MAX = 2000                                    # grænsen for historikvisningen; CSV-eksporten må op til KEEP_EVENTS
+STANDING_H = 24.0               # en alarm, der har stået aktiv længere, er "stående" (EEMUA 191)
+OVERLOAD_PER_10MIN = 10         # EEMUA 191: mere end 10 nye alarmer på 10 minutter er en overbelastning af operatøren
+KPI_CACHE_S = 10.0              # alarm-KPI'erne genberegnes højst hvert 10. sekund
 EVENT_TYPES = ("raise", "clear", "ack", "change", "shelve", "unshelve")   # hændelsestyperne i alarm_events (se _event)
 PRIORITIES = ("high", "medium", "low")
 PRIORITY_TEXT = {"high": "Høj", "medium": "Medium", "low": "Lav"}
@@ -161,6 +164,8 @@ class AlarmService:
         self._state_dirty = False   # hukommelsens tilstand kan afvige fra databasen (en evaluering blev rullet tilbage og genindlæsningen fejlede)
         # Serialiserer tilstandsskift. Alt kører i dag på event-loopet, men låsen gør rækkefølgen uafhængig af det.
         self._lock = threading.RLock()
+        self._kpi_lock = threading.Lock()
+        self._kpi_cache: tuple[float, dict[str, Any]] | None = None
 
     # ------------------------------------------------------------ abonnenter
 
@@ -720,6 +725,31 @@ class AlarmService:
                 "unacked": sum(a["state"] in ("active_unack", "rtn_unack") for a in rows),
                 "high": sum(a["priority"] == "high" and a["state"] != "rtn_unack" for a in rows),
                 "shelved": len(self._shelf_visible(self.db.list_alarm_shelf(), visible_tags))}
+
+    def standing(self, now: float | None = None, hours: float = STANDING_H) -> int:
+        """Stående alarmer (EEMUA 191): aktive alarmer (ikke kun-ophørte), der har stået i mere end `hours` timer.
+        Læser tilstanden, så den kaldes på event-loopet (som `summary`)."""
+        now = time.time() if now is None else now
+        return sum(1 for a in list(self.state.values())
+                   if a["state"] != "rtn_unack" and now - float(a.get("raised_at") or now) > hours * 3600.0)
+
+    def kpi(self, now: float | None = None) -> dict[str, Any]:
+        """Alarm-KPI til Status og metrics (NY-1): hændelserne fra databasens læseforbindelse (kan køres i en tråd; cachet
+        et øjeblik, så en åben Status-side hvert 5. sekund ikke gentager forespørgslerne). `standing` lægges på af kalderen
+        på loopet (`standing`). Rater er gennemsnit pr. 10 minutter."""
+        mono = time.monotonic()
+        with self._kpi_lock:
+            cached = self._kpi_cache
+            if cached is not None and mono - cached[0] < KPI_CACHE_S and now is None:
+                return dict(cached[1])
+        t = time.time() if now is None else now
+        raw = self.db.alarm_kpi(t)
+        out = {**raw, "rate_1h": round(raw["raises_1h"] / 6.0, 2), "rate_24h": round(raw["raises_24h"] / 144.0, 2),
+               "standing_h": STANDING_H, "overload_per_10min": OVERLOAD_PER_10MIN}
+        if now is None:
+            with self._kpi_lock:
+                self._kpi_cache = (mono, out)
+        return dict(out)
 
     def history(self, limit: int, visible_tags: set[str] | None, flt: dict[str, Any] | None = None,
                 cap: int = HISTORY_MAX) -> list[dict[str, Any]]:

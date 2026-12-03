@@ -4,6 +4,24 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.37.1 build 0490] — 2026-12-03 — Ugeprogrammer følger RFC 5545 natten til sommertid (TID-2)
+
+Et lokalt klokkeslæt, der ikke findes natten til sommertid (02:00-03:00), flyttes frem med hullets længde — ensartet for start og slut (02:15-02:45 → 03:15-03:45; start 02:30 → 03:30; slut 02:30 → 03:30). Perioder vurderes som reelle tidsintervaller [start, slut); `changes()` bruger de samme tidsstempler. Natten til vintertid uændret (første forekomst, ingen dobbelt skrivning). Jans beslutning: følg standarden. `backend/app/services/schedule_engine.py`, `tests/test_schedule_engine.py` (bl.a. minut-for-minut-test over begge skift), manual 12-ugeprogrammer.
+
+## [6.37.0 build 0489] — 2026-12-03 — Bølge 6a+6b: alarm-KPI, alarmlyd, audit gammel→ny, trend-pulser, energi-omløb, sommertid; CSV-værn, sikkerhedssmåting, robust secrets.json
+
+### 6a — alarmer og data
+- **NY-1** Alarm-KPI på Status (EEMUA 191): rate pr. 10 min, travleste 10 min, stående alarmer, top-5 seneste 7 døgn (`Database.alarm_kpi` via læseforbindelsen, 10 s cache; `alarm_kpi` i health, metrics). `pages/Status.svelte`, `lib/status.ts`.
+- **NY-2** Valgfri lyd ved ny ukvitteret alarm (Web Audio, fra som standard, pr. browser), `aria-live`/`role=alert`, klokken viser "▲ n høj" med faste pladser; ingen lyd ved genforbindelse eller ændret scope (`resend`). `lib/alarmSound.ts`, `App.svelte`, `pages/Alarms.svelte`, `api/live_ws.py`, `lib/live.ts`.
+- **NY-3** Tag-audit med `{changes: {felt: {old, new}}}` for alle ændrede kolonner (`TagService.update_audited`); Audit viser `80 → 75` (`lib/auditChanges.ts`).
+- **DAT-8** Trend-opsamleren bruger hændelsens værdi, tømmer køen før flush, `_last` går aldrig baglæns (`services/trends.py`).
+- **DAT-9** Energi-tælleromløb efter registerbredde med takt-tjek (`services/energy.py` `wrap_modulus`).
+- **TID-2** Sommertid i ugeprogrammer: ingen dobbelt gennemløb af den gentagne time, rigtige tider i `changes()` (`services/schedule_engine.py`).
+
+### 6b — sikkerhed
+- **SIK-9** `app/csvsafe.py` i alle CSV-eksporter. **SIK-11** OpenAPI kun med `SCADA_API_DOCS=1`; HSTS-include i nginx; trend-visninger efter scope; hjælper-samtale ryddes ved logout; API-nøgler altid fra serveren (`key` → 422); `trusted_schema=OFF` (trends_db, tool.py). **SIK-12** DOMPurify 3.5.1. **DRI-7** `secrets.json` med `.bak`, holdbar karantæne af ødelagt fil, Status-fejl, BOM tålt (`storage/secrets.py`, `services/health.py`).
+- Tests: `test_alarm_kpi.py`, `test_wave6b.py`, `test_trends.py`, `test_energy.py`, `test_schedule_engine.py`, `test_alarm_rationale.py`, `test_integration.py`, vitest (alarmSound, auditChanges, status, assist). Manual: 02, 03, 12, 13; README, docs/TLS_LETSENCRYPT.md.
+
 ## [6.36.1 build 0488] — 2026-12-03 — Intet datatab i editorerne: login-overlay, kladde, konflikt ved samtidig gem (UI-2)
 
 - Login som overlay ved 401 (`App.svelte`, `pages/Login.svelte`, `lib/sessionGuard.ts`): siden afmonteres ikke; anden bruger → advarsel ved ugemt; polling med backoff 5-60 s, pause i skjult fane; uigennemsigtig/sløret baggrund; tastaturgenveje blokeres (`lib/modalGuard.ts`, `draw/engine.ts`, `PortsEditor`). `live.ts`: 4401 → `sessionLost`, genforbindelse ved `RELOGIN_EVENT` (gammel socket lukkes uden handlere).

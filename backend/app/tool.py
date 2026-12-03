@@ -722,6 +722,7 @@ def _schema_of(path: Path) -> int | None:
     try:
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
         try:
+            con.execute("PRAGMA trusted_schema=OFF")         # filen kan være forelagt udefra (SIK-11)
             row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         finally:
             con.close()
@@ -982,6 +983,7 @@ def _stage_db_copy(s: Any, f: Any, *, full: bool = False) -> str:
         with drop_privileges(s.data_dir):       # SQLite som tjenestens bruger; kopien ligger i tjenestens mappe
             con = sqlite3.connect(f"file:{s.data_dir / tmp_name}?mode=ro", uri=True)
             try:
+                con.execute("PRAGMA trusted_schema=OFF")     # den forelagte database er upålidelig (SIK-11)
                 pragma = "integrity_check" if full else "quick_check"
                 ok = con.execute(f"PRAGMA {pragma}").fetchone()
             finally:
@@ -1001,6 +1003,7 @@ def _foreign_objects(path: Path, own_schema: str) -> list[str]:
     own = {m.group(2).lower() for m in re.finditer(r"CREATE\s+(TRIGGER|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?(\w+)", own_schema, re.I)}
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
     try:
+        con.execute("PRAGMA trusted_schema=OFF")             # den forelagte database er upålidelig (SIK-11)
         rows = con.execute("SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view') "
                            "OR (type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%')").fetchall()
     finally:

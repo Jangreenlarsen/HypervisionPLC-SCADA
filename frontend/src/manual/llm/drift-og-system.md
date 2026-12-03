@@ -36,8 +36,8 @@ Som admin: **System › Brugere**, udfyld **Brugernavn**, vælg **Rolle** og en 
 Klik **Bruger** i topmenuen og vælg **Skift adgangskode**. Skriv den nuværende og den nye to gange (mindst 10 tegn) og tryk **Gem**.
 
 ## Hvordan tager jeg en backup, og hvordan gendanner jeg?
-<!-- kilde: 13-system#m-backup sha:f8ea2163 -->
-Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil; **Gendan backup** indlæser en fil, `.json` eller `.json.gz` (den nuværende tilstand gemmes først). Servergemte backups er komprimeret, og der tjekkes for ledig plads før hver backup. Automatisk backup og eksterne destinationer (SFTP, SMB, NFS …) sættes op samme sted; **Kør backup nu** starter en med det samme. Brugere er ikke med i den almindelige backup, men i **katastrofekopien** (`scada-db-….db.gz`, uden sessioner og uden `secrets.json`), som tages ved hver planlagt backup og sendes til de destinationer, hvor *Katastrofekopi* er slået til (som standard slået fra). Den gendannes på en ny maskine med `sudo scada-tool backup restore FIL.db.gz`; PLC-adgangskoder skal sættes igen eller lægges tilbage med din egen kopi af `secrets.json`.
+<!-- kilde: 13-system#m-backup sha:09b8cacc -->
+Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil; **Gendan backup** indlæser en fil, `.json` eller `.json.gz` (den nuværende tilstand gemmes først). Servergemte backups er komprimeret, og der tjekkes for ledig plads før hver backup. Automatisk backup og eksterne destinationer (SFTP, SMB, NFS …) sættes op samme sted; **Kør backup nu** starter en med det samme. Brugere er ikke med i den almindelige backup, men i **katastrofekopien** (`scada-db-….db.gz`, uden sessioner og uden `secrets.json`), som tages ved hver planlagt backup og sendes til de destinationer, hvor *Katastrofekopi* er slået til (som standard slået fra). Den gendannes på en ny maskine med `sudo scada-tool backup restore FIL.db.gz`; PLC-adgangskoder skal sættes igen eller lægges tilbage med din egen kopi af `secrets.json`. `secrets.json` har selv en `.bak` (forrige gode version); er filen ødelagt, sikres den som `.corrupt-<tid>`, `.bak` bruges, og **Status** melder det (rød fejl hvis `.bak` heller ikke dur: så skal adgangskoderne sættes igen).
 
 ## Hvordan opdaterer jeg SCADA'en til en ny version?
 <!-- kilde: 13-system#m-opdatering sha:74fd8445 -->
@@ -56,8 +56,8 @@ Se **System › Status** (ledig disk). Ryd op på maskinen som root med `scada-m
 Som admin: **System › Hjælper (LLM)**. Vælg hardwareprofil, og tryk **Hent og installér** ved en variant: *Hurtig*, *Standard* (anbefalet), *Stor* (kræver profilen vm-32) eller *Test (9B)* (Qwen3.5-9B til afprøvning, langsom på 4 vCPU). Uden internet installeres en samlet LLM-pakke med **Vælg LLM-pakke og .sig …** (pakken og dens signaturfil; en usigneret LLM-pakke afvises, men en allerede installeret model kører videre). På en VM med 16 GB RAM (profilen vm-16, anbefalet 30 GB disk) kan kun Hurtig og Standard vælges; Stor og Test (9B) overstiger hukommelsesloftet på 9000 MB og kræver profilen vm-32 (en model, der ikke passer, afvises med en forklaring); giver hjælperen op efter gentagne nedbrud, står det på siden, og du trykker Slå til; hold mindst 3 GB disk ledig. På Raspberry Pi 5 findes Hurtig og Standard; de kræver Raspberry Pi OS 13 "Trixie". Pi 5 er ikke et krav.
 
 ## Hvordan ser jeg, hvem der har ændret noget eller skrevet til PLC'en (revisionsspor, audit, hvem gjorde hvad)?
-<!-- kilde: 13-system#m-log sha:cdf6c0de -->
-Åbn **System › Log** (tekniker og admin). Loggen viser alle skrivninger til PLC'erne og alle ændringer af opsætningen — også afviste forsøg — med tidspunkt, bruger, handling og resultat. Filtrér med *Skrivninger*, *Til/fra*, *Pulser* m.fl. Alarmkvitteringer står under **Alarmer › Historik**.
+<!-- kilde: 13-system#m-log sha:22048344 -->
+Åbn **System › Log** (tekniker og admin). Loggen viser alle skrivninger til PLC'erne og alle ændringer af opsætningen — også afviste forsøg — med tidspunkt, bruger, handling og resultat. Filtrér med *Skrivninger*, *Til/fra*, *Pulser* m.fl. Ændres et tag, står gammel og ny værdi for de rettede felter i detaljerne (fx `alarm_h: 80 → 75`). Alarmkvitteringer står under **Alarmer › Historik**.
 
 ## Hvordan importerer eller henter jeg mange tags på én gang (hent tags fra PLC'en)?
 <!-- kilde: 05-plcer-og-tags#m-tags sha:23ece453 -->

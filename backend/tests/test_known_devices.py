@@ -180,12 +180,13 @@ def test_login_works_when_secrets_json_cannot_be_written(client, monkeypatch, ca
 
 def test_login_works_when_secrets_json_is_corrupt(client):
     (client.tmp / "secrets.json").write_text("{ikke json", encoding="utf-8")
-    svc = client.app.state.auth_service
     for _ in range(2):
         r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW})
-        assert r.status_code == 200 and not client.cookies.get("scada_dev")
-    assert svc.issue_device_cookie("admin") is None
-    assert (client.tmp / "secrets.json").read_text(encoding="utf-8") == "{ikke json"       # filen er ikke overskrevet
+        assert r.status_code == 200
+    # DRI-7: den ødelagte fil er sikret som .corrupt-<tid> (aldrig tabt), og SCADA kører videre med en frisk, tom fil
+    saved = list(client.tmp.glob("secrets.json.corrupt-*"))
+    assert len(saved) == 1 and saved[0].read_text(encoding="utf-8") == "{ikke json"
+    assert client.app.state.secrets.status()["kind"] == "corrupt"
 
 
 def test_without_a_secret_store_cookies_are_off_and_login_works(tmp_path):

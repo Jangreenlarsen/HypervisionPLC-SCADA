@@ -1788,6 +1788,26 @@ class Database:
             r["value"] = json.loads(r["value"])
         return rows
 
+    def alarm_kpi(self, now: float, top_n: int = 5, top_days: float = 7.0) -> dict[str, Any]:
+        """Nøgletal for alarmbelastningen (EEMUA 191) ud fra `raise`-hændelserne: antal seneste time/døgn, travleste 10 minutter
+        det seneste døgn og de hyppigste alarmer de seneste dage. Læseforbindelsen (PERF-2); alt afgøres i SQL på `ts`-indekset."""
+        def count(since: float) -> int:
+            return int(self._query_ro("SELECT COUNT(*) AS n FROM alarm_events WHERE event = 'raise' AND ts >= ? AND ts <= ?",
+                                      (since, now))[0]["n"])
+        peak = self._query_ro(
+            "SELECT COUNT(*) AS n FROM alarm_events WHERE event = 'raise' AND ts >= ? AND ts <= ? "
+            "GROUP BY CAST(ts / 600 AS INTEGER) ORDER BY n DESC LIMIT 1", (now - 86400.0, now))
+        # (SQLite: de ikke-aggregerede kolonner kommer fra rækken med MAX(ts), dvs. den seneste hændelse for alarmen)
+        top = self._query_ro(
+            "SELECT key, tag, plc, level, priority, message, COUNT(*) AS n, MAX(ts) AS last_ts FROM alarm_events "
+            "WHERE event = 'raise' AND ts >= ? AND ts <= ? GROUP BY key ORDER BY n DESC, last_ts DESC LIMIT ?",
+            (now - top_days * 86400.0, now, top_n))
+        return {"raises_1h": count(now - 3600.0), "raises_24h": count(now - 86400.0),
+                "peak_10min_24h": int(peak[0]["n"]) if peak else 0,
+                "top": [{"key": r["key"], "tag": r["tag"], "plc": r["plc"], "level": r["level"], "priority": r["priority"],
+                         "message": r["message"], "count": int(r["n"]), "last_ts": r["last_ts"]} for r in top],
+                "top_days": top_days}
+
     # ------------------------------------------------- adgang pr. tegning
 
     def users_with_drawing(self, drawing_id: str) -> list[str]:

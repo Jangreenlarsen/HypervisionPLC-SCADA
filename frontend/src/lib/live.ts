@@ -35,8 +35,8 @@ export class LiveClient {
   plcsKnown = false;
   private wantedKey: string | null = null;     // det tag-sæt, der senest er bedt om (sorteret) — uændret sæt sendes ikke igen
   private subTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Kaldes når serveren sender en ny alarmliste (ved forbindelse og ved hver ændring). */
-  onAlarms: ((summary: AlarmSummary, active: Alarm[]) => void) | null = null;
+  /** Kaldes når serveren sender en ny alarmliste (ved forbindelse og ved hver ændring). `resend`: listen sendes igen, fordi brugerens synlighed er ændret (ikke fordi alarmerne er nye). */
+  onAlarms: ((summary: AlarmSummary, active: Alarm[], resend?: boolean) => void) | null = null;
 
   constructor(private onValues: Listener, private onStatus: StatusListener = () => {}) {
     window.addEventListener(RELOGIN_EVENT, this.onRelogin);
@@ -158,7 +158,7 @@ export class LiveClient {
         this.plcs = msg.plcs;
         this.plcsKnown = true;
         this.onStatus(this.plcs, this.connected, this.lastError, true);
-      } else if (msg.type === 'alarms') this.onAlarms?.(msg.summary, msg.active);
+      } else if (msg.type === 'alarms') this.onAlarms?.(msg.summary, msg.active, msg.resend === true);
       else if (msg.type === 'error') {
         console.error('Live-fejl fra server:', msg.error);
         this.lastError = typeof msg.error === 'string' ? msg.error : null;

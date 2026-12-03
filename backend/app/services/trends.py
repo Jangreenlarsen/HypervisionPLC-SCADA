@@ -83,6 +83,10 @@ class TrendRecorder:
             return  # strenge o.l. kan ikke vises som graf
         ts = live.ts or time.time()
         last = self._last.get(name)
+        if last is not None and ts < last[0]:
+            # Ældre end det, der allerede er gemt (en hændelse fra køen, der blev overhalet af en "jeg lever"-værdi): den må ikke
+            # flytte `_last` baglæns eller lægge en forældet værdi i `_pending`, som senere overskriver den nyere
+            return
         bool_change = (is_bool or isinstance(live.value, bool)) and last is not None and value != last[1]
         if last is None or (value is None) != (last[1] is None) or bool_change:
             self._store(name, ts, value)
@@ -91,6 +95,11 @@ class TrendRecorder:
                 self._store(name, ts, value)
             else:
                 self._pending[name] = (ts, value)
+
+    @staticmethod
+    def _from_event(item: dict[str, Any]) -> LiveValue:
+        return LiveValue(value=item.get("value"), quality=item.get("quality", "unknown"),
+                         ts=item.get("ts") or 0.0, error=item.get("error"))
 
     def write_stats(self, now: float | None = None) -> dict[str, float | int | None]:
         """Skrivemåling: rækker og skrivninger siden start, og et overslag pr. døgn (først efter 10 min, ellers for usikkert)."""
@@ -209,9 +218,14 @@ class TrendRecorder:
             while True:
                 timeout = max(0.0, next_flush - time.monotonic())
                 try:
-                    delta = await wait_for(queue.get(), timeout=timeout)
-                    for name in delta:
-                        self.offer(name, self.manager.cache.get(name))
+                    batch = [await wait_for(queue.get(), timeout=timeout)]
+                    for _ in range(queue.qsize()):      # tøm det, der allerede ligger i køen, før der flushes (loft: køens længde nu)
+                        batch.append(queue.get_nowait())
+                    for delta in batch:
+                        for name, item in delta.items():
+                            # DAT-8: værdien fra selve hændelsen, ikke cachens nu-værdi — ellers ser en kort puls (0→1→0, hvor
+                            # hændelserne ligger i køen samtidig) ud som den seneste værdi hele vejen, og pulsen tabes
+                            self.offer(name, self._from_event(item))
                 except asyncio.TimeoutError:
                     pass
                 if time.monotonic() >= next_flush:
