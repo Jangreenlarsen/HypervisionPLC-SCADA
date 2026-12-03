@@ -81,6 +81,12 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.gauge("scada_alarms_unacked", "Ukvitterede alarmer", alarms.get("unacked"))
     x.gauge("scada_alarms_high", "Aktive alarmer med høj prioritet", alarms.get("high"))
     x.gauge("scada_alarms_shelved", "Udsatte alarme (skjult for operatørerne indtil udsættelsen udløber)", alarms.get("shelved"))
+    ev = d.get("alarm_eval") or {}
+    x.gauge("scada_alarm_eval_seconds", "Varighed af den seneste alarmevaluering", ev.get("last_s"))
+    x.gauge("scada_alarm_eval_max_seconds", "Største varighed af en alarmevaluering seneste minut", ev.get("max_s"))
+    x.counter("scada_alarm_eval_total", "Alarmevalueringer siden start", ev.get("count"))
+    x.counter("scada_alarm_eval_slow_total", "Alarmevalueringer over 200 ms siden start", ev.get("slow"))
+    x.counter("scada_alarm_eval_rollbacks_total", "Tilbagerullede alarmskrivninger siden start (en alarm eller hele evalueringen)", ev.get("rollbacks"))
 
     plcs = [p for p in d.get("plcs", []) if p.get("enabled")]
     per = lambda field: [({"plc": p["key"]}, p.get(field)) for p in plcs]  # noqa: E731

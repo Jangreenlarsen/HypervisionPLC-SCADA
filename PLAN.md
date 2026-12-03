@@ -1,40 +1,40 @@
-# Plan: Bølge 5a sikkerhed — SIK-5, SIK-6, SIK-7 — 2026-12-02 — godkendt af Jan ("yes og resten af listen")
+# Plan: Bølge 5b ydelse — PERF-1, PERF-2 — 2026-12-03 — godkendt af Jan ("yes og resten af listen")
 
-Kilde: `docs/ANALYSE_2026-11-29.md` (SIK-5 fund S-05, SIK-6 fund S-09, SIK-7 fund S-06/S-07), BUGS.md linje 28-30. Ingen nye afhængigheder. Én release (MINOR, nye indstillinger), reviewer før commit.
+Kilde: `docs/ANALYSE_2026-11-29.md` (PERF-1 fund Q-03 ✔/P-12, PERF-2 fund P-11/Q-24; benchmark F6/F4). Ingen nye afhængigheder, ingen skemaændring. Én release (PATCH — ingen synlig funktion; MINOR hvis nye målinger på Status). Reviewer før commit (data-integritet: alarmtilstand og DB-transaktioner).
 
-## SIK-6 — absolut sessionslevetid (verificeret: `backend/app/services/auth.py:352-365` fornyer glidende uden loft; `api/auth.py:63` WebSocket bruger samme `session_user`, så en åben fane holder sessionen i live for evigt)
-- `sessions.created_at` findes allerede (`storage/db.py:89`) — ingen skemaændring.
-- Nye indstillinger i `config.py`: `SCADA_SESSION_MAX_HOURS_PRIVILEGED` (standard 12, gælder `engineer`/`admin`) og `SCADA_SESSION_MAX_HOURS` (standard 24, gælder `viewer`/`operator`). `panel` (driftpanel) har intet loft. 0 = intet loft. Ugyldige/negative værdier → standard.
-- `session_user(token, *, renew=True)`: afvis (og slet) sessionen, når `now - created_at` ≥ rollens loft; log info én gang med bruger/rolle. Fornyelsen må aldrig skubbe `expires_at` forbi `created_at + loft`.
-- `websocket_user` kalder `session_user(..., renew=False)` — undtagen for rollen `panel` (kiosken har kun WebSocket-trafik og skal ikke logges ud efter 8 t).
-- Den 401, `require()` giver, skal sige "Sessionen er udløbet — log ind igen", når årsagen er det absolutte loft (skeln i service, fx en returværdi/undtagelse; ellers den eksisterende tekst).
+## Nuværende tilstand (verificeret af orkestratoren)
+- `backend/app/services/alarms.py:167 run()` kalder `evaluate()` **synkront i event-loopet** ved hver byge af cache-ændringer og mindst hvert `tick_s` (1 s).
+- `_evaluate` (:208) læser hver gang `db.list_tags()`, `db.list_plcs()`, `db.list_alarm_shelf()`; `publish()` (:311) læser `list_tags()` igen; `_shelf_visible`/`visible_keys`/`history` (:460, :541, :575) læser `list_tags()` for at finde PLC'er.
+- For hvert tag gennemløbes **alle** `self.state.values()` (:216) for at finde tagets aktuelle H/L-niveauer → O(tags × alarmer).
+- Hver ændring (`upsert_alarm_state`, events, shelf) er sin egen autocommit (`storage/db.py:353 isolation_level=None`), og hoveddatabasen har **ikke** `PRAGMA synchronous=NORMAL` (kun `trends_db.py:39`) → fsync pr. skrivning på SD-kort.
+- `Database` har én forbindelse og én `threading.Lock` (`db.py:351-357`, `_query`/`_execute` :408-415). Tunge læsninger i tråde (alarmhistorik `api/alarms.py:165/190`, `list_alarm_events` :1495, audit-søgning, stats) holder låsen, og ethvert DB-kald fra event-loopet (fx login/`session_user`, alarmevaluering) venter imens.
+- `TrendDB` (`trends_db.py:31-35`) har ligeledes én forbindelse + lås: `series`/`raw`/`stats`/`samples_with_prev` (læsning, kan vare sekunder ved store intervaller) blokerer `insert_many` (optagelsen) og `ping` (deep health).
+- `Database.config_gen` (`db.py:360`, `_trace` :372) tælles op ved skrivning til CONFIG_TABLES (bl.a. `tags`) — kan bruges til cache-invalidering. `plcs` er ikke i CONFIG_TABLES.
+- Event-loop-lag måles allerede (DRI-5: `health.py` loop_lag, `metrics.py:71` `scada_event_loop_lag_seconds`).
 
-## SIK-7 — `/ws/live` (verificeret: `api/live_ws.py:66` accepterer før nogen kontrol; `_plc_summary` :37 sender navn + fejltekst for alle PLC'er til alle)
-- Origin-tjek FØR `accept()`: samme regel som HTTP-middlewaren `same_origin_writes` (`main.py:106 origin_matches_host`, :349). Flyt funktionen til et modul begge kan importere uden cyklus (fx `app/api/origin.py` eller `app/clientip.py`). Manglende Origin (ikke-browser) tillades som i dag ved HTTP. Afvist → `ws.close(code=4403)` før accept + log warning med origin/ip.
-- Loft over samtidige forbindelser pr. bruger: `MAX_WS_PER_USER = 10` (tæller på `app.state`, ned i `finally`). Over loftet: accept, send `{"type":"error","error":"For mange åbne live-forbindelser for din bruger (højst 10) — luk nogle faner"}`, luk med 4429.
-- Hastighedsgrænse på `subscribe`: højst 10 pr. 10 s pr. forbindelse; ellers error-besked og luk 1008.
-- `plcs`-beskeden: under `engineer` sendes ingen `message` (fejltekst kan indeholde interne adresser) — brug tom streng; begrænsede (scoped) brugere får kun PLC'er, der har tags i deres synlige tags (`scope.visible_tags(user)`; kortlæg tag→plc via db/cache). Genberegnes ved revalidering.
-- Frontend `lib/live.ts`: 4403 og 4429 → vis fejlen (fx via eksisterende status/console + `onStatus`), og genforbind med lang backoff (ikke hurtig løkke). Tjek hvor PLC-`message` vises i UI'et og at en tom besked ser pæn ud.
-- Tællere til Status/metrics: afviste WebSocket-forbindelser (origin, loft, rate).
+## PERF-1 — alarmevaluering
+1. **Cache af tags og PLC'er** i `Database` eller AlarmService: genbrug listen så længe en generationstæller er uændret. Tilføj en `plcs_gen` (tælles i `_trace` ved skrivning til `plcs`, eller udvid mønstret) — bevar at en rettelse slår igennem straks (næste evaluering). Returnér ikke den interne liste, så kaldere kan mutere den (kopi eller tuple af dicts der ikke ændres — vælg det sikre).
+2. **Indeks pr. tag i hukommelsen**: `tag → {kind: level}` for aktive H/L-alarmer, vedligeholdt hvor `self.state` ændres (eller bygget én gang pr. evaluering i O(alarmer)) — ikke O(tags × alarmer).
+3. **Én transaktion pr. evaluering**: alle skrivninger i én `_evaluate` samles i én `BEGIN … COMMIT` (en `Database.transaction()`-kontekst, der holder låsen og ruller tilbage ved undtagelse). Ved rollback må hukommelsens `self.state` ikke afvige fra DB — tænk igennem (fx genindlæs state fra DB ved fejl, eller lav skrivningerne før tilstanden ændres). Test: en fejl midt i evalueringen efterlader DB og hukommelse konsistente.
+4. **`PRAGMA synchronous=NORMAL`** på hoveddatabasen (WAL: ingen korruption ved strømsvigt, højst de seneste transaktioner tabes). Notér i `docs/PLATFORM_OG_KRAV.md`/ARCHITECTURE hvis relevant.
+5. **Debounce**: højst én evaluering pr. 250 ms (konstant), også ved en strøm af cache-ændringer; tidsbaserede ting (forsinkelser, shelf-udløb) må ikke forsinkes mere end det.
+6. `publish`, `_shelf_visible`, `visible_keys`, `history`, `_with_rationale` bruger cachen i stedet for `list_tags()`/`get_tag()`.
+7. Mål: varighed pr. evaluering (sidste/maks seneste minut) i health/Status og metrics (`scada_alarm_eval_seconds`), samt log_throttle-warning hvis en evaluering tager > 200 ms.
 
-## SIK-5 — gemt adgangskode ved skiftet modpart (verificeret: `services/plcs.py:93-112` beholder PLC-adgangskoden ved ny `base_url`; `backup_targets.py:663` nulstiller kun `host_key`; `notifier.py:170` beholder `smtp_password`)
-- PLC: ændres `base_url`s skema, vært eller port, og sendes der ikke ny adgangskode i samme kald → slet den gemte adgangskode (`secrets.delete_plc_password`). Log warning + audit-detalje `password_cleared: true`. Svaret skal vise `has_password: false`, og UI'et (PLC-formularen) viser "Adgangskoden er slettet, fordi adressen er ændret — indtast den igen" (eller advarer før gem).
-- Backupmål: ændres `host`/`port` (eller `url`/`share`/`export` for metoder uden host) uden ny adgangskode → slet `password`-secret'en (behold klientens egen nøgle `private_key`/`public_key`). UI-besked tilsvarende.
-- SMTP: ændres `email.host` uden ny `smtp_password` → slet den. Webhook: ændres `webhook_url`s vært uden nyt token → slet `webhook_token`.
-- Restore (`services/backup.py`): gendannes en PLC/backupmål/SMTP-opsætning med en anden modpart end den nuværende for samme nøgle, slettes den gemte hemmelighed tilsvarende (secrets følger ikke med i backup — kontrollér). Log + resultatet viser hvor mange der er slettet.
-- Bevar "skriv-kun"-reglen: ingen værdier i svar eller logs.
+## PERF-2 — læseforbindelser
+1. `Database`: en separat **skrivebeskyttet læseforbindelse** (WAL tillader samtidige læsere; `sqlite3.connect(..., check_same_thread=False)` med egen lås eller en lille pulje pr. tråd) til tunge forespørgsler: alarmhistorik (`list_alarm_events`), audit-søgning/eksport, statistik og andre der kaldes via `asyncio.to_thread`. Find dem med grep på `to_thread` i `app/api` og `app/services`. Hoved-forbindelsen bruges fortsat til alle skrivninger og korte opslag.
+2. `TrendDB`: tilsvarende læseforbindelse til `series`, `raw`, `stats`, `samples_with_prev`, `newest_ts`, så optagelsen (`insert_many`) og `ping` ikke venter på en lang læsning. **`relocate()`** og `merge_from`/`close` skal også lukke/genåbne læseforbindelsen (DRI-3/DRI-5-logikken — læs koden omhyggeligt).
+3. Restore/`_swap_in_project` og andre steder der lukker/erstatter databasen: læseforbindelsen må ikke pege på en gammel fil. Gennemgå alle steder hvor `_conn` erstattes eller filen flyttes.
+4. Test: en lang læsning på læseforbindelsen blokerer ikke en skrivning på hovedforbindelsen (fx en læsning der holdes åben i en tråd, mens hovedtråden skriver med kort timeout); relocate/restore efterlader en fungerende læseforbindelse.
 
-## Tests (pytest + vitest)
-- SIK-6: loft pr. rolle (engineer udløber efter 12 t selv med fornyelse; panel aldrig; 0 = intet loft), WebSocket fornyer ikke (undtagen panel), fornyelse går ikke forbi loftet, 401-teksten.
-- SIK-7: fremmed Origin afvises før accept (4403), samme origin + uden Origin accepteres, 11. forbindelse → 4429 og tælleren falder ved lukning, subscribe-flood → 1008, `plcs` uden message under engineer og filtreret for scoped bruger, uændret for engineer.
-- SIK-5: hver af de fire modparter + restore; adgangskoden bevares når kun navn/andet ændres, og når ny adgangskode sendes samtidig.
-- live.ts: 4403/4429 → ingen hurtig genforbindelse.
-
-## Dokumentation (orkestratoren tager CHANGELOG/RELEASE_NOTES/version)
-- Manual: sessionslevetid og indstillingerne (brugerkapitlet / `13-system.md`), hvorfor adgangskoden slettes ved ny adresse (PLC- og backup-/notifikationskapitlerne). Kør `python -m app.services.manual_compiler --check` / `--sync`.
-- `BUGS.md` linje 28-30: løsning. `FEATURES.md`: SIK-5/6/7 status.
+## Tests, kontrol, dokumentation
+- pytest (alt), ruff, mypy; frontend `npm test`, `npm run check`, `npm run build` hvis Status ændres.
+- Eksisterende alarmtests skal fortsat bestå uændret (adfærd er den samme).
+- Manual: kun hvis Status får nye felter (13-system.md). CHANGELOG/version tager orkestratoren.
+- BUGS.md/FEATURES.md: sæt PERF-1/PERF-2 og relaterede fund (Q-03, P-11, P-12, Q-24) til løst med "v6.35.1"/"v6.36.0" (skriv `v6.36.0` hvis Status-feltet tilføjes, ellers `v6.35.1`).
 
 ## Risici
-- Driftpanel skal ikke logges ud: dækket af `panel`-undtagelsen (både loft og WS-fornyelse).
-- Operatør der kun ser Overview i 8 t uden klik logges ud (WS fornyer ikke længere) — tilsigtet; brug rollen `panel` til vægskærme. Nævnes i manualen.
-- Origin bag proxy: Host-headeren er den samme som HTTP-middlewaren allerede bruger (virker på demoen bag nginx).
+- Forældet cache → alarm på et slettet/ændret tag. Dækket af generationstælleren; test at en ændret alarmgrænse virker ved næste evaluering.
+- Transaktion + hukommelsestilstand ude af takt ved fejl. Dækket af punkt 3.
+- `synchronous=NORMAL`: de seneste alarmhændelser kan tabes ved strømsvigt (ikke korruption) — accepteret i analysen.
+- Læseforbindelse efter relocate/restore peger på gammel fil — punkt PERF-2.3.

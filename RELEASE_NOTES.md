@@ -2,6 +2,10 @@
 
 ---
 
+## v6.35.1 — 2026-12-03 — Hurtigere alarmer og ingen frysning ved store trends
+
+- Alarmevalueringen er mange gange hurtigere, og serveren fryser ikke længere, mens en lang trend, alarmhistorik eller audit-søgning hentes. Live-værdier og alarmer bliver ved med at komme imens.
+
 ## v6.35.0 — 2026-12-03 — Sessioner med fast udløb og sikrere live-forbindelse
 
 - **Du logges ud efter en fast tid**, også selv om fanen står åben: tekniker og admin efter 12 timer, operatør og læser efter 24 timer. Driftpanelet (rollen *Driftpanel*) logges aldrig ud — brug den til vægskærme. En fane, der kun viser live-data, holder ikke længere sessionen i live. **Ved opgraderingen logges sessioner, der allerede er ældre end grænsen, ud med det samme.**

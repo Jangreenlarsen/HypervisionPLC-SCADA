@@ -8,9 +8,13 @@ from __future__ import annotations
 import math
 import os
 import sqlite3
+import logging
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+
+from ..logthrottle import log_throttle
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS trend_tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -21,6 +25,8 @@ CREATE TABLE IF NOT EXISTS samples (
     PRIMARY KEY (tag_id, ts)
 ) WITHOUT ROWID;
 """
+
+log = logging.getLogger(__name__)
 
 # En gemt værdi gælder til næste række, dog højst så længe (opsamleren gemmer en uændret værdi hvert 5. min) —
 # derudover er der ingen data (fx tjenesten stoppet)
@@ -33,6 +39,12 @@ class TrendDatabase:
         self.path = path
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._lock = threading.Lock()
+        # Læseforbindelse (PERF-2): series/raw/stats/samples_with_prev/newest_ts kan vare sekunder ved store intervaller og må
+        # ikke holde `_lock`, så optagelsen (`insert_many`) og `ping` ikke venter. Åbnes ved første brug; egen lås.
+        # Låsrækkefølge: `_lock` før `_rlock` (aldrig omvendt).
+        self._rlock = threading.Lock()
+        self._rconn: sqlite3.Connection | None = None
+        self._rclosed = False
         self._ids: dict[str, int] = {}
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
@@ -40,6 +52,37 @@ class TrendDatabase:
             self._conn.executescript(_SCHEMA)
             for row in self._conn.execute("SELECT id, name FROM trend_tags"):
                 self._ids[row[1]] = row[0]
+
+    def _read(self) -> sqlite3.Connection | None:
+        """Læseforbindelsen (kald under `_rlock`), åbnet ved første brug på den nuværende fil. None hvis den ikke kan åbnes
+        eller databasen er lukket — kalderen bruger så hovedforbindelsen."""
+        if self._rconn is None and not self._rclosed:
+            try:
+                self._rconn = sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, check_same_thread=False,
+                                              timeout=30)
+            except (sqlite3.Error, OSError, ValueError):
+                log_throttle.error("trends_db.read_conn", "Læseforbindelsen til trend-databasen kunne ikke åbnes — bruger hovedforbindelsen",
+                                   exc_info=True, logger=log)
+                self._rconn = None
+        return self._rconn
+
+    def _drop_read(self) -> None:
+        """Luk læseforbindelsen (kald under `_rlock`); den genåbnes ved næste læsning på den aktuelle fil."""
+        if self._rconn is not None:
+            self._rconn.close()
+            self._rconn = None
+
+    @contextmanager
+    def _session(self) -> Iterator[sqlite3.Connection]:
+        """Forbindelsen til en læsning: læseforbindelsen under `_rlock` (holder ikke `_lock`, så optagelsen ikke venter) — eller
+        hovedforbindelsen under `_lock`, hvis læseforbindelsen ikke kan åbnes."""
+        with self._rlock:
+            con = self._read()
+            if con is not None:
+                yield con
+                return
+        with self._lock:
+            yield self._conn
 
     def ping(self) -> None:
         """`SELECT 1` (dybt helbredstjek, /api/health?deep=1). Kaster sqlite3.Error hvis databasen ikke svarer."""
@@ -83,8 +126,11 @@ class TrendDatabase:
                     Path(str(tmp) + suffix).unlink(missing_ok=True)
                 raise
             old, old_path = self._conn, self.path
-            self._conn, self.path = conn, new_path
-            self._ids = {row[1]: row[0] for row in conn.execute("SELECT id, name FROM trend_tags")}
+            ids = {row[1]: row[0] for row in conn.execute("SELECT id, name FROM trend_tags")}
+            with self._rlock:   # (PERF-2) læseforbindelsen følger med: den gamle lukkes (også så filen kan omdøbes på Windows)
+                self._conn, self.path = conn, new_path
+                self._ids = ids
+                self._drop_read()
             old.close()
         moved = old_path.with_name(old_path.name + ".moved")
         moved.unlink(missing_ok=True)
@@ -161,6 +207,9 @@ class TrendDatabase:
 
     def close(self) -> None:
         with self._lock:
+            with self._rlock:
+                self._rclosed = True
+                self._drop_read()
             self._conn.close()
 
     def _id(self, name: str, create: bool) -> int | None:
@@ -196,14 +245,14 @@ class TrendDatabase:
         Opsamleren gemmer kun ved ændring (og hvert 5. min uændret), så en værdi gælder til næste række — højst `max_hold`
         sekunder (længere uden rækker = opsamleren kørte ikke). Gennemsnittet er derfor TIDSVÆGTET (v1.21.2): en fejlmåling,
         der kun stod i 10 s, vejer ikke som en værdi, der stod i 5 minutter (før: gennemsnit pr. række → dyk på op til 18 °C)."""
-        with self._lock:
-            tid = self._id(name, False)
-            if tid is None:
-                return []
-            before = self._conn.execute(
+        tid = self._ids.get(name)   # (kun opslag i _ids — ingen lås nødvendig)
+        if tid is None:
+            return []
+        with self._session() as con:
+            before = con.execute(
                 "SELECT ts, value FROM samples WHERE tag_id = ? AND ts < ? ORDER BY ts DESC LIMIT 1",
                 (tid, start)).fetchone()
-            rows = self._conn.execute(
+            rows = con.execute(
                 "SELECT ts, value FROM samples WHERE tag_id = ? AND ts >= ? AND ts <= ? ORDER BY ts",
                 (tid, start, end)).fetchall()
         n = max(1, math.ceil((end - start) / step - 1e-9))
@@ -281,33 +330,33 @@ class TrendDatabase:
         return out
 
     def raw(self, names: list[str], start: float, end: float, limit: int) -> Iterator[tuple[str, float, float | None]]:
-        with self._lock:
-            ids = {self._ids[n]: n for n in names if n in self._ids}
-            if not ids:
-                return iter(())
-            marks = ",".join("?" * len(ids))
-            rows = self._conn.execute(
+        known = self._ids
+        ids = {known[n]: n for n in names if n in known}
+        if not ids:
+            return iter(())
+        marks = ",".join("?" * len(ids))
+        with self._session() as con:
+            rows = con.execute(
                 f"SELECT tag_id, ts, value FROM samples WHERE tag_id IN ({marks}) AND ts >= ? AND ts <= ? "
                 f"ORDER BY ts LIMIT ?", (*ids, start, end, limit)).fetchall()
         return ((ids[t], ts, v) for t, ts, v in rows)
 
     def stats(self) -> dict[str, dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
+        with self._session() as con:
+            rows = con.execute(
                 "SELECT t.name, COUNT(*), MIN(s.ts), MAX(s.ts) FROM samples s JOIN trend_tags t ON t.id = s.tag_id "
                 "GROUP BY s.tag_id").fetchall()
         return {r[0]: {"samples": r[1], "oldest": r[2], "newest": r[3]} for r in rows}
 
     def newest_ts(self) -> float | None:
         """Tidspunktet for den nyeste måling (pr. tag via primærnøglen — ingen fuld scanning)."""
-        with self._lock:
-            ids = [r[0] for r in self._conn.execute("SELECT id FROM trend_tags").fetchall()]
         newest: float | None = None
-        for tid in ids:
-            with self._lock:
-                ts = self._conn.execute("SELECT MAX(ts) FROM samples WHERE tag_id = ?", (tid,)).fetchone()[0]
-            if ts is not None and (newest is None or ts > newest):
-                newest = float(ts)
+        with self._session() as con:
+            ids = [r[0] for r in con.execute("SELECT id FROM trend_tags").fetchall()]
+            for tid in ids:
+                ts = con.execute("SELECT MAX(ts) FROM samples WHERE tag_id = ?", (tid,)).fetchone()[0]
+                if ts is not None and (newest is None or ts > newest):
+                    newest = float(ts)
         return newest
 
     def purge_before(self, cutoff: float, keep: dict[str, float] | None = None) -> int:
@@ -327,14 +376,14 @@ class TrendDatabase:
 
     def samples_with_prev(self, name: str, start: float, end: float) -> list[tuple[float, float | None]]:
         """Alle værdier i [start, end] plus den sidste gyldige værdi før `start` (udgangspunkt for tællere)."""
-        with self._lock:
-            tid = self._ids.get(name)
-            if tid is None:
-                return []
-            prev = self._conn.execute("SELECT ts, value FROM samples WHERE tag_id = ? AND ts < ? AND value IS NOT NULL "
-                                      "ORDER BY ts DESC LIMIT 1", (tid, start)).fetchall()
-            rows = self._conn.execute("SELECT ts, value FROM samples WHERE tag_id = ? AND ts >= ? AND ts <= ? ORDER BY ts",
-                                      (tid, start, end)).fetchall()
+        tid = self._ids.get(name)
+        if tid is None:
+            return []
+        with self._session() as con:
+            prev = con.execute("SELECT ts, value FROM samples WHERE tag_id = ? AND ts < ? AND value IS NOT NULL "
+                               "ORDER BY ts DESC LIMIT 1", (tid, start)).fetchall()
+            rows = con.execute("SELECT ts, value FROM samples WHERE tag_id = ? AND ts >= ? AND ts <= ? ORDER BY ts",
+                               (tid, start, end)).fetchall()
         return [(r[0], r[1]) for r in prev + rows]
 
     def forget(self, name: str) -> None:

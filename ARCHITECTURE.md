@@ -74,7 +74,7 @@ Baggrund og begrundelser: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.m
 - **Regler**: Eneste sted i koden der laver netværkskald til LLM'en. Kun loopback-adresser accepteres; `trust_env=False`; faste tidsgrænser og størrelsesgrænse på svaret; returnerer `Completion` eller `LlmError` (aldrig rå httpx-fejl). Logger aldrig prompt- eller svartekst. LLM'en får aldrig hemmeligheder, PLC-adresser eller skriveadgang — den svarer kun med data, som service-laget validerer.
 
 ### Lag 4b — Lager
-- **Ansvar**: SQLite-tabeller (plcs, tags, drawings, drawing_versions, bindings, users, audit, alarmer), SVG-filer pr. version, secrets. Trend-historik ligger i en separat `trends.db` (samples uden rowid, PK tag+tid), så store datamængder ikke belaster konfigurationsdatabasen.
+- **Ansvar**: SQLite-tabeller (plcs, tags, drawings, drawing_versions, bindings, users, audit, alarmer), SVG-filer pr. version, secrets. Trend-historik ligger i en separat `trends.db` (samples uden rowid, PK tag+tid), så store datamængder ikke belaster konfigurationsdatabasen. Begge databaser kører WAL med `synchronous=NORMAL` (ingen korruption ved strømsvigt; højst de seneste transaktioner tabes) og har en skrivebeskyttet læseforbindelse til tunge forespørgsler (alarmhistorik, audit, trend-serier), så skrivelåsen aldrig holdes af en lang læsning. `Database.catalog()` giver et genbrugt, skrivebeskyttet øjebliksbillede af PLC'er og tags til de hurtige løkker, og `Database.transaction()` samler en alarmevaluerings skrivninger i én transaktion.
 - **Filer**: `backend/app/storage/`, data i `data/` (git-ignoreret)
 - **Regler**: Opdateringer skriver kun ændrede felter (ingen read-modify-write af hele rækker/dokumenter).
 

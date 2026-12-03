@@ -428,6 +428,8 @@ class HealthService:
             "db_integrity": getattr(state, "db_integrity", None),       # quick_check ved opstart (DRI-1)
             "loop": {"lag_last_s": round(self.lag_last, 4), "lag_max_s": self.lag_max(lag_window_s)},
             "ws_clients": self.ws_clients, "ws_rejected": dict(self.ws_rejected), "alarms": state.alarm_service.summary(None),
+            # alarmevalueringens tid (PERF-1): sidste og største seneste minut, antal og antal over 200 ms
+            "alarm_eval": (state.alarm_service.eval_stats() if hasattr(state.alarm_service, "eval_stats") else None),
             "trends": self._trends(state),
             "integration": (svc.metrics() if (svc := getattr(state, "integration_service", None)) else None),
             "backup_targets": bs.metrics() if (bs := getattr(state, "backup_scheduler", None)) else None,
