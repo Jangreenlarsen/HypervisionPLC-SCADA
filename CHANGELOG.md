@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.39.2 build 0497] — 2026-12-03 — CI: tidsjobbet afprøver både en nået og en ikke-nået kilde ved "kun disse servere"
+
+CI-containeren kører ingen chronyd, så den nye sikring (ingen kilde nået → den forrige opsætning gendannes) fik runden med "kun disse servere" til at fejle. Jobbet afprøver nu (a) at en ikke-nået kilde giver `failed` og en byte-identisk chrony.conf, og (b) med en falsk chronyc med en nået kilde, at pool kommenteres ud og gendannes. `.github/workflows/ci.yml`.
+
 ## [6.39.2 build 0496] — 2026-12-03 — Tid: flueben klemt sammen; rigtig tekst ved tilbagerulning af "kun disse servere"
 
 Set ved afprøvning på scada.laces.dk: fluebenet *Brug kun disse servere* blev klemt til 7 px af den lange etikettekst (flex). Rettet for alle flex-etiketter (`label.check > input { flex: none }` i `frontend/src/app.css`). Når ingen af de angivne servere kan nås, gendannes den FORRIGE opsætning (ikke nødvendigvis pool) — teksten siger det nu (`deploy/apply-time.sh`, `lib/TimeConfig.svelte`, manual 13, `test_time_helper.py`).
