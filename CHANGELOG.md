@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.39.2 build 0496] — 2026-12-03 — Tid: flueben klemt sammen; rigtig tekst ved tilbagerulning af "kun disse servere"
+
+Set ved afprøvning på scada.laces.dk: fluebenet *Brug kun disse servere* blev klemt til 7 px af den lange etikettekst (flex). Rettet for alle flex-etiketter (`label.check > input { flex: none }` i `frontend/src/app.css`). Når ingen af de angivne servere kan nås, gendannes den FORRIGE opsætning (ikke nødvendigvis pool) — teksten siger det nu (`deploy/apply-time.sh`, `lib/TimeConfig.svelte`, manual 13, `test_time_helper.py`).
+
 ## [6.39.1 build 0495] — 2026-12-03 — Tid: chrony-opsætningen kunne ikke gemmes på Debian (AppArmor)
 
 Fundet ved afprøvning på scada.laces.dk: Debians AppArmor-profil for chronyd lader den kun læse sine egne mapper — også `chronyd -p` som root — så syntakstjekket af den nye drop-in i hjælperens arbejdsmappe gav "Permission denied", og alle gem blev afvist ("chrony afviste opsætningen — intet er ændret"; intet blev ændret). Kandidaten tjekkes nu fra `/etc/chrony/.hv-check-dropin` (ikke *.conf, så confdir indlæser den ikke). CI-containeren har ingen AppArmor og fangede det ikke. `deploy/apply-time.sh`.

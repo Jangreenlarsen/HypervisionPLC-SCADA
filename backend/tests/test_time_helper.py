@@ -432,7 +432,7 @@ def test_kun_disse_servere_uden_en_naaet_kilde_gendanner_pool(box):
     extra = _with_chronyc(tmp, env, "^,?,intern.example.dk,0,6,0,-,0.0,0.0,0.0\n^,x,andet.example.dk,0,6,0,-,0.0,0.0,0.0\n")
     request(tmp, SERVERS="intern.example.dk", ONLY="1")
     res = run(tmp, env, **extra)
-    assert res["state"] == "failed" and res["chrony"] == "failed" and "ingen af de angivne servere" in res["message"] and "pool er sat tilbage" in res["message"]
+    assert res["state"] == "failed" and res["chrony"] == "failed" and "ingen af de angivne servere" in res["message"] and "forrige opsætning er sat tilbage" in res["message"]
     assert conf.read_text() == original and dropin(tmp) is None
     assert "chronyc -n -c sources" in calls(tmp)
 

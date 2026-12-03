@@ -278,7 +278,7 @@
       <p class="muted small hint">Angivne servere <em>foretrækkes</em> (<code>prefer</code>); Debians pool er reserve. Et anlæg uden internet: skriv den interne tidsserver her.</p>
       <label class="check"><input type="checkbox" bind:checked={fOnly} disabled={!st.enabled || saving || parseList(fServers).length === 0} /> Brug kun disse servere (Debians pool, DHCP-leverede kilder og servere overført fra systemd-timesyncd slås fra)</label>
       {#if fOnly && parseList(fServers).length > 0}
-        <div class="notice warn small">Pool-, server- og sourcedir-linjerne i <code>/etc/chrony/chrony.conf</code> kommenteres ud (<code>#hv-disabled#</code>) og gendannes, når fluebenet fjernes — det slår også servere fra, der er overført fra systemd-timesyncd, og DHCP-leverede tidsservere. Efter genstarten ventes op til 25 s på en kilde; nås ingen, sættes pool tilbage. Kan ingen af de angivne servere nås, står maskinen uden tidskilde.</div>
+        <div class="notice warn small">Pool-, server- og sourcedir-linjerne i <code>/etc/chrony/chrony.conf</code> kommenteres ud (<code>#hv-disabled#</code>) og gendannes, når fluebenet fjernes — det slår også servere fra, der er overført fra systemd-timesyncd, og DHCP-leverede tidsservere. Efter genstarten ventes op til 25 s på en kilde; nås ingen, sættes den forrige opsætning tilbage. Kan ingen af de angivne servere nås, står maskinen uden tidskilde.</div>
       {/if}
       <label class="check"><input type="checkbox" bind:checked={fServe} disabled={!st.enabled || saving} /> Tilbyd tid til anlægsnettet (PLC'erne kan hente tid fra SCADA)</label>
       {#if fServe}

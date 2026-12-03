@@ -246,7 +246,7 @@ do_chrony() {
             done
             if [ "$reached" = 0 ]; then
                 restore_all
-                chrony_fail "ingen af de angivne servere kunne nås inden for ${SOURCES_WAIT} sekunder — pool er sat tilbage"; return 1
+                chrony_fail "ingen af de angivne servere kunne nås inden for ${SOURCES_WAIT} sekunder — den forrige opsætning er sat tilbage"; return 1
             fi
         fi
         chrony_state=ok
