@@ -31,6 +31,8 @@ class VersionCreate(_Model):
     svg: str
     comment: str = Field(default="", max_length=200)
     activate: bool = True
+    base_active: int | None = Field(default=None, ge=0)    # UI-2: udgivet version editoren startede fra (kun ved udgivelse); skiftet siden = 409
+    base_version: int | None = Field(default=None, ge=0)   # UI-2: nyeste version editoren startede fra; ændret siden = 409. None = ingen kontrol
 
 
 class DrawingUpdate(_Model):
@@ -157,7 +159,8 @@ async def delete_drawing(drawing_id: str, request: Request) -> None:
 async def add_version(drawing_id: str, body: VersionCreate, request: Request) -> dict[str, Any]:
     _check(request, drawing_id)
     # i en tråd: beskæringen (og dens backup før den første) må ikke blokere event-loopet
-    result = await asyncio.to_thread(_svc(request).add_version, drawing_id, body.svg, body.comment, body.activate)
+    result = await asyncio.to_thread(_svc(request).add_version, drawing_id, body.svg, body.comment, body.activate,
+                                    body.base_version, body.base_active)
     pruned = result.pop("pruned", [])
     audit(request, "drawing.version", drawing_id, {"version": result["version"], "report": result["report"]})
     if pruned:      # DRI-3: ældre versioner end de nyeste 50 (den aktive bevares) er slettet

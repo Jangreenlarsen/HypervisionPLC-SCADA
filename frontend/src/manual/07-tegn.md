@@ -28,6 +28,14 @@
 
 Er der ændringer, du ikke har gemt, spørger systemet, før de kasseres.
 
+## Ugemt arbejde: kladde, udløbet session og konflikt
+
+Står der **● ikke gemt** ved tegningens navn, har du ændringer, der kun findes i browseren. Tegn passer på dem på tre måder.
+
+- **Kladde i browseren.** Ca. to sekunder efter din sidste ændring (og når fanen skjules eller lukkes) gemmer Tegn en **kladde** af tegningen i browseren — adskilt pr. bruger og tegning. Kladden slettes, når du gemmer på serveren, eller når du bevidst kasserer ændringerne. Åbner du tegningen igen — efter en lukket fane, et nedbrud eller en udløbet session — spørger Tegn: **Gendan kladde** lægger den ind i tegningen (tryk bagefter **Gem kladde** eller **Gem og udgiv**), **Kassér** sletter den efter en ekstra bekræftelse. Er der gemt en nyere version, siden kladden blev lavet (sammenlignet på versionsnumre), står det i spørgsmålet med navn og tidspunkt — kladden slettes aldrig af sig selv; gendanner du den, får du en konflikt-advarsel, når du gemmer. Vælger du **Behold kladden** i den ekstra bekræftelse, overskriver autosave den ikke, før du udtrykkeligt har sagt ja til det. Kladden ligger kun i den browser, du tegnede i, og ryddes af sig selv efter 30 dage. Er tegningen for stor til en kladde (over ca. 2 MB), eller er browserens lager slået fra, får **● ikke gemt** et ⚠ — hold musen over for forklaringen, og gem på serveren i stedet. Er lageret fuldt, slettes de ældste kladder fra andre tegninger først, og en besked under *Meddelelser* siger det.
+- **Udløbet session.** Udløber din session, mens du tegner, vises **Log ind** som et vindue **oven på** tegningen — tegningen forsvinder ikke. Log ind igen (som samme bruger), og tryk **Gem kladde** eller **Gem og udgiv** på ny; Tegn gemmer ikke af sig selv. Logger du ind som en anden bruger, spørger Tegn først, om de ugemte ændringer skal kasseres, før siden genindlæses; svarer du **Annullér**, beholdes ændringerne, og du skal logge ind som den oprindelige bruger for at gemme dem.
+- **Konflikt.** Har en anden (eller en anden fane) gemt en nyere version — eller skiftet, hvilken version der er udgivet, fx ved en tilbagerulning — siden du åbnede tegningen, afviser serveren dit gem med en besked om, hvem der gjorde det og hvornår. Anbefalet er **Gem alligevel som kladde**: din version gemmes som en ny kladde (den udgives aldrig over en andens arbejde), og du kan sammenligne den med den andens version bagefter og udgive den fra versionsmenuen, hvis den er den rigtige. Eller vælg **Annullér (behold mine ændringer)** og åbn den nyeste version i en **anden fane** for at se, hvad den anden ændrede. Ændrer du tegningen, mens et gem er undervejs, forbliver den **ikke gemt**, til du har gemt igen.
+
 ## Flere former, streg, gradient og skygge
 
 ![Tegn med stjerne, n-kant, polygon, bue, stiplet linje med pile og et rektangel med gradient og skygge](../../public/manual/tegn-vaerktoejer.png)

@@ -1,5 +1,6 @@
 // WebSocket-klient til /ws/live med automatisk genforbindelse.
 import { notifyUnauthorized, type Alarm, type AlarmSummary, type LiveValue, type PlcSummary } from './api';
+import { RELOGIN_EVENT } from './sessionGuard';
 
 type Listener = (values: Record<string, LiveValue>) => void;
 type StatusListener = (plcs: Record<string, PlcSummary>, connected: boolean, error?: string | null, plcsKnown?: boolean) => void;
@@ -16,7 +17,9 @@ const REJECTED_CODES = new Set([4403, 4429, 1008]);
 export class LiveClient {
   private ws: WebSocket | null = null;
   private tags: string[] = [];
-  private closed = false;
+  private closed = false;                      // ejeren har lukket klienten (close()) — aldrig genforbind
+  /** Serveren lukkede med 4401 (sessionen er udløbet): ingen genforbindelse, før brugeren er logget ind igen (RELOGIN_EVENT). */
+  sessionLost = false;
   private retry = 1000;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
@@ -36,8 +39,33 @@ export class LiveClient {
   onAlarms: ((summary: AlarmSummary, active: Alarm[]) => void) | null = null;
 
   constructor(private onValues: Listener, private onStatus: StatusListener = () => {}) {
+    window.addEventListener(RELOGIN_EVENT, this.onRelogin);
     this.connect();
   }
+
+  /** Brugeren er logget ind igen i login-overlayet (App.svelte): ALLE åbne klienter forbinder på ny — også en, der endnu ikke har set
+   *  sin 4401 (serveren lukker den gamle session senere, og den må ikke vise overlayet igen). */
+  private onRelogin = (): void => {
+    if (this.closed) return;
+    this.sessionLost = false;
+    this.retry = 1000;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    // En stadig åben socket (serveren har endnu ikke lukket den gamle session) lukkes først og får ingen handlere mere: en senere 4401
+    // fra den gamle session må ikke vise overlayet igen, nu hvor der er logget ind
+    const old = this.ws;
+    if (old) {
+      old.onopen = old.onmessage = old.onclose = null;
+      try { old.close(); } catch { /* allerede lukket */ }
+      this.ws = null;
+      if (this.connected) {           // værdierne på skærmen er fra den gamle session, til første snapshot er kommet
+        this.staleSince = this.lastMsg || Date.now();
+        this.connected = false;
+        this.onStatus(this.plcs, false, this.lastError, this.plcsKnown);
+      }
+    }
+    this.connect();
+  };
 
   /** Abonnér på tags. Et uændret sæt sendes ikke igen, og hurtige ændringer samles til én besked. */
   subscribe(tags: string[]): void {
@@ -52,6 +80,7 @@ export class LiveClient {
 
   close(): void {
     this.closed = true;
+    window.removeEventListener(RELOGIN_EVENT, this.onRelogin);
     if (this.timer) clearTimeout(this.timer);
     if (this.subTimer) clearTimeout(this.subTimer);
     if (this.watchdog) clearInterval(this.watchdog);
@@ -138,10 +167,13 @@ export class LiveClient {
     };
     ws.onclose = (ev) => {
       if (ev.code === 4401) {
-        // Sessionen er udløbet — app'en viser login; genforbind først når siden genindlæses.
+        // Sessionen er udløbet — app'en viser login-overlayet (siden bliver stående); forbindelsen genoprettes af RELOGIN_EVENT
+        if (this.connected) this.staleSince = this.lastMsg || Date.now();   // værdierne på skærmen er nu forældede
         this.connected = false;
-        this.closed = true;
-        if (this.watchdog) clearInterval(this.watchdog);
+        this.sessionLost = true;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = null;
+        if (this.watchdog) { clearInterval(this.watchdog); this.watchdog = null; }
         this.onStatus(this.plcs, false, null, this.plcsKnown);
         notifyUnauthorized();
         return;

@@ -10,7 +10,7 @@ import unicodedata
 from typing import Any
 
 from ..logthrottle import log_throttle
-from ..storage.db import Database
+from ..storage.db import Database, VersionConflict
 from ..storage.files import DrawingFiles
 from .bindings import CLICK_TYPES, WRITE_CLICKS, BindingError, auto_binding, binding_tags, validate_binding
 from .errors import ServiceError
@@ -135,13 +135,22 @@ class DrawingService:
         self.files.write(drawing_id, version, result.svg)
         return {"drawing": self.get(drawing_id), "report": _report(result)}
 
-    def add_version(self, drawing_id: str, svg: str, comment: str = "", activate: bool = True) -> dict[str, Any]:
+    def add_version(self, drawing_id: str, svg: str, comment: str = "", activate: bool = True,
+                    base_version: int | None = None, base_active: int | None = None) -> dict[str, Any]:
+        """Gem en ny version. `base_version` (UI-2): den nyeste version, editoren startede fra — er tegningen ændret siden, afvises
+        med 409 (`conflict: true`, `latest_version`, `latest_by`, `latest_at`), så en andens version ikke overskrives ubemærket.
+        `base_active` (kun ved udgivelse): den udgivne version, editoren startede fra — er den skiftet (fx rullet tilbage af en anden),
+        afvises udgivelsen også med 409 (`kind: "active"`). Uden `base_version`/`base_active`: ingen kontrol (som før; også "gem alligevel")."""
         self._require(drawing_id)
         result = self._sanitize(svg)
         meta = {"size": len(result.svg.encode()), "width": result.width, "height": result.height, "comment": comment}
         # DB'en tildeler versionsnummeret atomisk; filen skrives derefter under netop det nummer.
         with self.files.mutation_lock:        # ikke midt i en gendannelse (filer og rækker skiftes samlet)
-            version = self.db.add_drawing_version(drawing_id, None, meta, activate=activate)
+            try:
+                version = self.db.add_drawing_version(drawing_id, None, meta, activate=activate, base_version=base_version,
+                                                      base_active=base_active)
+            except VersionConflict as exc:
+                raise self._conflict(drawing_id, exc) from None
             self.files.write(drawing_id, version, result.svg)
         pruned = self.prune_versions(drawing_id)
         ids = set(result.element_ids)
@@ -152,6 +161,38 @@ class DrawingService:
         report["orphaned_symbols"] = sorted(({r["element"] for r in self.db.list_symbol_configs(drawing_id)}
                                              | {r["element"] for r in self.db.list_group_anims(drawing_id)}) - ids)
         return {"drawing": self.get(drawing_id), "version": version, "report": report, "pruned": pruned}
+
+    def _conflict(self, drawing_id: str, exc: VersionConflict) -> ServiceError:
+        """409 med specifik tekst: hvem der gemte den nyere version og hvornår (brugeren fra audit-loggen, hvis den findes)."""
+        by = ""
+        active = exc.kind == "active"
+        try:
+            if active:      # den udgivne version er skiftet (udgivet/rullet tilbage): brugeren står i 'drawing.update' eller 'drawing.version'
+                for row in self.db.list_audit(200, "drawing."):
+                    d = row["detail"]
+                    if row["target"] == drawing_id and (d.get("active_version") == exc.active or (d.get("version") == exc.active and row["action"] == "drawing.version")):
+                        by = str(row["username"])
+                        break
+            else:
+                for row in self.db.list_audit(200, "drawing.version"):
+                    if row["target"] == drawing_id and row["detail"].get("version") == exc.latest:
+                        by = str(row["username"])
+                        break
+        except Exception as err:  # noqa: BLE001 — navnet er kun pynt på beskeden
+            log.warning("Kunne ikke finde hvem der ændrede %s (v%s): %s", drawing_id, exc.active if active else exc.latest, err)
+        when = time.strftime("%H:%M", time.localtime(exc.created_at)) if exc.created_at is not None else ""
+        who = f" af {by}" if by else ""
+        at = f" kl. {when}" if when else ""
+        if active:
+            text = (f"Den udgivne version af tegningen er ændret{who}{at} siden du åbnede den (version {exc.active} er nu udgivet). "
+                    "Gem som kladde i stedet, eller annullér og behold dine ændringer.")
+        else:
+            text = (f"Tegningen er ændret{who}{at} siden du åbnede den (version {exc.latest} findes nu). "
+                    "Gem alligevel som kladde, eller annullér og behold dine ændringer.")
+        log.info("Gem af %s afvist: %s er forældet (nyeste v%s, udgivet v%s, af %s)", drawing_id,
+                 "udgivet version" if active else "base_version", exc.latest, exc.active, by or "ukendt")
+        return ServiceError(409, text, {"conflict": True, "kind": exc.kind, "latest_version": exc.latest, "active_version": exc.active,
+                                        "latest_by": by or None, "latest_at": exc.created_at})
 
     def prune_versions(self, drawing_id: str) -> list[int]:
         """Beskær tegningens versioner til de `keep_versions` nyeste + den aktive (DRI-3). → slettede versionsnumre (tom = intet).

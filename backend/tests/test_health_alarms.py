@@ -209,7 +209,8 @@ def test_system_problem_raises_acknowledgeable_alarm_and_clears(api):
     assert "Næsten fuld disk" in a["message"] and a["kind"] == "sys"
     assert api.post("/api/alarms/ack", json={"keys": ["sys:disk"]}).status_code == 200
     problems.clear()                                              # problemet er løst
-    _wait(lambda: "sys:disk" not in _active(api) or _active(api)["sys:disk"]["state"] in ("rtn_unack",) or False)
+    # Én hentning pr. forsøg: to kald kunne se alarmen forsvinde imellem (KeyError, set i CI)
+    _wait(lambda: (cur := _active(api).get("sys:disk")) is None or cur["state"] == "rtn_unack")
     hist = api.get("/api/alarms/history").json()
     assert any(e["key"] == "sys:disk" for e in hist)
 

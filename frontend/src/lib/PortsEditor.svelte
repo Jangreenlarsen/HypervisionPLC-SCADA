@@ -5,6 +5,9 @@
   import { onMount, tick } from 'svelte';
   import { del, put } from './api';
   import { ask } from './ask';
+  import { ChangeTracker } from './changeTracker.svelte';
+  import { RELOGIN_INFO, clearSessionError, onRelogin } from './sessionGuard';
+  import { shortcutsBlocked } from './modalGuard';
   // @ts-expect-error — ren JS uden typer (deles med Tegn)
   import { autoPorts, boxOfRoot, snapCandidates, symbolType } from '../../svgedit-host/symbolPorts.js';
 
@@ -28,7 +31,9 @@
   let box = $state<Box | null>(null);
   let viewBox = $state('0 0 100 100');
   let picked = $state<number | null>(null);
-  let dirty = $state(false);
+  // Ændringstæller (UI-2): et gem kvitterer kun for de ændringer, det selv har sendt (F-05)
+  const track = new ChangeTracker();
+  const dirty = $derived(track.dirty);
   let busy = $state(false);
   let error = $state('');
   let info = $state('');
@@ -39,7 +44,7 @@
   /** Tegn symbolet og læs dets boks og automatiske punkter (komponenten oprettes forfra pr. symbol). */
   async function show(): Promise<void> {
     picked = null;
-    dirty = false;
+    track.reset();
     error = info = '';
     await tick();
     const root = holder?.firstElementChild as SVGGraphicsElement | null;
@@ -53,6 +58,8 @@
     viewBox = `${box.x - pad} ${box.y - pad} ${box.w + 2 * pad} ${box.h + 2 * pad}`;
   }
   onMount(show);
+  // Efter et nyt login i overlayet: ryd en gammel "sessionen er udløbet"-fejl
+  onMount(() => onRelogin(() => { if (clearSessionError(error)) { error = ''; info = RELOGIN_INFO; } }));
 
   const toLocal = (f: Pt): Pt => (box ? [box.x + f[0] * box.w, box.y + f[1] * box.h] : [0, 0]);
   /** Musen → brøkdel, fanget til et hjørnepunkt/en kantmidte inden for 10 skærmpunkter; altid inden for boksen. */
@@ -82,7 +89,7 @@
     if (ports.length >= 32) { error = 'Højst 32 tilslutningspunkter pr. symbol'; return; }
     ports = [...ports, f];
     picked = ports.length - 1;
-    dirty = true;
+    track.mark();
   }
   function downOnPort(e: MouseEvent, i: number): void {
     e.stopPropagation();
@@ -95,16 +102,17 @@
     const f = fracAt(e);
     if (!f) return;
     ports = ports.map((p, i) => (i === dragging ? f : p));
-    dirty = true;
+    track.mark();
   }
   const up = (): void => { dragging = null; };
   function remove(i: number | null): void {
     if (i === null) return;
     ports = ports.filter((_, k) => k !== i);
     picked = null;
-    dirty = true;
+    track.mark();
   }
   function onKey(e: KeyboardEvent): void {
+    if (shortcutsBlocked(e.target)) return;      // login-overlay eller spørgsmål åbent: Delete må ikke slette punkter bagved
     if ((e.key === 'Delete' || e.key === 'Backspace') && picked !== null && !(e.target instanceof HTMLInputElement)
       && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLSelectElement)) {
       e.preventDefault();
@@ -117,11 +125,16 @@
     busy = true;
     error = info = '';
     try {
+      const rev = track.snapshot();      // tælleren tages samtidig med at punkterne læses (før await)
       const r = await put<{ ports: Pt[] }>(`/api/symbol-ports/${encodeURIComponent(type)}`, { ports });
       saved = { ...saved, [type]: r.ports };
-      ports = r.ports.map((p) => [p[0], p[1]] as Pt);
-      dirty = false;
-      info = `Gemt: ${def.label} har nu ${r.ports.length} tilslutningspunkter. Det gælder symboler, du indsætter fremover.`;
+      track.markSaved(rev);
+      if (track.dirty) {
+        info = `Gemt: ${def.label} har nu ${r.ports.length} tilslutningspunkter — men du har rettet videre imens. Tryk Gem igen for de nyeste ændringer.`;   // punkterne på skærmen røres ikke
+      } else {
+        ports = r.ports.map((p) => [p[0], p[1]] as Pt);
+        info = `Gemt: ${def.label} har nu ${r.ports.length} tilslutningspunkter. Det gælder symboler, du indsætter fremover.`;
+      }
     } catch (e) {
       error = (e as Error).message;
     } finally {
@@ -138,7 +151,7 @@
       const { [type]: _gone, ...rest } = saved;
       saved = rest;
       ports = auto.map((p) => [p[0], p[1]] as Pt);
-      dirty = false;
+      track.reset();
       info = `${def.label} bruger nu ${typePorts.length ? 'typens punkter' : 'de automatisk fundne punkter'}.`;
     } catch (e) {
       error = (e as Error).message;

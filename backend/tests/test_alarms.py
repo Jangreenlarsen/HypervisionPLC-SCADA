@@ -368,8 +368,7 @@ def test_partial_failure_raises_comm_alarm_and_clears(api, mock_plc, monkeypatch
     a = _wait(lambda: _active(api).get("plc:plc1:partial"))
     assert a["level"] == "COMM" and "ST-program 1 svarer ikke" in a["message"]
     broken["on"] = False
-    _wait(lambda: "plc:plc1:partial" not in _active(api) or
-          _active(api)["plc:plc1:partial"]["state"] == "rtn_unack")
+    _wait(lambda: (cur := _active(api).get("plc:plc1:partial")) is None or cur["state"] == "rtn_unack")   # én hentning (race)
 
 
 def test_plc_without_password_raises_comm_alarm(api, mock_plc):

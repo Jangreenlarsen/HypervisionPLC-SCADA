@@ -19,6 +19,10 @@ Velkommen til **HypervisionPLC SCADA** — en webside, hvor du ser og betjener a
 
 Skriv brugernavn og adgangskode. Er det første gang, eller har en administrator nulstillet din adgangskode, skal du vælge en ny (mindst 10 tegn), før du kommer videre. Du logges automatisk ud efter et stykke tids inaktivitet (standard 8 timer) — og uanset aktivitet efter en **højeste levetid** fra login: 12 timer for tekniker og admin, 24 timer for viewer og operatør; driftpanelet logges aldrig ud (se *Brugere* under System). Skift adgangskode eller log ud under **Bruger**.
 
+### Når sessionen udløber
+
+Udløber din session, mens du arbejder, vises **Log ind** som et vindue oven på siden — siden bag det er uændret, så ugemte ændringer i **Tegn** og **Bindinger** bliver stående. Log ind igen som samme bruger, og tryk **Gem**. Er du logget ind igen i en anden fane, lukker vinduet af sig selv. Loggede du ind som en anden bruger, spørger siden først om ugemte ændringer, før den genindlæses.
+
 ## Menuen
 
 ![Menuen Opsætning foldet ud efter et klik på punktet](../../public/manual/menu-opsaetning.png)

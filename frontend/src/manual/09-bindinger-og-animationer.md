@@ -8,6 +8,8 @@ En **binding** knytter et element i en tegning til et **tag**, og en **animation
 
 Til venstre ser du tegningen, til højre en liste over **symboler og bundne** elementer. Klik et element i tegningen — eller i listen — for at vælge det. Listen viser som standard kun navngivne symboler og elementer med bindinger; afkryds **Vis alle elementer** for at se resten. Søg med feltet øverst.
 
+**Ugemte bindinger:** har du rettet i et elements bindinger uden at trykke **Gem**, spørger Bindinger, før du skifter element, skifter tegning, forlader siden eller lukker fanen — svar **Annullér** for at blive og gemme. Rettes der videre, mens **Gem** er undervejs, bliver formularen stående som *ikke gemt*. Udløber sessionen, vises **Log ind** oven på siden (se *Tegn › Ugemt arbejde*); log ind igen og tryk **Gem**.
+
 For det valgte element ser du dets bindinger. **Tilføj binding** laver en ny; **Fjern binding** sletter den. Du kan give ét element flere animationer (fx farve **og** blink).
 
 ### Automatisk binding
