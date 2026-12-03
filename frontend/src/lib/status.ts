@@ -32,6 +32,11 @@ export interface Health {
   /** Flowberegningen (v6.1.0): kørsler, sidste beregningstid, fejl, tegninger uden gemte forbindelser, beskeder pr. tegning */
   flow?: { runs: number; last_ms: number; errors: number; drawings: number; unbound: string[]; flowing: number;
     notes: Record<string, string[]> } | null;
+  /** Tid (TID-3): urets tilstand og PLC'ernes ur (hukommelsesmålinger); chrony-status fra root-hjælperen */
+  time?: { plcs: { key: string; ntp_enabled: boolean; synced: boolean | null; offset_s: number | null; stale: boolean }[];
+    clock: { state: string; synced_once: boolean }; tz: { scada: string; os: string | null } } | null;
+  time_server?: { fresh: boolean; chrony_installed: boolean; chrony_active: boolean; serving: boolean; clients: number | null;
+    tracking: { synced: boolean; stratum: number | null; offset_s: number | null; ref: string; local: boolean } | null } | null;
 }
 export interface AlarmKpi {
   raises_1h: number; raises_24h: number; rate_1h: number; rate_24h: number; peak_10min_24h: number;

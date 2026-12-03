@@ -224,6 +224,29 @@ def _problem(level: str, area: str, message: str, code: str | None = None) -> di
     return {"level": level, "area": area, "message": message, "code": code or area}
 
 
+def _time_problems(d: dict[str, Any]) -> list[dict[str, str]]:
+    """Tidsserveren (chrony) og tidszonen (TID-3). Kun det, der er målt: uden hjælperens status (ældre installation, Windows) intet."""
+    out: list[dict[str, str]] = []
+    srv = d.get("time_server")
+    if srv and srv.get("fresh"):
+        # Manglende chrony er kun et problem, hvis SCADA skal tilbyde tid, eller ingen anden tidsdæmon holder uret (systemd-timesyncd,
+        # ntpsec …): ellers er det valgt, og uret er i orden (kortet Ur (NTP) viser det)
+        needed = bool(srv.get("serving")) or bool(d.get("time_serve_wanted")) or (
+            srv.get("ntp_synchronized") is not True and not srv.get("timesyncd_active"))
+        if srv.get("chrony_installed") is False and needed:
+            out.append(_problem("warn", "host", "Tidsserveren (chrony) er ikke installeret — SCADA kan ikke tilbyde tid til PLC'erne, og uret synkroniseres "
+                                                "kun, hvis maskinen har en anden tidstjeneste. Installér med 'sudo apt install chrony' "
+                                                "(eller opdatér SCADA'en med internetadgang).", "chrony"))
+        elif srv.get("chrony_installed") is not False and srv.get("serving") and srv.get("chrony_active") is False:
+            out.append(_problem("warn", "host", "SCADA er sat til at tilbyde tid, men tidsserveren (chrony) kører ikke på maskinen — "
+                                                "se 'systemctl status chrony'.", "chrony"))
+    clock = ((d.get("time") or {}).get("tz") or {})
+    if clock.get("os") and clock.get("scada") and clock["os"] != clock["scada"]:
+        out.append(_problem("warn", "host", f"Maskinens tidszone ({clock['os']}) er en anden end SCADA'ens ({clock['scada']}) — tider i systemloggen "
+                                            "afviger fra dem i SCADA. Ret det under System › Konfiguration › Tid.", "tz"))
+    return out
+
+
 def assess(d: dict[str, Any]) -> dict[str, Any]:
     """Ud fra målingerne: samlet niveau (ok/warn/error) og en liste af problemer med dansk tekst."""
     problems: list[dict[str, str]] = []
@@ -290,6 +313,7 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     elif host.get("time_sync") is False:
         problems.append(_problem("warn", "host", "Uret er ikke synkroniseret med en tidsserver (NTP) — tidspunkter i alarmer, trends og "
                                                  "audit kan være forkerte. Tjek netværk og tidsserver (System › Konfiguration).", "time"))
+    problems.extend(_time_problems(d))
     proc = d.get("process") or {}
     cur, cap = proc.get("cgroup_current"), proc.get("cgroup_max")
     if cur is not None and cap and cur > cap * CGROUP_WARN_FRAC:
@@ -518,6 +542,7 @@ class HealthService:
             "symbol_migration": self._symbol_migration(state),
             "secrets": ss.status() if (ss := getattr(state, "secrets", None)) is not None else None,   # DRI-7
             "log_throttle": log_throttle.stats(),       # gentagne fejl (DRI-3): talt, ikke logget hver gang
+            "time": ts.summary() if (ts := getattr(state, "time_service", None)) is not None else None,   # PLC'ernes ur og urets tilstand (TID-3)
             "notify": notifier.failing() if (notifier := getattr(state, "notifier", None)) else {},
             "notifications": ({"sent": notifier.sent, "failed": notifier.failed, "dropped": notifier.dropped, "queued": len(notifier.pending)}
                               if notifier else None),
@@ -549,6 +574,8 @@ class HealthService:
             "db_files": sysunits.read_db_files(state.settings.db_path, getattr(getattr(state, "trend_db", None), "path", None)),
             "assist_fit": a.installed_fit() if (a := getattr(state, "assistant", None)) else None,
             "assist_unit": a.service_unit() if a else None,
+            "time_server": ts.server_status() if (ts := getattr(state, "time_service", None)) is not None else None,   # chrony (TID-3)
+            "time_serve_wanted": ts.config_serve() if ts is not None else False,            # skal SCADA tilbyde tid? (fil: kun i tråden)
         }
 
     @staticmethod

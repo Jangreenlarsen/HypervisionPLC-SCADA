@@ -23,6 +23,8 @@ Statusen (*ok*, *ikke tilgængelig*) vises ud for hver PLC. Er en PLC **deaktive
 
 **Eksterne registre** (RS485-slaver og expansion boards) kommer også via SSE, når PLC'ens firmware understøtter det (FEAT-447): en ny værdi i PLC'ens Modbus-cache vises straks. SCADA'en spørger desuden PLC'en hvert 2. sekund, så PLC'en også læser de registre, ST-programmerne ikke selv læser. Under **PLC'er** står der *eksterne registre via SSE: RS485 N, expansion boards M* — antallet af modtagne ændringer fra hver slags.
 
+**PLC'ens ur:** SCADA læser også PLC'ens tidsopsætning (`/api/ntp`) og viser den under **System › Konfiguration › Tid**: er NTP slået til, er uret synkroniseret, og hvor meget afviger det fra SCADA's? Der kommer alarmer, hvis en PLC's ur ikke er synkroniseret eller afviger for meget, og en knap lader PLC'en hente tid fra SCADA (kun admin; auditeret). Se Manual › System › Tid.
+
 ### Fjern en PLC
 
 ![Fjern PLC: hvad der rammes, og valget mellem at flytte tagsene og at fjerne alt](../../public/manual/plc-fjern.png)

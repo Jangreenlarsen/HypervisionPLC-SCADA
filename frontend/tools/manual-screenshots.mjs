@@ -358,6 +358,11 @@ await shot('netvaerk', async () => {
   await page.locator('h3', { hasText: 'Netværk' }).scrollIntoViewIfNeeded();
   await settle(500);
 }, { locator: '.panel:has(h3:text-is("Netværk"))' });
+await shot('tid', async () => {   // TID-3
+  await go('config', 'text=Konfiguration');
+  await page.locator('#tid').scrollIntoViewIfNeeded();
+  await settle(1200);
+}, { locator: '#tid' });
 
 // ------------------------------------------------------------------ flere billeder (v4.9.0: manualen gennemgået)
 // Kan tages mod en anden server end resten (fx demoen med v4-funktioner): ONLY=guide-logik-udfyldt,… SCADA_URL=…

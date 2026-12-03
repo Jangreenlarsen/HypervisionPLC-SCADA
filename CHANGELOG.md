@@ -4,6 +4,15 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.39.0 build 0494] — 2026-12-03 — Tid som kernefunktion: chrony-tidsserver, System › Konfiguration › Tid, PLC'ernes ur (TID-3)
+
+- **chrony** (Debian-systempakke, GPL-2.0, godkendt af Jan) erstatter systemd-timesyncd (install.sh, også ved OTA; offline-anlæg vælter ikke OTA). En intern tidsserver fra timesyncd (`NTP=`/`FallbackNTP=`, flettet som systemd) flyttes til `/etc/chrony/sources.d/hypervisionplc-timesyncd.sources`. Bevidst slået fra (`CanNTP=yes && NTP=no`) respekteres.
+- Root-hjælper `deploy/apply-time.sh` (+ `hypervisionplc-scada-time.{path,service}`): streng validering, drop-in `/etc/chrony/conf.d/hypervisionplc-scada.conf` (`server … iburst prefer`, `allow <net>`, `ratelimit`, nødkilde `local stratum 10 orphan` kun ved aktivt valg og kvittering uden batteri-RTC/Pi), "Brug kun disse servere" kommenterer pool/server/peer/sourcedir ud i chrony.conf (`#hv-disabled#`, gendannes), atomisk skrivning, `chronyd -p`-kontrol, ventetid på en nået kilde ved "kun disse" (ellers gendannelse og `failed`), tidszone uafhængigt af chrony. Status uden root: `deploy/time-info.py` (hvert 30 s, `chronyc -n`, 20 s-grænse).
+- UI **System › Konfiguration › Tid** (`lib/TimeConfig.svelte`, `timeConfig.ts`): servere, tilbyd tid + net, nødkilde, tidszone (ønsket/anvendt), status (kilde, stratum, offset, effektive kilder), firewall-advarsel (UDP 123), PLC-tabel.
+- **PLC'ernes ur** via `GET/POST /api/ntp` (`plc/client.py`): afvigelse mod SCADA (målt omkring selve kaldet, > 1 s svartid kasseres), "Brug SCADA som tidsserver" (kun admin; kun når SCADA faktisk tilbyder tid til PLC'ens net), valgfri varig gemning (`save`), read-back, audit gammel → ny, "Sæt tilbage". Alarmer `time:<plc>:sync|drift` med hysterese; metrics `scada_plc_time_*`, chrony-offset/stratum. Mock-PLC: `/api/ntp`, `/api/system/save`.
+- TID-1-restpunkter: login-låse på monotont ur; Status kender `synced_once`; advarsel når maskinens og SCADA's tidszone afviger.
+- Filer: `backend/app/services/timesync.py`, `api/system_time.py`, `plc/client.py`, `services/auth.py`, `clock.py`, `health.py`, `health_alarms.py`, `metrics.py`, `sysconfig.py`, `schedule_engine.py`, `config.py`, `envcheck.py`, `mock_plc/app.py`; `deploy/install.sh`, `apply-time.sh`, `time-info.py`, `netwatch.service`; frontend `SystemConfig.svelte`, `Status.svelte`, `status.ts`; CI-job `time`; tests `test_time.py`, `test_time_helper.py`, `test_install_ntp_import.py`, `timeConfig.test.ts`. Manual 13 (Tid), 05, 15.
+
 ## [6.38.1 build 0493] — 2026-12-03 — CI: OTA-testens trin 11 forventer nedgraderingsværnet (DRI-9)
 
 Trin 11 (databasekopien kan ikke gendannes, databasen har et nyere skema) forventede, at den forrige version startede på en database fra en nyere version. Med nedgraderingsværnet (6.38.0) nægter den — med en klar besked og uden at røre databasen. Testen kontrollerer nu netop det, og at versionen starter igen, når databasen er gendannet. `.github/ci/ota-test.sh`.

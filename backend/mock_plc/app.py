@@ -84,6 +84,14 @@ class MockPlcState:
     writes: list[tuple[str, int, object]] = field(default_factory=list)
     logins: int = 0
     login_attempts: int = 0   # også afviste (til test af hvor tit der forsøges)
+    # NTP (B.12): konfigurationen, om PLC'en er synkroniseret, og hvor meget PLC'ens ur går forkert (sekunder, + = foran)
+    ntp: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "server": "pool.ntp.org",
+                                                         "timezone": "CET-1CEST,M3.5.0,M10.5.0/3", "sync_interval_min": 60})
+    ntp_synced: bool = True
+    ntp_offset_s: float = 0.0
+    ntp_api: bool = True       # False = ældre firmware uden /api/ntp (404)
+    saves: int = 0             # antal POST /api/system/save
+    saved_ntp: dict[str, Any] | None = None   # NTP-opsætningen ved seneste save
 
     def apply_locks(self) -> None:
         for (kind, addr), value in self.locks.items():
@@ -442,6 +450,57 @@ def create_mock_plc(state: MockPlcState | None = None, *, simulate_process: bool
         if prog.get("compiled"):
             out["variables"] = prog["variables"]
         return JSONResponse(out)
+
+    # ------------------------------------------------------------------ NTP (B.12)
+
+    @app.get("/api/ntp")
+    async def ntp_get(request: Request) -> Response:
+        if (denied := _auth(request)) is not None:
+            return denied
+        if not st.ntp_api:
+            return _err(404, "Not found")
+        out: dict[str, Any] = {**st.ntp, "synced": st.ntp_synced, "sync_count": 3 if st.ntp_synced else 0, "error_count": 0}
+        if st.ntp_synced:
+            now = time.time() + st.ntp_offset_s
+            out.update({"local_time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+                        "iso_time": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)),
+                        "epoch": int(now), "last_sync_age_ms": 1234})
+        return JSONResponse(out)
+
+    @app.post("/api/ntp")
+    async def ntp_post(request: Request) -> Response:
+        if (denied := _auth(request)) is not None:
+            return denied
+        if not st.ntp_api:
+            return _err(404, "Not found")
+        if st.reject_writes:
+            return _err(409, st.reject_writes)
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err(400, "Invalid JSON")
+        if not isinstance(body, dict):
+            return _err(400, "Invalid JSON")
+        for key in ("server", "timezone"):
+            if key in body:
+                if not isinstance(body[key], str):
+                    return _err(400, f"Invalid {key}")
+                st.ntp[key] = body[key][:47]        # som firmwaren: stille afkortning
+        if "enabled" in body:
+            st.ntp["enabled"] = bool(body["enabled"])
+        if "sync_interval_min" in body and isinstance(body["sync_interval_min"], int) and 1 <= body["sync_interval_min"] <= 1440:
+            st.ntp["sync_interval_min"] = body["sync_interval_min"]
+        return JSONResponse({"status": 200, "message": "NTP config updated. Save to persist."})
+
+    @app.post("/api/system/save")
+    async def system_save(request: Request) -> Response:
+        if (denied := _auth(request)) is not None:
+            return denied
+        if st.reject_writes:
+            return _err(409, st.reject_writes)
+        st.saves += 1
+        st.saved_ntp = dict(st.ntp)
+        return JSONResponse({"status": 200, "message": "Configuration saved"})
 
     # ------------------------------------------------------------------ SSE
 

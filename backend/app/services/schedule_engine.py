@@ -14,14 +14,15 @@
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo(os.environ.get("SCADA_TZ", "Europe/Copenhagen"))
+from .sysconfig import scada_timezone_name
+
+TZ = ZoneInfo(scada_timezone_name())   # SCADA_TZ, ellers den gemte (System › Konfiguration › Tid), ellers Europe/Copenhagen
 DAY_NAMES = ["man", "tir", "ons", "tor", "fre", "lør", "søn"]
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)\Z|^24:00\Z")
 

@@ -7,10 +7,12 @@ Type=oneshot
 ExecStartPre=-/usr/local/lib/hypervisionplc-scada/net-detect.sh
 # Strøm-/varmestatus (Raspberry Pi: vcgencmd get_throttled) til <state>/power.json, som tjenesten læser til Status og alarmer
 ExecStartPre=-/usr/local/lib/hypervisionplc-scada/power-info.sh
+# Tidsserverens status (chronyc kræver root) til <state>/time.json, som tjenesten læser til System › Konfiguration › Tid og Status
+ExecStartPre=-/usr/bin/python3 -I /usr/local/lib/hypervisionplc-scada/time-info.py
 ExecStart=/usr/local/lib/hypervisionplc-scada/net-watchdog.sh
 TimeoutStartSec=120
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=-/var/lib/hypervisionplc-scada-net -/run/NetworkManager
+ReadWritePaths=-/var/lib/hypervisionplc-scada-net -/run/NetworkManager -/run/chrony

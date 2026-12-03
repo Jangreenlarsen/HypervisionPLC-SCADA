@@ -239,19 +239,80 @@ if ! command -v openssl >/dev/null 2>&1; then
     apt-get install -y -qq openssl >/dev/null 2>&1 || echo "ADVARSEL: openssl mangler — opdateringer afvises, til 'sudo apt install openssl' er kørt" >&2
 fi
 
-echo "== Tidssynkronisering (NTP)"
+echo "== Tidssynkronisering og tidsserver (chrony)"
 # Ugeprogrammer og trend-oprydning venter på et synkroniseret ur (TID-1): en Pi uden RTC starter med et forkert ur.
-# Har maskinen sin egen tidstjeneste (chrony/ntpsec), bruges den; ellers systemd-timesyncd. Uden net (OTA) fejler det ikke.
-# NTP slås kun til, når timesyncd installeres her: en admin, der bevidst har slået NTP fra (isoleret anlæg, ur sat i hånden),
-# får det ikke slået til igen ved hver OTA.
+# TID-3: chrony er tidstjenesten — den holder maskinens ur OG kan tilbyde tid til PLC'erne (System › Konfiguration › Tid).
+# Debian-pakken chrony erstatter systemd-timesyncd (Conflicts), så der kun kører ÉN tidsdæmon. En anden dæmon, som admin selv har
+# valgt (ntpsec/ntp/openntpd), røres ikke (chrony ville fjerne den): så kan SCADA ikke tilbyde tid, og Status siger det.
+# En admin, der bevidst har slået NTP fra (CanNTP=yes og NTP=no i timedatectl: en tidsdæmon findes, men er slået fra — isoleret anlæg, ur
+# sat i hånden), får den ikke slået til igen ved hver OTA. Findes der ingen tidsdæmon, installeres chrony. Uden net (OTA på et offline
+# anlæg) fejler installationen af chrony ikke — SCADA kører videre og advarer.
+# Har admin en egen tidsserver i systemd-timesyncd (NTP= / FallbackNTP= i /etc/systemd/timesyncd.conf eller .conf.d), flyttes den til
+# chrony (/etc/chrony/sources.d/hypervisionplc-timesyncd.sources), så en intern tidsserver ikke tabes ved skiftet. Det meldes.
 pkg_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
-if pkg_installed chrony || pkg_installed ntpsec || pkg_installed ntp || pkg_installed openntpd; then
-    echo "(egen tidstjeneste fundet — bruges)"
-elif ! pkg_installed systemd-timesyncd; then
-    if apt-get install -y -qq -o Acquire::http::Timeout=10 systemd-timesyncd >/dev/null 2>&1; then
-        timedatectl set-ntp true >/dev/null 2>&1 || true
+# >>> ntp_import (testes i backend/tests/test_install_ntp_import.py)
+# Servere fra systemd-timesyncd: som systemd læser dem — hovedfilen, derefter conf.d i filnavnsorden; den SIDSTE tildeling af NTP= (og af
+# FallbackNTP=) gælder, og en tom tildeling nulstiller. Kun gyldige værtsnavne og IPv4-adresser overføres (ikke 0.x, 127.x, 169.254.x,
+# multicast/reserveret, oktetter over 255, localhost); højst 8.
+timesyncd_servers() {
+    for f in ${TSD_FILES:-/etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d/*.conf}; do
+        [ -f "$f" ] && cat "$f" && printf '\n'
+    done | awk '
+        function ok(t,   n, o, i, d) {
+            if (tolower(t) == "localhost" || tolower(t) == "localhost.localdomain") return 0
+            if (t ~ /^[0-9.]+$/) {
+                n = split(t, o, ".")
+                if (n != 4) return 0
+                for (i = 1; i <= 4; i++) if (o[i] == "" || length(o[i]) > 3 || o[i] + 0 > 255) return 0
+                if (o[1] + 0 == 0 || o[1] + 0 == 127 || o[1] + 0 >= 224 || (o[1] + 0 == 169 && o[2] + 0 == 254)) return 0
+                return 1
+            }
+            return (t ~ /^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/ && t !~ /\.\./) ? 1 : 0
+        }
+        { line = $0; sub(/^[ \t]+/, "", line); sub(/\r$/, "", line) }
+        # systemd lægger flere NTP=/FallbackNTP=-linjer sammen (også på tværs af conf.d-filer); kun en TOM tildeling nulstiller listen
+        line ~ /^NTP[ \t]*=/ { sub(/^NTP[ \t]*=[ \t]*/, "", line); ntp = (line == "") ? "" : ntp " " line }
+        line ~ /^FallbackNTP[ \t]*=/ { sub(/^FallbackNTP[ \t]*=[ \t]*/, "", line); fb = (line == "") ? "" : fb " " line }
+        END {
+            n = split(ntp " " fb, a, /[ \t]+/)
+            for (i = 1; i <= n; i++) if (a[i] != "" && ok(a[i]) && !(a[i] in seen)) { seen[a[i]] = 1; if (++c <= 8) print a[i] }
+        }'
+}
+import_timesyncd_servers() {
+    [ -n "$1" ] || return 0
+    dir=${CHRONY_SRC_DIR:-/etc/chrony/sources.d}
+    mkdir -p "$dir" || return 0
+    { printf '# Overført fra systemd-timesyncd (NTP=/FallbackNTP=) af HypervisionPLC SCADA ved skiftet til chrony\n'
+      for s in $1; do printf 'server %s iburst\n' "$s"; done; } > "$dir/hypervisionplc-timesyncd.sources.new" \
+        && mv "$dir/hypervisionplc-timesyncd.sources.new" "$dir/hypervisionplc-timesyncd.sources" \
+        && echo "BEMÆRK: tidsserveren/-serverne fra systemd-timesyncd er overført til chrony: $(echo $1) ($dir/hypervisionplc-timesyncd.sources)" >&2
+}
+# <<< ntp_import
+OTHER_TIMED=""
+for p in ntpsec ntp openntpd; do if pkg_installed "$p"; then OTHER_TIMED=$p; fi; done
+if pkg_installed chrony; then
+    echo "(chrony er installeret)"
+elif [ -n "$OTHER_TIMED" ]; then
+    echo "BEMÆRK: $OTHER_TIMED er installeret og bruges som tidstjeneste — chrony installeres ikke (den ville fjerne $OTHER_TIMED). SCADA kan så ikke tilbyde tid til PLC'erne" >&2
+elif [ "$(timedatectl show -p CanNTP --value 2>/dev/null)" = yes ] && [ "$(timedatectl show -p NTP --value 2>/dev/null)" = no ]; then
+    echo "BEMÆRK: NTP er bevidst slået fra på maskinen (timedatectl set-ntp false) — chrony installeres ikke. Slå NTP til ('timedatectl set-ntp true') og installér chrony ('sudo apt install chrony'), hvis SCADA skal tilbyde tid" >&2
+else
+    OLD_NTP=$(timesyncd_servers)
+    apt-get update -qq -o Acquire::http::Timeout=10 >/dev/null 2>&1 || true
+    if apt-get install -y -qq -o Acquire::http::Timeout=10 chrony >/dev/null 2>&1; then
+        import_timesyncd_servers "$OLD_NTP"
+        systemctl enable -q chrony >/dev/null 2>&1 || true
+        systemctl restart chrony >/dev/null 2>&1 || true
+        echo "(chrony installeret — erstatter systemd-timesyncd)"
     else
-        echo "BEMÆRK: systemd-timesyncd mangler — installér den ('sudo apt install systemd-timesyncd'), så uret holdes korrekt" >&2
+        echo "BEMÆRK: chrony kunne ikke installeres (offline?) — installér den ('sudo apt install chrony'), så SCADA kan tilbyde tid til PLC'erne og uret holdes korrekt" >&2
+        if ! pkg_installed systemd-timesyncd; then
+            if apt-get install -y -qq -o Acquire::http::Timeout=10 systemd-timesyncd >/dev/null 2>&1; then
+                timedatectl set-ntp true >/dev/null 2>&1 || true
+            else
+                echo "BEMÆRK: systemd-timesyncd mangler — uret holdes først korrekt, når en tidstjeneste er installeret" >&2
+            fi
+        fi
     fi
 fi
 
@@ -466,6 +527,15 @@ install -m 0755 "$SRC/deploy/apply-power.sh" /usr/local/lib/hypervisionplc-scada
 mv /usr/local/lib/hypervisionplc-scada/apply-power.sh.new /usr/local/lib/hypervisionplc-scada/apply-power.sh
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-power.service" "$SRC/deploy/hypervisionplc-scada-power.path" /etc/systemd/system/
 : > /var/lib/hypervisionplc-scada-net/power-enabled
+# Tid (System › Konfiguration › Tid): chrony's drop-in, tidszone, status. Samme mønster: ønsket opsætning i <data>/config, root-hjælper anvender den.
+install -m 0755 "$SRC/deploy/apply-time.sh" /usr/local/lib/hypervisionplc-scada/apply-time.sh.new
+mv /usr/local/lib/hypervisionplc-scada/apply-time.sh.new /usr/local/lib/hypervisionplc-scada/apply-time.sh
+install -m 0755 "$SRC/deploy/time-info.py" /usr/local/lib/hypervisionplc-scada/time-info.py.new
+mv /usr/local/lib/hypervisionplc-scada/time-info.py.new /usr/local/lib/hypervisionplc-scada/time-info.py
+install -m 0644 "$SRC/deploy/hypervisionplc-scada-time.service" "$SRC/deploy/hypervisionplc-scada-time.path" /etc/systemd/system/
+: > /var/lib/hypervisionplc-scada-net/time-enabled
+# Status fra chrony til <state>/time.json (hver 30. s af DHCP-vagtens timer; her én gang straks)
+STATE=/var/lib/hypervisionplc-scada-net python3 -I /usr/local/lib/hypervisionplc-scada/time-info.py || true
 # NFS-shares til backup (System › Backup › Destinationer): samme mønster — ønsket liste i <data>/config, root-hjælper monterer under /mnt/hv-backup
 install -m 0755 "$SRC/deploy/apply-backup-mounts.sh" /usr/local/lib/hypervisionplc-scada/apply-backup-mounts.sh.new
 mv /usr/local/lib/hypervisionplc-scada/apply-backup-mounts.sh.new /usr/local/lib/hypervisionplc-scada/apply-backup-mounts.sh
@@ -589,6 +659,8 @@ systemctl restart hypervisionplc-scada-update.path
 systemctl enable -q hypervisionplc-scada-config.path
 systemctl restart hypervisionplc-scada-config.path
 systemctl enable -q hypervisionplc-scada-power.path
+systemctl enable -q hypervisionplc-scada-time.path
+systemctl restart hypervisionplc-scada-time.path
 systemctl enable -q hypervisionplc-scada-llm-apply.path
 systemctl restart hypervisionplc-scada-llm-apply.path
 if [ "$LLM_CHANGED" -eq 1 ]; then

@@ -3,6 +3,7 @@
   import { ask } from '../lib/ask';
   import { api, get } from '../lib/api';
   import { checkLines, confirmBody, needsAck, type NetChecks } from '../lib/netChecks';
+  import TimeConfig from '../lib/TimeConfig.svelte';
 
   interface Nic { name: string; mac: string; state: string; addresses: { ip: string; prefix: number | null }[] }
   interface Config {
@@ -456,6 +457,8 @@
       </form>
     {/if}
   </section>
+
+  <TimeConfig />
 
   <section class="panel">
     <h3>Betroede proxyer (klientens IP-adresse)</h3>

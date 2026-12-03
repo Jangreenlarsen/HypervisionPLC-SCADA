@@ -16,6 +16,7 @@
 | Ugeprogram skriver ikke | Tagget er ikke skrivbart, PLC'en er utilgængelig, eller værdien er allerede sat | Se programmets status og **Log** |
 | Trends viser ingen tags at vælge, eller et tag mangler | Viewer, operatør og driftpanel ser kun de trends, der er sat op i deres tegninger | En tekniker sætter trendgrafen eller symbolets tags op i tegningen (eller giver dig rollen tekniker) |
 | Et symbol er **nedtonet og gråt** | Tagget har ikke god kvalitet: kommunikationsfejl, ikke læsbart eller endnu ikke modtaget | Se *Drift › Datakvalitet*; tjek PLC'ens status under **PLC'er** og tagget under **Tags** |
+| Alarm om en PLC's **ur** (ikke synkroniseret / afviger) | PLC'ens NTP-server kan ikke nås, tidszonen er forkert, eller SCADA tilbyder ikke tid til PLC'ens net | Åbn **System › Konfiguration › Tid**: se PLC'ens server og afvigelse, og brug **Brug SCADA som tidsserver**, hvis anlægget ikke har internet. Tjek, at en firewall tillader UDP 123 |
 | Tegningen viser ikke min nye version | Versionen er kun gemt som kladde | **Tegninger › Versioner › Gør aktiv** eller **Gem og udgiv** i Tegn |
 
 ## Ordliste

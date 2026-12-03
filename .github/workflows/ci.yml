@@ -195,6 +195,65 @@ jobs:
           curl -fsS -o /dev/null http://127.0.0.1:8080/ || { echo "::error::forsiden svarer ikke"; cat /tmp/server.log; exit 1; }
           echo "OK: $WANT kører på $(. /etc/os-release; echo $PRETTY_NAME)"
 
+  # TID-3: tidsopsætningen. Rigtig chrony (debian:13) læser Debians rigtige chrony.conf med SCADA's drop-in, skrevet af rigtige
+  # apply-time.sh — beviset for, at 'confdir /etc/chrony/conf.d' findes, og at drop-in'ens linjer er gyldig chrony-syntaks.
+  # Uden systemd: systemctl og timedatectl er stubs (genstart af chrony og tidszone afprøves på anlægget, ikke her).
+  time:
+    name: Tidsopsætning (chrony på debian:13)
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: debian:13
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: scada-package
+      - name: chrony læser SCADA's drop-in
+        shell: sh
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq chrony tzdata python3 >/dev/null
+          tar -xf scada-*.tar -C /opt
+          grep -E '^confdir' /etc/chrony/chrony.conf
+          mkdir -p /tmp/stub /tmp/net /tmp/data/config
+          printf '#!/bin/sh\nexit 0\n' > /tmp/stub/systemctl
+          printf '#!/bin/sh\ncase "$1" in show) echo UTC ;; set-timezone) ln -sf "/usr/share/zoneinfo/$2" /etc/localtime ;; esac\n' > /tmp/stub/timedatectl
+          chmod +x /tmp/stub/*
+          printf 'ID=ci1\nBY=ci\nSERVERS=ntp.example.dk,10.1.1.5\nSERVE=1\nALLOW=10.1.1.0/24\nEMERGENCY=1\nTIMEZONE=Europe/Copenhagen\n' > /tmp/data/config/time.request
+          DATA=/tmp/data STATE=/tmp/net SYSTEMCTL=/tmp/stub/systemctl TIMEDATECTL=/tmp/stub/timedatectl \
+            INFO=/opt/scada/deploy/time-info.py sh /opt/scada/deploy/apply-time.sh
+          cat /tmp/net/time-apply.json
+          grep -q '"state":"ok"' /tmp/net/time-apply.json || { cat /tmp/net/time.log; exit 1; }
+          cat /etc/chrony/conf.d/hypervisionplc-scada.conf
+          # chrony læser hele opsætningen (inkl. confdir) og viser den: vores linjer skal være med
+          chronyd -p > /tmp/parsed.txt
+          cat /tmp/parsed.txt
+          grep -q 'ntp.example.dk' /tmp/parsed.txt && grep -q '10.1.1.0/24' /tmp/parsed.txt && grep -q 'orphan' /tmp/parsed.txt \
+            || { echo "::error::chrony læste ikke SCADA's drop-in"; exit 1; }
+          # en ugyldig anmodning rører intet
+          rm -f /tmp/data/config/time.request
+          printf 'ID=ci2\nBY=ci\nSERVERS=a;b\nSERVE=0\nEMERGENCY=0\nTIMEZONE=Europe/Copenhagen\n' > /tmp/data/config/time.request
+          DATA=/tmp/data STATE=/tmp/net SYSTEMCTL=/tmp/stub/systemctl TIMEDATECTL=/tmp/stub/timedatectl \
+            INFO=/opt/scada/deploy/time-info.py sh /opt/scada/deploy/apply-time.sh
+          grep -q '"state":"failed"' /tmp/net/time-apply.json
+          grep -q 'ntp.example.dk' /etc/chrony/conf.d/hypervisionplc-scada.conf
+          # "Brug kun disse servere": Debians pool kommenteres ud og gendannes igen, og chrony kan stadig læse hele opsætningen
+          cp /etc/chrony/chrony.conf /tmp/chrony.conf.orig
+          for only in 1 0; do
+            rm -f /tmp/data/config/time.request
+            printf 'ID=ci-only%s\nBY=ci\nSERVERS=ntp.example.dk\nONLY=%s\nSERVE=0\nEMERGENCY=0\nTIMEZONE=Europe/Copenhagen\n' "$only" "$only" > /tmp/data/config/time.request
+            DATA=/tmp/data STATE=/tmp/net SYSTEMCTL=/tmp/stub/systemctl TIMEDATECTL=/tmp/stub/timedatectl \
+              INFO=/opt/scada/deploy/time-info.py sh /opt/scada/deploy/apply-time.sh
+            grep -q '"state":"ok"' /tmp/net/time-apply.json || { cat /tmp/net/time.log; exit 1; }
+            if [ "$only" = 1 ]; then grep -q '^#hv-disabled# pool' /etc/chrony/chrony.conf; fi
+          done
+          cmp /tmp/chrony.conf.orig /etc/chrony/chrony.conf
+          # status uden en kørende chronyd: installeret, ikke aktiv, tilbyder tid (drop-in har allow)
+          STATE=/tmp/net python3 -I /opt/scada/deploy/time-info.py
+          cat /tmp/net/time.json
+          grep -q '"chrony_installed": true' /tmp/net/time.json && grep -q '"serving": true' /tmp/net/time.json
+
   # Debian 12 (Python 3.11) understøttes ikke længere: install.sh skal afvise FØR noget røres (OTA'en melder blot fejl)
   platform:
     name: Platformtjek (debian:12 afvises)

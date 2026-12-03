@@ -98,6 +98,8 @@ class Settings:
     health_alarms: bool = field(default_factory=lambda: os.environ.get("SCADA_HEALTH_ALARMS", "1") not in ("0", "false", "no"))
     health_alarm_sample_s: float = field(default_factory=lambda: _env_float("SCADA_HEALTH_ALARM_SAMPLE_S", 30.0))
     health_alarm_warmup_s: float = field(default_factory=lambda: _env_float("SCADA_HEALTH_ALARM_WARMUP_S", 60.0))
+    # PLC'ernes ur (TID-3): hvor tit GET /api/ntp måles pr. PLC (sekunder; 0 = ingen måling og ingen urålarmer)
+    time_plc_poll_s: float = field(default_factory=lambda: _env_float("SCADA_TIME_PLC_S", 300.0))
     trend_days: float = field(default_factory=lambda: _env_float("SCADA_TREND_DAYS", 30.0))
     trend_flush_s: float = field(default_factory=lambda: _env_float("SCADA_TREND_FLUSH_S", 5.0))
     # Energi-tags gemmes længere end anden historik, så måneds-/årsrapporter er mulige.

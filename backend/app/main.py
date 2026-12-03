@@ -51,6 +51,7 @@ from .api.symbols import router as symbols_router
 from .api.system import router as system_router
 from .api.system_config import router as system_config_router
 from .api.system_power import router as system_power_router
+from .api.system_time import router as system_time_router
 from .api.assist import router as assist_router
 from .api.routes import router
 from .config import Settings, read_version
@@ -58,6 +59,7 @@ from .services.alarms import AlarmService
 from .services import sysconfig
 from .services.netconfig import NetworkService, plc_probe_endpoints, plc_unchecked
 from .services.power import PowerService
+from .services.timesync import TimeService
 from .services.hwprofile import HwProfileService
 from .services.assistant import AssistantService
 from .services.assist_knowledge import ManualIndex
@@ -225,6 +227,13 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         if settings.health_alarms and settings.start_runtimes:
             app.state.alarm_service.providers.append(app.state.health_alarms.alarm_conditions)
             health_alarm_task = asyncio.create_task(app.state.health_alarms.run(), name="health-alarms")
+        # Tid som kernefunktion (TID-3): tidsserver (chrony via root-hjælper), PLC'ernes ur, alarmer om dem
+        app.state.time_service = TimeService(settings.data_dir, settings.net_state_dir, manager, app.state.audit_service,
+                                             poll_s=settings.time_plc_poll_s, stored=lambda: app.state.alarm_service.state)
+        time_task = None
+        if settings.start_runtimes:
+            app.state.alarm_service.providers.append(app.state.time_service.alarm_conditions)
+            time_task = asyncio.create_task(app.state.time_service.run(), name="time")
         trend_path, trend_warning = sysconfig.resolve_trend_db_path(settings.data_dir)
         app.state.trend_storage_warning = trend_warning
         trend_db = TrendDatabase(trend_path)
@@ -320,6 +329,8 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
             notifier_task.cancel()
             if health_alarm_task is not None:
                 health_alarm_task.cancel()
+            if time_task is not None:
+                time_task.cancel()
             symbol_task.cancel()
             if schedule_task is not None:
                 schedule_task.cancel()
@@ -355,6 +366,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
     app.include_router(system_router)
     app.include_router(system_config_router)
     app.include_router(system_power_router)
+    app.include_router(system_time_router)
     app.include_router(assist_router)
     app.include_router(alarms_router)
     app.include_router(trends_router)

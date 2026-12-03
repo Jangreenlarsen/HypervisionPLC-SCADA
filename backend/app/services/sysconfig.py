@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -18,6 +19,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .. import clientip, safeio
 from .errors import ServiceError
@@ -347,3 +349,32 @@ def validate_trend_dir(raw: Any, data_dir: Path, current_db: Path, roots: tuple[
     if free < needed:
         raise ServiceError(400, f"Mappe: for lidt ledig plads ({free // 1024 // 1024} MB; der skal bruges ca. {needed // 1024 // 1024} MB)")
     return target
+
+
+# ---------------------------------------------------------------- tidszone (TID-3)
+_TZ_NAME = re.compile(r"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}\Z")
+DEFAULT_TZ = "Europe/Copenhagen"
+
+
+def saved_timezone(data_dir: Path) -> str:
+    """Den ANVENDTE tidszone fra System › Konfiguration › Tid ('' = ingen eller ugyldig): kun en zone, rodhjælperen har meldt sat på maskinen
+    (afsnittet `time_applied`) — ikke den ønskede, der kan være afvist eller endnu ikke anvendt. Kaster aldrig (kaldes ved import)."""
+    section = read_settings(data_dir).get("time_applied")
+    name = section.get("timezone") if isinstance(section, dict) else None
+    if not isinstance(name, str) or not _TZ_NAME.fullmatch(name.strip()):
+        return ""
+    try:
+        ZoneInfo(name.strip())
+    except Exception:    # noqa: BLE001 — ukendt zone, ødelagt tzdata
+        return ""
+    return name.strip()
+
+
+def scada_timezone_name() -> str:
+    """SCADA'ens tidszone ved opstart: miljøvariablen SCADA_TZ, ellers den gemte, ellers Europe/Copenhagen. EN sandhed for
+    ugeprogrammer, rapporter og eksport — maskinens tidszone (timedatectl) og PLC'ernes sættes til den samme fra siden Tid."""
+    env = os.environ.get("SCADA_TZ")
+    if env:
+        return env
+    from ..config import REPO_ROOT
+    return saved_timezone(Path(os.environ.get("SCADA_DATA_DIR") or REPO_ROOT / "data")) or DEFAULT_TZ

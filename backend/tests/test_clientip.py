@@ -257,6 +257,7 @@ def test_a_busy_server_does_not_count_as_a_failed_attempt(svc, monkeypatch):
 def test_the_username_is_locked_across_addresses_with_increasing_waits(svc, monkeypatch):
     clock = {"t": 1_000_000.0}
     monkeypatch.setattr(auth_mod.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(auth_mod.time, "monotonic", lambda: clock["t"])    # låse og tællere går på det monotone ur (TID-3)
     monkeypatch.setattr(auth_mod, "IP_MAX_FAILS", 1000)
     for i in range(auth_mod.USER_MAX_FAILS):
         with pytest.raises(ServiceError) as ei:
@@ -291,6 +292,7 @@ def test_unknown_and_known_usernames_are_locked_identically(svc):
 def test_the_counters_are_cleaned_up_and_bounded(svc, monkeypatch):
     clock = {"t": 1_000_000.0}
     monkeypatch.setattr(auth_mod.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(auth_mod.time, "monotonic", lambda: clock["t"])    # låse og tællere går på det monotone ur (TID-3)
     for i in range(30):
         with pytest.raises(ServiceError):
             svc.login(f"ukendt{i}", "forkert-forkert", f"7.7.7.{i}")
