@@ -258,8 +258,16 @@ export function createEngine(workarea: HTMLElement, textInput: HTMLInputElement,
   const rawPreviewSvg = api.previewSvg.bind(api);
   const rawInsertSymbol = api.insertSymbol.bind(api);
   const rawElementMarkup = api.elementMarkup.bind(api);
-  // et bibliotekssymbol med <style> scopes, når det kommer ind i lærredet, og markup der tages ud (Gem som symbol) får det fjernet igen
-  api.insertSymbol = (fragment: string, baseId: string, at?: unknown) => rawInsertSymbol(scopeSvgStyles(fragment, DRAWING_SCOPE), baseId, at);
+  const rawReplaceSelected = api.replaceSelected.bind(api);
+  const rawInsertGraphic = api.insertGraphic.bind(api);
+  const rawSetTeeSymbol = api.setTeeSymbol.bind(api);
+  // ALLE veje, et fragment med <style> kommer ind i lærredet ad (Indsæt symbol, Erstat symbol, Indsæt SVG-fil, T-stykke), scopes til
+  // tegningen — ellers gælder et eget symbols stylesheet hele siden, mens Tegn er åben. Markup der tages ud (Gem som symbol) får det fjernet igen.
+  const scoped = (fragment: string): string => scopeSvgStyles(fragment, DRAWING_SCOPE);
+  api.insertSymbol = (fragment: string, baseId: string, at?: unknown) => rawInsertSymbol(scoped(fragment), baseId, at);
+  api.replaceSelected = (fragment: string, ...rest: unknown[]) => (rawReplaceSelected as (f: string, ...r: unknown[]) => unknown)(scoped(fragment), ...rest);
+  api.insertGraphic = (fragment: string, ...rest: unknown[]) => (rawInsertGraphic as (f: string, ...r: unknown[]) => unknown)(scoped(fragment), ...rest);
+  api.setTeeSymbol = (def: { fragment: string; label: string } | null) => rawSetTeeSymbol(def ? { ...def, fragment: scoped(def.fragment) } : null);
   api.elementMarkup = (id: string) => unscopeSvgStyles(rawElementMarkup(id), DRAWING_SCOPE);
   api.getSvg = () => unscopeSvgStyles(rawGetSvg(), DRAWING_SCOPE);
   api.previewSvg = () => { const text = rawPreviewSvg(); return typeof text === 'string' ? unscopeSvgStyles(text, DRAWING_SCOPE) : text; };

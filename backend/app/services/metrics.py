@@ -131,13 +131,13 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
 
     un = d.get("units") or {}
     sc = un.get("scada") or {}
-    x.gauge("scada_service_restarts", "Automatiske genstarter af SCADA-tjenesten siden sidste manuelle start (systemd NRestarts)", sc.get("restarts"))
+    x.gauge("scada_service_restarts", "Automatiske genstarter af SCADA-tjenesten siden sidste manuelle start (systemd NRestarts) — et OOM-drab efterfulgt af en automatisk genstart ses her, for systemd nulstiller Result=oom-kill ved næste start", sc.get("restarts"))
     llm = un.get("llm") or {}
     x.gauge("scada_llm_unit_restarts", "Automatiske genstarter af LLM-tjenesten siden sidste manuelle start", llm.get("restarts"))
     x.gauge("scada_llm_memory_bytes", "LLM-tjenestens hukommelse (cgroup)", llm.get("mem_current"))
     x.gauge("scada_llm_memory_peak_bytes", "LLM-tjenestens højeste hukommelsesforbrug (cgroup)", llm.get("mem_peak"))
     x.gauge("scada_llm_memory_max_bytes", "LLM-tjenestens hukommelsesloft (MemoryMax)", llm.get("mem_max"))
-    x.gauge("scada_llm_oom_kills", "Processer i LLM-tjenesten dræbt af hukommelsesloftet, siden den startede", llm.get("oom_kills"))
+    x.gauge("scada_llm_oom_kills", "Processer i LLM-tjenesten dræbt af hukommelsesloftet, siden den startede (nulstilles, når tjenesten starter igen; se scada_llm_unit_restarts)", llm.get("oom_kills"))
     x.gauge("scada_systemd_failed_units", "Fejlede systemd-enheder blandt SCADA's egne (undtagen LLM-tjenesten)",
             None if "failed" not in un else len(un["failed"]))
     pr = d.get("process") or {}

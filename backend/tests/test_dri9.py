@@ -26,14 +26,16 @@ def test_environment_unknown_names_get_a_suggestion_and_known_ones_pass():
 
 
 @pytest.mark.parametrize("env", [{"SCADA_PORT": "80a"}, {"SCADA_PORT": ""}, {"SCADA_PORT": "70000"}, {"SCADA_PLC_RATE": "hurtigt"},
-                                 {"SCADA_PLC_RATE": "12"}, {"SCADA_POLL_FAST_S": "0"}, {"SCADA_BACKUP_KEEP": "mange"},
+                                 {"SCADA_PLC_RATE": "12"}, {"SCADA_POLL_FAST_S": "0"}, {"SCADA_POLL_FAST_S": "-1"},
+                                 {"SCADA_PLC_RATE": "-2"}, {"SCADA_PLC_RATE": "inf"}, {"SCADA_PLC_RATE": "nan"}, {"SCADA_POLL_SLOW_S": "inf"},
+                                 {"SCADA_POLL_FAST_S": "nan"}, {"SCADA_PLC_TIMEOUT_S": "0"}, {"SCADA_BACKUP_KEEP": "mange"},
                                  {"SCADA_TZ": "Mars/Olympus"}, {"SCADA_TZ": ""}, {"LOG_LEVEL": "LOUD"}])
 def test_environment_invalid_values_are_errors(env):
     errors, _ = envcheck.check_environ(env)
     assert errors, env
 
 
-@pytest.mark.parametrize("env", [{"SCADA_BACKUP_KEEP": "-1"}, {"SCADA_BACKUP_KEEP": "+5"}, {"SCADA_POLL_SLOW_S": "inf"},
+@pytest.mark.parametrize("env", [{"SCADA_BACKUP_KEEP": "-1"}, {"SCADA_BACKUP_KEEP": "+5"},
                                  {"SCADA_TREND_DAYS": "nan"}, {"SCADA_TREND_DAYS": "-3"}, {"SCADA_PORT": "+8000"}])
 def test_environment_values_config_py_accepts_are_at_most_a_warning(env):
     errors, warnings = envcheck.check_environ(env)
@@ -121,6 +123,24 @@ def test_a_corrupt_database_file_is_not_a_schema_problem_but_still_a_known_open_
     check_schema_not_newer(path)                           # ingen SchemaTooNew/DatabaseError her ...
     with pytest.raises(sqlite3.DatabaseError):             # ... så lifespan kan give "DATABASEN … KAN IKKE ÅBNES"
         Database(path)
+
+
+def test_a_locked_database_is_never_read_as_no_version(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / "scada.db"
+    Database(path).close()
+
+    class Locked:
+        def execute(self, *a):
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            pass
+    monkeypatch.setattr("app.storage.db.sqlite3.connect", lambda *a, **k: Locked())
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        read_schema_version(path)                           # ikke None: så ville en nyere database kunne slippe igennem
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        check_schema_not_newer(path)
 
 
 def test_user_commands_refuse_a_newer_database_with_a_clear_message(tmp_path, monkeypatch, capsys):
@@ -222,33 +242,61 @@ def _args(**kw):
     return argparse.Namespace(wheels=kw.get("wheels"), force=kw.get("force", False))
 
 
-def test_repair_venv_builds_beside_swaps_after_the_checks_and_keeps_the_hashes(repair_env):
+def test_repair_venv_moves_the_old_one_aside_and_builds_in_place(repair_env):
     app, calls = repair_env
-    assert tool.cmd_repair_venv(_args()) == 0
+    seen = {}
+    orig = tool.run
+
+    def spy(cmd, timeout=30):
+        if cmd[1:3] == ["-m", "venv"]:
+            seen["old_aside"] = (app / "venv.old" / "bin" / "python").read_text() == "x" and not (app / "venv").exists()
+        return orig(cmd, timeout)
+    tool.run = spy
+    try:
+        assert tool.cmd_repair_venv(_args()) == 0
+    finally:
+        tool.run = orig
+    assert seen["old_aside"] is True                          # det gamle ligger som venv.old, mens det nye bygges på sin endelige plads
     flat = [" ".join(c) for c in calls]
-    assert any("-m venv " in c and c.endswith("venv.new") for c in flat)
+    assert any("-m venv " in c and c.endswith(str(app / "venv")) for c in flat) and not any("venv.new" in c for c in flat)
     pip = next(c for c in flat if "pip install" in c)
     assert "--require-hashes" in pip and "requirements.lock" in pip and "--no-index" not in pip
     stop, start = (flat.index(next(c for c in flat if f"systemctl {a}" in c)) for a in ("stop", "start"))
     check = flat.index(next(c for c in flat if "pip check" in c))
     imp = flat.index(next(c for c in flat if "import app.main" in c))
-    assert flat.index(pip) < check < imp < stop < start            # tjenesten stoppes først, når det nye miljø er afprøvet
-    assert (app / "venv" / "bin" / "python").read_text() == "ny" and not (app / "venv.new").exists() and not (app / "venv.old").exists()
+    assert stop < flat.index(pip) < check < imp < start
+    assert (app / "venv" / "bin" / "python").read_text() == "ny" and not (app / "venv.old").exists()
 
 
-def test_repair_venv_failed_check_keeps_the_old_venv_and_never_stops_the_service(repair_env, monkeypatch, capsys):
+def test_repair_venv_failed_check_puts_the_old_venv_back(repair_env, monkeypatch, capsys):
     app, calls = repair_env
     orig = tool.run
 
     def failing(cmd, timeout=30):
-        if cmd[-2:] == ["pip", "check"] or cmd[-1] == "check":
+        if cmd[-1] == "check":
             return 1, "numpy 1 has requirement x"
         return orig(cmd, timeout)
     monkeypatch.setattr(tool, "run", failing)
     assert tool.cmd_repair_venv(_args()) == 1
-    assert (app / "venv" / "bin" / "python").read_text() == "x" and not (app / "venv.new").exists()       # det gamle står uændret
-    assert not any("systemctl" in " ".join(c) for c in calls)
-    assert "pip check fejlede" in capsys.readouterr().out
+    assert (app / "venv" / "bin" / "python").read_text() == "x" and not (app / "venv.old").exists()      # det gamle står på sin plads
+    out = capsys.readouterr().out
+    assert "pip check fejlede" in out and "sat tilbage" in out
+    assert not any("systemctl start" in " ".join(c) for c in calls)          # det gamle var dødt: tjenesten startes ikke på ingenting
+
+
+def test_repair_venv_that_does_not_come_up_falls_back_to_a_working_old_one(repair_env, monkeypatch, capsys):
+    app, calls = repair_env
+    orig = tool.run
+    monkeypatch.setattr(tool, "run", lambda cmd, timeout=30: (0, "3.13\n") if cmd[:3] == [str(app / "venv" / "bin" / "python"), "-E", "-c"] and "sys" in cmd[3] else orig(cmd, timeout))
+    healthy = iter([False, True])                             # det nye miljø: intet svar; efter tilbagerulningen: svar
+    monkeypatch.setattr(tool, "wait_health", lambda port, seconds, want=None: next(healthy))
+    assert tool.cmd_repair_venv(_args(force=True)) == 1
+    assert (app / "venv" / "bin" / "python").read_text() == "x" and not (app / "venv.old").exists()
+    flat = [" ".join(c) for c in calls]
+    assert [c for c in flat if c.startswith("systemctl")] == ["systemctl stop hypervisionplc-scada", "systemctl start hypervisionplc-scada",
+                                                              "systemctl stop hypervisionplc-scada", "systemctl start hypervisionplc-scada"]
+    out = capsys.readouterr().out
+    assert "kom ikke op" in out and "sat tilbage, og tjenesten er startet igen" in out
 
 
 def test_repair_venv_needs_force_when_the_venv_works_and_refuses_during_an_update(repair_env, monkeypatch, capsys):
@@ -279,7 +327,8 @@ def test_repair_venv_offline_uses_the_wheels_folder_and_stops_on_a_failed_instal
     assert tool.cmd_repair_venv(_args()) == 1
     out = capsys.readouterr().out
     assert "no matching distribution" in out and "--wheels" in out
-    assert not any("systemctl" in " ".join(c) for c in calls)         # intet røres, før det nye miljø er afprøvet
+    assert not any("systemctl start" in " ".join(c) for c in calls)   # det gamle var dødt: tjenesten startes ikke på et halvt miljø
+    assert (app / "venv" / "bin" / "python").read_text() == "ny"      # og det forrige (fra den første kørsel) er sat tilbage
 
 
 def test_repair_venv_refuses_wrong_python_non_root_and_missing_wheels(repair_env, tmp_path, monkeypatch, capsys):
@@ -545,3 +594,13 @@ def test_listing_survives_a_backup_that_disappears_while_listing(tmp_path, monke
     monkeypatch.setattr(svc, "_config_files", lambda: [(gone, "manual")])
     monkeypatch.setattr(svc, "_dr_files", lambda: [])
     assert svc.list_server_backups() == []
+
+
+def test_poll_ext_zero_is_allowed_but_infinite_is_an_error():
+    # 0 er gyldigt i config.py/plc_runtime (eksterne slaver hver cyklus) — det må ikke give exit 78 efter en opdatering
+    from app import envcheck
+    for value, ok in (("0", True), ("-1", True), ("inf", False), ("nan", False)):
+        errors: list[str] = []
+        warnings: list[str] = []
+        envcheck._check_value("SCADA_POLL_EXT_S", "float", value, errors, warnings)
+        assert (not errors) is ok, (value, errors)

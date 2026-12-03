@@ -4,7 +4,14 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
-## [6.38.0 build 0491] — 2026-12-03 — Bølge 6c (frontend, SIK-10) og 6d (drift) — AFVENTER REVIEWER, ikke deployet
+## [6.38.1 build 0492] — 2026-12-03 — Reviewer-rettelser til bølge 6c og 6d; 6.38.0 er nu reviewet
+
+Reviewer har godkendt 6c (runde 4) og 6d (runde 3); 6.38.0 er dermed reviewet og deployes med denne version.
+- **SIK-10** alle indsættelsesveje i Tegn (Erstat symbol, Indsæt SVG-fil, T-stykke) scoper fragmentets `<style>` (`lib/draw/engine.ts`); `@keyframes svelte-*` afvises; regler med eksterne `url()` kasseres (forsvar i dybden); AnimPreview scoper før indsættelse. NB: regler uden for positivlisten fjernes ved første gem i Tegn.
+- **envcheck** ugyldige PLC-rate/pollintervaller/timeout (inf, nan, ≤ 0) er fejl (exit 78), `SCADA_POLL_EXT_S=0` er tilladt. **repair-venv** bygger direkte i `venv` (gamle i `venv.old`), sætter tilbage ved fejl og hvis serveren ikke svarer bagefter. **read_schema_version** kaster ved låst database (exit 1, systemd prøver igen). **tls-renew** reserven skiftes med `.old` + `pair_ok` og tilbagerulning. Manual/metrics: `Result=oom-kill` nulstilles ved næste start.
+- Filer: `frontend/src/lib/svgScope.ts`, `draw/engine.ts`, `AnimPreview.svelte`, `backend/app/envcheck.py`, `tool.py`, `storage/db.py`, `__main__.py`, `deploy/tls-renew.sh`, manual 13; tests `svgScope.test.ts`, `test_dri9.py` m.fl.
+
+## [6.38.0 build 0491] — 2026-12-03 — Bølge 6c (frontend, SIK-10) og 6d (drift) — reviewet og deployet med 6.38.1
 
 **Status:** committet på `dev` efter aftale med Jan, mens underagenterne er spærret (ugentlig grænse til 2026-12-07). Reviewer mangler: 6c runde 3 (efter omskrivning af SIK-10 til browserens CSSOM), 6d runde 2. Ingen deploy til demoen og ingen merge til `main` før reviewer har godkendt. BUGS.md/FEATURES.md opdateres ved godkendelse.
 

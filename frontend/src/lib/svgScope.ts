@@ -62,7 +62,7 @@ function splitSelectors(list: string): string[] {
 const kindOf = (rule: CssRuleLike): string => rule.constructor?.name ?? '';
 /** Et keyframes-navn der må beholdes: almindeligt identifikator-navn, ikke `hv-…` (UI'ets egne animationer) og ikke citeret/escapet. */
 const safeKeyframes = (rule: CssRuleLike): boolean =>
-  typeof rule.name === 'string' && /^[A-Za-z_][\w-]*$/.test(rule.name) && !/^hv-/i.test(rule.name)
+  typeof rule.name === 'string' && /^[A-Za-z_][\w-]*$/.test(rule.name) && !/^(hv|svelte)-/i.test(rule.name)   // UI'ets egne (app.css hv-*, Sveltes svelte-<hash>-*)
   && typeof rule.cssText === 'string' && rule.cssText.startsWith(`@keyframes ${rule.name} {`);
 
 /**
@@ -79,6 +79,7 @@ function rebuild(rules: ArrayLike<CssRuleLike>, onSelector: (selector: string) =
       case 'CSSStyleRule': {
         if (rule.cssRules && rule.cssRules.length > 0) break;                 // CSS-nesting (`a { :not(&) { … } }`): kasseres helt
         const decl = rule.style?.cssText ?? '';
+        if (/url\(\s*(?!["']?\s*#)/i.test(decl)) break;                        // forsvar i dybden: kun url(#…) — eksterne ressourcer kasseres (serveren fjerner dem også)
         const selectors = splitSelectors(rule.selectorText ?? '').filter((s) => !s.includes('&')).map(onSelector).filter(Boolean);
         if (selectors.length && decl) out += `${selectors.join(', ')} { ${decl} }
 `;
@@ -116,7 +117,8 @@ export function scopeCss(css: string, scope: string = `.${SCOPE_CLASS}`): string
 }
 
 /** Modsat `scopeCss`: fjern KUN eget præfiks igen (Tegn viser tegningen med præfiks, men gemmer den uden). Kan stylesheetet ikke parses, returneres
- *  det uændret (intet må slettes fra en tegning ved gem). */
+ *  det uændret. NB: det, der gemmes, er browserens ombyggede stylesheet — regler uden for positivlisten (@font-face, nesting, eksterne url(),
+ *  egenskaber browseren ikke kender) er allerede kasseret ved indlæsning og kommer ikke med ved første gem i Tegn. */
 export function unscopeCss(css: string, scope: string = `.${SCOPE_CLASS}`): string {
   const rules = parser(css);
   if (!rules) return css;

@@ -57,7 +57,8 @@ def _int(text: str) -> int | None:
 
 # Fejl = tjenesten kan ikke starte (config.py kaster, eller porten kan ikke åbnes). Det config.py selv accepterer, er en advarsel.
 RATE_RANGE = (0.0, 9.0)                # SCADA_PLC_RATE: 0 < r <= 9 (Settings.__post_init__)
-POSITIVE = ("SCADA_POLL_FAST_S", "SCADA_POLL_SLOW_S")
+POSITIVE = ("SCADA_POLL_FAST_S", "SCADA_POLL_SLOW_S", "SCADA_PLC_TIMEOUT_S")
+FINITE = ("SCADA_POLL_EXT_S",)       # 0 = eksterne slaver polles hver cyklus (plc_runtime) — kun inf/nan er en fejl
 
 
 def _check_value(name: str, kind: str, value: str, errors: list[str], warnings: list[str]) -> None:
@@ -78,12 +79,16 @@ def _check_value(name: str, kind: str, value: str, errors: list[str], warnings: 
         v = _float(text)
         if v is None:
             errors.append(f"{name}='{value}' skal være et tal")
+        elif name == "SCADA_PLC_RATE":             # (config.py kaster ved <= 0 eller > 9; NaN slipper forbi dens sammenligning — afvises her)
+            if not (math.isfinite(v) and RATE_RANGE[0] < v <= RATE_RANGE[1]):
+                errors.append(f"{name}='{value}' skal være et endeligt tal over 0 og højst 9 forespørgsler pr. sekund (PLC'ens grænse er 10 pr. IP)")
+        elif name in POSITIVE:
+            if not (math.isfinite(v) and v > 0):
+                errors.append(f"{name}='{value}' skal være et endeligt tal over 0 (sekunder)")
+        elif name in FINITE and not math.isfinite(v):
+            errors.append(f"{name}='{value}' skal være et endeligt tal (sekunder)")
         elif not math.isfinite(v) or v < 0:
             warnings.append(f"{name}='{value}' er ikke et sædvanligt tal (uendeligt, ikke-et-tal eller negativt) — tjek værdien")
-        elif name == "SCADA_PLC_RATE" and not RATE_RANGE[0] < v <= RATE_RANGE[1]:
-            errors.append(f"{name}='{value}' skal være over 0 og højst 9 forespørgsler pr. sekund (PLC'ens grænse er 10 pr. IP)")
-        elif name in POSITIVE and v <= 0:
-            errors.append(f"{name}='{value}' skal være over 0")
     elif kind == "hours":
         v = _float(text) if text else 0.0
         if v is None or not 0.0 <= v < float("inf"):

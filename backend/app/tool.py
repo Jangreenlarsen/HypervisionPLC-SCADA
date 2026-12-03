@@ -354,8 +354,8 @@ def db_too_new(s: Any) -> str | None:
 def cmd_repair_venv(a: argparse.Namespace) -> int:
     """Genskab programmappens Python-miljø (venv) med systemets Python 3.13 og de låste biblioteker (SIK-8: --require-hashes) — efter en
     OS-opgradering, hvor venv'ens python er død. Offline: --wheels MAPPE (wheels/ fra en udpakket OTA-pakke); ellers hentes de låste
-    versioner fra PyPI (stadig kontrolleret mod SHA256). Koden og databasen røres ikke. Det nye miljø bygges ved siden af (venv.new) og
-    byttes først ind, når pip check og et importtjek er gået igennem; fejler noget, står det gamle miljø uændret. Virker det nuværende
+    versioner fra PyPI (stadig kontrolleret mod SHA256). Koden og databasen røres ikke. Det gamle miljø flyttes til venv.old, det nye bygges
+    direkte på sin plads (et venv kan ikke flyttes), og fejler noget, sættes det gamle tilbage. Virker det nuværende
     miljø, kræves --force. Alternativ: installér en ny OTA-pakke (`scada-tool update apply`), som bygger et nyt venv."""
     if not _is_root():
         say("repair-venv skal køres som root.")
@@ -375,9 +375,9 @@ def cmd_repair_venv(a: argparse.Namespace) -> int:
     if is_running(UNITS["update"]):
         say("Opdateringstjenesten kører lige nu — vent til den er færdig (den bygger selv et nyt Python-miljø).")
         return 1
-    venv, new, old = target / "venv", target / "venv.new", target / "venv.old"
-    if any(p.is_symlink() for p in (venv, new, old)):
-        say(f"{venv}, {new} eller {old} er et symlink — afbrudt, intet er ændret.")
+    venv, old = target / "venv", target / "venv.old"
+    if any(p.is_symlink() for p in (venv, old)):
+        say(f"{venv} eller {old} er et symlink — afbrudt, intet er ændret.")
         return 1
     state, detail = venv_state(target)
     if state is True and not a.force:
@@ -396,49 +396,63 @@ def cmd_repair_venv(a: argparse.Namespace) -> int:
     if wheels is not None and not wheels.is_dir():
         say(f"{wheels} er ikke en mappe (forventer wheels/ fra en udpakket OTA-pakke).")
         return 1
-    if not confirm(f"Genskab Python-miljøet i {venv} med {py3} (det nye bygges først ved siden af; tjenesten stoppes kun under selve skiftet)?"):
+    if not confirm(f"Genskab Python-miljøet i {venv} med {py3} (tjenesten stoppes; det nuværende miljø gemmes som venv.old og sættes tilbage ved en fejl)?"):
         return 1
     audit(f"repair-venv {target.name}")
-    shutil.rmtree(new, ignore_errors=True)
+    was_working = state is True
     shutil.rmtree(old, ignore_errors=True)
-    say("Bygger nyt venv ved siden af (venv.new) …")
-    code, out = run([py3, "-m", "venv", str(new)], 300)
-    if code != 0:
-        shutil.rmtree(new, ignore_errors=True)
-        say(f"python3 -m venv fejlede: {out[-400:]}\nInstallér pakken python3-venv (sudo apt install python3-venv) og prøv igen. Intet er ændret.")
-        return 1
-    npy = str(new / "bin" / "python")
-    pip = [npy, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
-    if wheels is not None:
-        pip += ["--no-index", "--find-links", str(wheels)]
-    say("Installerer de låste biblioteker …" + (" (offline fra " + str(wheels) + ")" if wheels else " (fra PyPI, kontrolleret mod SHA256)"))
-    steps = (("installationen af bibliotekerne", pip + ["--require-hashes", "-r", str(lock)], 1800),
-             ("pip check", [npy, "-m", "pip", "check"], 600),
-             ("importtjekket (import app.main)", [npy, "-E", "-c", "import app.main"], 120))
-    for step, cmd, timeout in steps:
-        code, out = (run(cmd, timeout) if step != steps[2][0] else _run_in(cmd, target / "backend", timeout))
-        if code != 0:
-            shutil.rmtree(new, ignore_errors=True)
-            say(f"{step} fejlede: {out[-600:]}")
-            if wheels is None and step == steps[0][0]:
-                say("Ingen forbindelse til PyPI? Udpak en OTA-pakke (tar -xf scada-*.tar) og kør: scada-tool repair-venv --wheels scada/wheels")
-            say("Det nye miljø er kasseret; det gamle står uændret.")
-            return 1
     run(["systemctl", "stop", UNITS["scada"]], 120)
+
+    def restore(why: str) -> int:
+        """Det nye miljø kasseres, og det gamle (hvis der var et) sættes tilbage på sin plads; virkede det, startes tjenesten igen."""
+        shutil.rmtree(venv, ignore_errors=True)
+        if os.path.lexists(old):
+            os.rename(old, venv)
+        say(why)
+        if was_working:
+            run(["systemctl", "start", UNITS["scada"]], 120)
+            say("Det gamle Python-miljø er sat tilbage, og tjenesten er startet igen." if wait_health(s.port, 90)
+                else "Det gamle Python-miljø er sat tilbage, men serveren svarer ikke — se: scada-tool check")
+        else:
+            say("Det gamle Python-miljø var dødt og er sat tilbage uændret; tjenesten er stadig stoppet. Prøv igen, eller installér en ny OTA-pakke.")
+        return 1
+
+    # Et venv kan ikke flyttes (shebangs og pyvenv.cfg har den absolutte sti, jf. install.sh): det nye bygges direkte på sin endelige
+    # plads, og det gamle ligger imens som venv.old
     try:
         if os.path.lexists(venv):
             os.rename(venv, old)
-        os.rename(new, venv)
     except OSError as exc:
-        if os.path.lexists(old) and not os.path.lexists(venv):
-            os.rename(old, venv)             # tilbage til det gamle
-        say(f"Skiftet af venv fejlede ({exc}) — det gamle miljø er sat tilbage.")
-        run(["systemctl", "start", UNITS["scada"]], 120)
+        say(f"Det nuværende venv kunne ikke flyttes ({exc}) — afbrudt, intet er ændret.")
+        if was_working:
+            run(["systemctl", "start", UNITS["scada"]], 120)
         return 1
-    run([str(venv / "bin" / "python"), "-m", "compileall", "-q", str(target / "backend")], 600)
+    say("Bygger nyt venv …")
+    code, out = run([py3, "-m", "venv", str(venv)], 300)
+    if code != 0:
+        return restore(f"python3 -m venv fejlede: {out[-400:]}\nInstallér pakken python3-venv (sudo apt install python3-venv) og prøv igen.")
+    vpy = str(venv / "bin" / "python")
+    pip = [vpy, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+    if wheels is not None:
+        pip += ["--no-index", "--find-links", str(wheels)]
+    say("Installerer de låste biblioteker …" + (" (offline fra " + str(wheels) + ")" if wheels else " (fra PyPI, kontrolleret mod SHA256)"))
+    steps = (("installationen af bibliotekerne", pip + ["--require-hashes", "-r", str(lock)], 1800, None),
+             ("pip check", [vpy, "-m", "pip", "check"], 600, None),
+             ("compileall", [vpy, "-m", "compileall", "-q", str(target / "backend")], 600, None),
+             ("importtjekket (import app.main)", [vpy, "-E", "-c", "import app.main"], 120, target / "backend"))
+    for step, cmd, timeout, cwd in steps:
+        code, out = _run_in(cmd, cwd, timeout) if cwd is not None else run(cmd, timeout)
+        if code != 0:
+            hint = ("\nIngen forbindelse til PyPI? Udpak en OTA-pakke (tar -xf scada-*.tar) og kør: scada-tool repair-venv --wheels scada/wheels"
+                    if wheels is None and cmd is steps[0][1] else "")
+            return restore(f"{step} fejlede: {out[-600:]}{hint}")
     code, out = run(["systemctl", "start", UNITS["scada"]], 120)
     if code != 0 or not wait_health(s.port, 90):
-        say(f"Python-miljøet er genskabt, men serveren svarer ikke — se: scada-tool check ({out[-200:] if code != 0 else 'ingen svar på /api/health'})")
+        detail = out[-200:] if code != 0 else "ingen svar på /api/health"
+        if was_working:                          # det gamle miljø virkede: tilbage til det, så anlægget ikke står uden tjeneste
+            run(["systemctl", "stop", UNITS["scada"]], 120)
+            return restore(f"Det nye Python-miljø blev bygget, men serveren kom ikke op med det ({detail}).")
+        say(f"Python-miljøet er genskabt, men serveren svarer ikke — se: scada-tool check ({detail})")
         return 1
     shutil.rmtree(old, ignore_errors=True)
     say(f"Python-miljøet er genskabt, og serveren svarer: {version_of()}")

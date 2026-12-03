@@ -195,3 +195,15 @@ describe('sanitizeSvg + mountSvg', () => {
     expect(DOMPurify.sanitize('<style>body{color:red}</style>', { ADD_TAGS: ['style'], FORCE_BODY: true })).toContain('<style>body{color:red}</style>');
   });
 });
+
+describe('runde 3', () => {
+  it('Sveltes keyframes (svelte-<hash>-*) kasseres — en tegning må ikke stoppe klokkens blink', () => {
+    useRules(keyframes('svelte-abc123-bell', '@keyframes svelte-abc123-bell { to { opacity: 1; } }'), keyframes('pulse', '@keyframes pulse { to { opacity: 1; } }'));
+    expect(scopeCss('…', '.s')).toBe('@keyframes pulse { to { opacity: 1; } }\n');
+  });
+
+  it('regler med eksterne url() kasseres; url(#…) beholdes', () => {
+    useRules(style('a', 'background: url("https://x/y.png");'), style('b', 'background: url(//x/y);'), style('c', 'fill: url("#grad");'), style('d', 'fill: url(#g2);'));
+    expect(scopeCss('…', '.s')).toBe(`${P}c { fill: url("#grad"); }\n${P}d { fill: url(#g2); }\n`);
+  });
+});

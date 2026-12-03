@@ -2,6 +2,17 @@
 
 ---
 
+## v6.38.1 — 2026-12-03 — Hurtigere start, tegninger der opdaterer sig selv, sikrere drift
+
+- **Siden starter hurtigere**: browseren henter kun de sider, der bruges (driftpanelet kun Overview, Alarmer og Trends).
+- **Overview henter selv en ny udgivet tegning** (inden for 30 sekunder) og beholder den viste tegning, hvis en indlæsning fejler. Trendgrafen bliver stående med teksten *Forældet* i stedet for at blive blank. Ændrede bindinger uden ny version kræver stadig en genindlæsning (F5).
+- **Tags-listen kan rumme mange tags**, og serverens besked vises, hvis der abonneres på for mange.
+- **Tastatur og skærmlæsere**: dialoger holder fokus, farlige handlinger har fokus på *Annullér*, tegningselementer kan betjenes med Tab og Enter/Mellemrum (handlingen sker, når tasten slippes), og advarselsfarven har bedre kontrast.
+- **En `<style>` i en uploadet tegning gælder nu kun tegningen** — den kan ikke længere skjule eller ændre resten af siden. Regler, der kunne ramme siden (fx skrifttyper, indlejrede regler, eksterne billeder), fjernes.
+- **Overvågning**: Status viser genstarter, hukommelsesdrab, fejlede enheder, fri plads på alle diske og databasens logfil. En ugyldig miljøfil eller en for ny database stopper tjenesten med en klar besked i stedet for at genstarte igen og igen.
+- **Drift**: `sudo scada-tool repair-venv` genskaber Python-miljøet efter en OS-opgradering, det selvsignerede certifikat fornyes automatisk, og logfiler roteres.
+- **Netværksændringer kontrolleres før bekræftelse** (gateway, ARP og PLC'erne); ved fejl skal du aktivt vælge *Bekræft alligevel*.
+
 ## v6.37.1 — 2026-12-03 — Ugeprogrammer natten til sommertid
 
 - Natten til sommertid (uret springer fra 02:00 til 03:00) flyttes tider i den manglende time nu en time frem, som i kalendere og cron: en periode 02:15-02:45 kører 03:15-03:45. Før blev en sådan periode sprunget over. En periode 02:00-03:00 varer 0 minutter den nat — læg noget, der skal køre, uden for 02-03.

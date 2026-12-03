@@ -2,6 +2,7 @@
 
 import faulthandler
 import os
+import sqlite3
 import sys
 
 faulthandler.enable()   # systemd's watchdog dræber med SIGABRT: stakken havner i journalen
@@ -32,6 +33,9 @@ try:
 except SchemaTooNew as _exc:
     print(f"FEJL: {_exc}", file=sys.stderr, flush=True)
     sys.exit(envcheck.EXIT_CONFIG)
+except sqlite3.Error as _exc:     # fx en låst database: ingen traceback, og tjenesten prøver igen om lidt (ikke exit 78)
+    print(f"FEJL: databasen {settings.db_path} kunne ikke kontrolleres ved opstart: {_exc}", file=sys.stderr, flush=True)
+    sys.exit(1)
 # proxy_headers=False: uvicorn må IKKE selv omskrive klientens adresse ud fra X-Forwarded-For (en klient kan sætte den, og nginx
 # viderefører den). Klientens adresse afgøres i app/clientip.py ud fra listen over betroede proxyer (SIK-3).
 uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level=settings.log_level.lower(), proxy_headers=False,

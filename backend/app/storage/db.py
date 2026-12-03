@@ -351,9 +351,13 @@ def read_schema_version(path: Path) -> int | None:
     con = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=10)
     try:
         row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-    except sqlite3.DatabaseError:
-        return None                       # ingen meta-tabel, en ødelagt fil ("file is not a database") eller låst: Database() afgør resten
-    finally:                              # (og giver den kendte besked om en database, der ikke kan åbnes)
+    except sqlite3.DatabaseError as exc:
+        # kun "ingen meta-tabel" (ny/fremmed fil) og en ødelagt fil ("file is not a database", "malformed") er "ukendt": Database() afgør
+        # resten og giver den kendte besked. En LÅST database ("database is locked") må ikke læses som "ingen version" — den kastes.
+        if any(t in str(exc).lower() for t in ("no such table", "not a database", "malformed")):
+            return None
+        raise
+    finally:
         con.close()
     try:
         return int(row[0]) if row else None

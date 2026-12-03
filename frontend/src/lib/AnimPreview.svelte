@@ -43,12 +43,12 @@
       const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
       const src = doc.querySelector(`[id="${CSS.escape(id)}"]`);
       if (!src) { found = false; return; }
+      for (const st of doc.querySelectorAll('style')) st.textContent = scopeCss(st.textContent ?? '', `.${scope}`);   // SIK-10: scopes FØR det sættes ind i siden
       for (const x of doc.querySelectorAll('svg > defs, svg > style')) h.appendChild(document.importNode(x, true));
       // Symbolets egen transform (placeringen i tegningen) medregnes ikke af getBBox på selve elementet — mål på en indpakning
       const wrap = document.createElementNS('http://www.w3.org/2000/svg', 'g') as SVGGraphicsElement;
       wrap.appendChild(document.importNode(src, true));
       h.appendChild(wrap);
-      for (const st of h.querySelectorAll('style')) st.textContent = scopeCss(st.textContent ?? '', `.${scope}`);   // SIK-10: tegningens stylesheet gælder kun her
       try {
         const b = wrap.getBBox();
         const pad = 4 + Math.max(b.width, b.height) * 0.05;

@@ -116,14 +116,19 @@ renew_reserve() {
     [ -d "$STATE" ] || mkdir -p "$STATE" 2>/dev/null
     read_names "$rc" || { RC=1; return 0; }
     work_dir || { RC=1; return 0; }
-    if make_pair "$tmp/selfsigned" && pair_ok "$tmp/selfsigned/privkey.pem" "$tmp/selfsigned/fullchain.pem" \
+    # det gamle par gemmes først; nøgle og certifikat skiftes efter hinanden, og parret kontrolleres bagefter — passer det ikke
+    # sammen (fx afbrudt mellem de to mv), sættes det gamle tilbage, så reserven aldrig er et blandet par
+    if cp -p "$rk" "$rk.old" && cp -p "$rc" "$rc.old" \
+            && make_pair "$tmp/selfsigned" && pair_ok "$tmp/selfsigned/privkey.pem" "$tmp/selfsigned/fullchain.pem" \
             && cp -p "$tmp/selfsigned/privkey.pem" "$rk.new" && cp -p "$tmp/selfsigned/fullchain.pem" "$rc.new" \
-            && chmod 0600 "$rk.new" && mv "$rk.new" "$rk" && mv "$rc.new" "$rc"; then
+            && chmod 0600 "$rk.new" && mv "$rk.new" "$rk" && mv "$rc.new" "$rc" && pair_ok "$rk" "$rc"; then
         log "Reserven (det selvsignerede par, $rc) er fornyet for $cn — det aktive certifikat er urørt"
     else
         rm -f "$rk.new" "$rc.new"
-        log "FEJL: reserven ($rc) kunne ikke fornyes"; RC=1
+        if [ -f "$rk.old" ] && [ -f "$rc.old" ]; then mv "$rk.old" "$rk"; mv "$rc.old" "$rc"; fi
+        log "FEJL: reserven ($rc) kunne ikke fornyes — det gamle par er bevaret"; RC=1
     fi
+    rm -f "$rk.old" "$rc.old"
     rm -rf "$tmp"
 }
 
