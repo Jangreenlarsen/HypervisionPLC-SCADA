@@ -86,6 +86,9 @@ async def list_files(request: Request) -> list[dict[str, Any]]:
 async def download_file(name: str, request: Request) -> FileResponse:
     path = _svc(request).server_backup_path(name)
     media = "application/gzip" if name.endswith(".gz") else "application/json"
+    # Hentning af en backup er følsom (katastrofekopien har brugernes adgangskode-hash og hele auditloggen): altid i auditloggen
+    audit(request, "backup.download", name, {"kind": "dr" if name.startswith("scada-db-") else "project" if name.startswith("scada-") else "trends",
+                                              "size": path.stat().st_size})
     return FileResponse(path, media_type=media, filename=name)
 
 

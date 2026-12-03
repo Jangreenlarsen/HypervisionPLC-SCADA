@@ -254,3 +254,25 @@ jobs:
           curl -fsSL --retry 3 -o "/tmp/old/$OTA_FROM_PKG.sha256" "$base/$OTA_FROM_PKG.sha256"
           (cd /tmp/old && sha256sum -c "$OTA_FROM_PKG.sha256")
           sh .github/ci/ota-test.sh "/tmp/old/$OTA_FROM_PKG" "$(ls /tmp/new/scada-*.tar | head -n 1)"
+
+  # DRI-2: katastrofeøvelsen (docs/KATASTROFEOEVELSE.md) automatiseret. Maskine A (installeret pakke, en bruger, en tegning) laver
+  # katastrofekopien med "Kør backup nu" og slettes helt; maskine B er en ren installation, hvor `scada-tool backup restore` gendanner
+  # kopien. Kontrol: brugeren logger ind med sin adgangskode, tegning og audit er der, ingen sessioner, fejlveje afvises.
+  # Som root i debian:13 uden systemd (systemctl-stub.sh simulerer SCADA-tjenesten). Resultatet står i jobbets opsummering.
+  dr:
+    name: Katastrofeøvelse (debian:13, gendan på en ren maskine)
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: debian:13
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: scada-package
+          path: /tmp/new
+      - name: Øvelsen
+        shell: sh
+        run: |
+          set -eu
+          sh .github/ci/dr-test.sh "$(ls /tmp/new/scada-*.tar | head -n 1)"

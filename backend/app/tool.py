@@ -8,7 +8,7 @@ Køres på maskinen som root via `scada-tool` (deploy/scada-tool.sh) — virker 
     scada-tool start | stop | restart
     scada-tool update status | reset | apply FIL.tar | rollback     (rollback: symlinket tilbage til den forrige version, DRI-1)
     scada-tool update allow-unsigned FIL.tar | --sha256 HEX | --off   tillad ÉN bestemt usigneret pakke i 1 time (SIK-4; kun root)
-    scada-tool backup list | create | restore FIL.db
+    scada-tool backup list | create | restore FIL.db | FIL.db.gz   (.db.gz = katastrofekopien scada-db-*.db.gz, DRI-2)
     scada-tool user list | reset NAVN
     scada-tool config
     scada-tool maint …                         diskoprydning (scada-maint)
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import getpass
+import gzip
 import json
 import os
 import re
@@ -32,6 +33,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -941,18 +943,47 @@ def _open_backup_source(s: Any, src: Path) -> Any:
     return os.fdopen(fd, "rb")
 
 
-def _stage_db_copy(s: Any, f: Any) -> str:
-    """Læg en privat kopi af en database (fra en åben fil) i datamappen og kontrollér den (quick_check) som tjenestens bruger.
-    → navnet på kopien. ValueError: kopien er beskadiget; OSError/sqlite3.Error: den kunne ikke laves. Kopien er fjernet ved fejl."""
+class _GzipDbReader:
+    """Pakker en .db.gz-fil (katastrofekopien) ud i bidder til `SafeDir.write_new`. Udpakningen er begrænset (zip-bombe-værn: aldrig mere
+    end der er ledig plads, højst `MAX_UNPACKED`), og en beskadiget/afkortet fil bliver til en ValueError med dansk tekst."""
+    MAX_UNPACKED = 16 * 1024 ** 3
+    RESERVE = 512 * 1024 ** 2
+
+    def __init__(self, f: Any, data_dir: Path):
+        self._gz = gzip.GzipFile(fileobj=f, mode="rb")
+        try:
+            free = shutil.disk_usage(data_dir).free
+        except OSError:
+            free = self.MAX_UNPACKED
+        self.limit = max(0, min(self.MAX_UNPACKED, free - self.RESERVE))
+        self.total = 0
+
+    def read(self, n: int = -1) -> bytes:
+        try:
+            block = self._gz.read(n)
+        except (OSError, EOFError, zlib.error):
+            raise ValueError("filen er ikke en gyldig .gz-fil (beskadiget eller afkortet)") from None
+        self.total += len(block)
+        if self.total > self.limit:
+            raise ValueError(f"filen er for stor udpakket (over {human(self.limit)}; der skal være plads til den på disken) — afvist")
+        return block
+
+
+def _stage_db_copy(s: Any, f: Any, *, full: bool = False) -> str:
+    """Læg en privat kopi af en database (fra en åben fil) i datamappen og kontrollér den som tjenestens bruger: quick_check, eller (`full`)
+    det grundige integrity_check. → navnet på kopien. ValueError (tekst = årsagen): kopien er beskadiget; OSError/sqlite3.Error: den kunne
+    ikke laves. Kopien er fjernet ved fejl."""
     owner = _owner_of(s.data_dir)
     tmp_name = s.db_path.name + ".restore.tmp"
     try:
         with SafeDir(s.data_dir, trusted=True) as root:
-            root.write_new(tmp_name, f, 0o640, owner)
+            # 0600: kopien ejes af tjenestens bruger (fchown), som er den eneste, der skal læse og skrive databasen (root læser alligevel)
+            root.write_new(tmp_name, f, 0o600, owner)
         with drop_privileges(s.data_dir):       # SQLite som tjenestens bruger; kopien ligger i tjenestens mappe
             con = sqlite3.connect(f"file:{s.data_dir / tmp_name}?mode=ro", uri=True)
             try:
-                ok = con.execute("PRAGMA quick_check").fetchone()
+                pragma = "integrity_check" if full else "quick_check"
+                ok = con.execute(f"PRAGMA {pragma}").fetchone()
             finally:
                 con.close()
     except (OSError, sqlite3.Error):
@@ -960,16 +991,49 @@ def _stage_db_copy(s: Any, f: Any) -> str:
         raise
     if not ok or ok[0] != "ok":
         _drop_restore_copy(s, tmp_name)
-        raise ValueError("quick_check")
+        raise ValueError(pragma)
     return tmp_name
+
+
+def _foreign_objects(path: Path, own_schema: str) -> list[str]:
+    """Triggere, views og virtuelle tabeller i en SQLite-fil, som SCADA's eget skema (`own_schema`) ikke opretter. En trigger eller et view i en
+    forelagt database kører SQL med tjenestens rettigheder, hver gang en tabel røres. Kun læsning."""
+    own = {m.group(2).lower() for m in re.finditer(r"CREATE\s+(TRIGGER|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?(\w+)", own_schema, re.I)}
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    try:
+        rows = con.execute("SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view') "
+                           "OR (type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%')").fetchall()
+    finally:
+        con.close()
+    return [f"{'virtuel tabel' if t == 'table' else t} '{n}'" for t, n, _ in rows if n.lower() not in own or t == "table"]
+
+
+def _schema_problem(s: Any, tmp_name: str, *, required: bool) -> str | None:
+    """Passer den stagede kopi til denne version? Skemaet må ikke være nyere end det, koden kender (en ældre migreres ved opstart).
+    `required` (katastrofekopien): skemaet SKAL kunne læses, ellers er filen ikke en SCADA-database. → None (ok) eller fejlteksten."""
+    from .storage.db import _SCHEMA, SCHEMA_VERSION
+    with drop_privileges(s.data_dir):
+        schema = _schema_of(s.data_dir / tmp_name)
+        extra = _foreign_objects(s.data_dir / tmp_name, _SCHEMA) if schema is not None else []
+    if extra:
+        return ("kopien indeholder " + ", ".join(extra[:5]) + " (triggere, views og virtuelle tabeller findes ikke i SCADA's skema og kunne "
+                "køre kode i databasen) — afvist")
+    if schema is None:
+        return "filen er ikke en SCADA-database (schema_version kan ikke læses)" if required else None
+    if schema > SCHEMA_VERSION:
+        return (f"kopien er fra en NYERE version (skema {schema}; denne installation kender {SCHEMA_VERSION}) — "
+                "opdatér installationen til mindst samme version først")
+    return None
 
 
 def _swap_db(s: Any, tmp_name: str) -> None:
     """Byt den kontrollerede kopi ind som scada.db (relativt til den åbnede datamappe, uden at følge symlinks — SIK-2)."""
     with SafeDir(s.data_dir, trusted=True) as root:
-        for ext in ("-wal", "-shm"):
+        root.fsync(tmp_name)                         # kopien skal være på disken, før den får databasens navn
+        for ext in ("-wal", "-shm", "-journal"):     # rester fra den gamle database må ikke hænge ved den nye
             root.unlink(s.db_path.name + ext)
         root.replace(tmp_name, s.db_path.name)
+        root.fsync()
 
 
 def _drop_restore_copy(s: Any, tmp_name: str) -> None:
@@ -978,6 +1042,20 @@ def _drop_restore_copy(s: Any, tmp_name: str) -> None:
             root.unlink(tmp_name)
     except OSError:
         pass
+
+
+def _forget_initial_admin_password(s: Any) -> None:
+    """Efter en katastrofekopi: den nye maskines engangsadgangskode til admin (initial-admin-password.txt) hørte til den database, der lige er
+    udskiftet — kopiens brugere har deres egne adgangskoder. Filen slettes (uden at følge et symlink), så den ikke ligger tilbage som en
+    hemmelighed til en konto, der ikke findes mere."""
+    try:
+        with SafeDir(s.data_dir, trusted=True) as root:
+            if root.exists("initial-admin-password.txt"):
+                root.unlink("initial-admin-password.txt")
+                say("Engangsadgangskoden fra den nye installation (initial-admin-password.txt) er slettet — brug kopiens brugere "
+                    "(glemt: 'scada-tool user reset admin').")
+    except OSError as exc:
+        say(f"ADVARSEL: initial-admin-password.txt kunne ikke slettes ({exc}) — slet den selv.")
 
 
 def cmd_backup(a: argparse.Namespace) -> int:
@@ -995,21 +1073,29 @@ def cmd_backup(a: argparse.Namespace) -> int:
         say(f"Backup af databasen: {_backup_db(s, 'cli')}")
         audit("backup create")
         return 0
-    # restore: kun en .db fra denne maskine (SQLite-kopi). JSON-backups gendannes i System › Backup.
+    # restore: en .db (SQLite-kopi fra denne maskine) eller en .db.gz (katastrofekopien, DRI-2, evt. fra en anden maskine).
+    # JSON-backups gendannes i System › Backup.
     src = Path(a.file or "")
-    if not src.is_file() or src.suffix != ".db":
-        say("Angiv en .db-backup fra 'scada-tool backup list' (JSON-backups gendannes i web: System › Backup).")
+    packed = src.name.endswith(".db.gz")
+    if not src.is_file() or not (src.suffix == ".db" or packed):
+        say("Angiv en .db- eller .db.gz-backup (se 'scada-tool backup list'). JSON-backups gendannes i web: System › Backup.")
         return 1
     # 1) en privat KOPI i datamappen, lavet fra en åben filbeskrivelse (ikke fra stien, der kan byttes ud, mens vi spørger) — 2) kontrol
-    # af KOPIEN som tjenestens bruger — 3) først derefter spørgsmål, stop, backup og udskiftning. Tjenesten startes altid igen ved fejl.
+    # af KOPIEN som tjenestens bruger (en .db.gz pakkes ud i bidder med loft; grundigt integrity_check) og af skemaet (ikke nyere end
+    # denne version) — 3) først derefter spørgsmål, stop, backup og udskiftning. Tjenesten startes altid igen ved fejl.
     try:
         with _open_backup_source(s, src) as f:
-            tmp_name = _stage_db_copy(s, f)
-    except ValueError:
-        say("Backuppen er beskadiget (quick_check).")
+            tmp_name = _stage_db_copy(s, _GzipDbReader(f, s.data_dir) if packed else f, full=packed)
+    except ValueError as exc:
+        say(f"Backuppen er beskadiget ({exc}).")
         return 1
     except (OSError, sqlite3.Error) as exc:
         say(f"Backuppen kan ikke åbnes: {exc}")
+        return 1
+    problem = _schema_problem(s, tmp_name, required=packed)
+    if problem:
+        _drop_restore_copy(s, tmp_name)
+        say(f"Backuppen kan ikke gendannes: {problem}.")
         return 1
     if not confirm(f"Erstat databasen med {src.name}? Serveren stoppes, og den nuværende database gemmes først"):
         _drop_restore_copy(s, tmp_name)
@@ -1037,10 +1123,15 @@ def cmd_backup(a: argparse.Namespace) -> int:
         say(f"Gendannelsen fejlede ({exc}) — den nuværende database er urørt (kopi: {keep.name}). Starter tjenesten igen.")
         run(["systemctl", "start", UNITS["scada"]], 120)
         return 1
+    if packed:
+        _forget_initial_admin_password(s)
     audit(f"backup restore {src.name} (den gamle gemt som {keep.name})")
     run(["systemctl", "start", UNITS["scada"]], 120)
     ok = wait_health(s.port, 60)
     say(f"Gendannet. Den gamle database ligger i {keep.name}. Serveren svarer: {'ja' if ok else 'NEJ — kør scada-tool check'}")
+    if packed:
+        say("Husk: secrets.json (PLC-adgangskoder, tokens, adgangskoder til backup-destinationer) er IKKE med i katastrofekopien — læg din egen "
+            "kopi tilbage, eller sæt adgangskoderne igen under PLC'er og Backup.")
     return 0 if ok else 1
 
 

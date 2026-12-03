@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyTarget, fmtBytes, formFromTarget, needsPassword, scheduleText, targetBody, targetWhere, type Target } from './backupTargets';
+import { emptyTarget, fmtBytes, formFromTarget, needsPassword, scheduleText, sendsText, targetBody, targetWhere, type Target } from './backupTargets';
 
 describe('backupTargets', () => {
   it('kroppen indeholder kun metodens felter; tom adgangskode og port sendes ikke som værdi', () => {
@@ -10,6 +10,13 @@ describe('backupTargets', () => {
     expect(targetBody({ ...emptyTarget(), method: 'https', url: 'https://x', keep: 5, password: 't' })).toMatchObject({ keep: 0, password: 't', url: 'https://x' });
     expect(targetBody({ ...emptyTarget(), method: 'nfs', export: 'nas:/b' })).not.toHaveProperty('host');
     expect(() => targetBody({ ...emptyTarget(), port: '99999' })).toThrow('Porten');
+  });
+  it('katastrofekopien er fra som standard og sendes med kroppen', () => {
+    expect(emptyTarget().send_db).toBe(false);
+    expect(targetBody({ ...emptyTarget(), host: 'h', username: 'u' })).toMatchObject({ send_db: false, send_config: true });
+    expect(targetBody({ ...emptyTarget(), host: 'h', username: 'u', send_db: true })).toMatchObject({ send_db: true });
+    expect(sendsText({ send_config: true, send_trends: false, send_db: true })).toBe('konfiguration + katastrofekopi');
+    expect(sendsText({ send_config: false, send_trends: false, send_db: true })).toBe('katastrofekopi');
   });
   it('adgangskode kræves ikke for SSH-nøgle, NFS og HTTPS uden login', () => {
     expect(needsPassword(emptyTarget())).toBe(true);

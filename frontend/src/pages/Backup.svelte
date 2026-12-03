@@ -54,6 +54,14 @@
       error = `Filen er for stor (${Math.round(file.size / 1024 / 1024)} MB) — max 64 MB`;
       return;
     }
+    if (/^(trends-|scada-historik-).*\.db(\.gz)?$/i.test(file.name)) {
+      error = 'Det er trend-historik, ikke en projekt-backup — flet den ind under Trend-historik (Indlæs historik) nedenfor.';
+      return;
+    }
+    if (/\.db(\.gz)?$/i.test(file.name)) {
+      error = 'Det er en katastrofekopi af databasen (med brugere) — den gendannes på maskinen med "scada-tool backup restore", ikke her. Se manualen, afsnittet Katastrofekopi.';
+      return;
+    }
     let data: any;
     try {
       data = JSON.parse(await readBackupText(file));
@@ -109,6 +117,8 @@
   <p class="muted small">
     Backuppen indeholder PLC-forbindelser, tags, alle tegninger (med alle versioner) og bindinger.
     Den indeholder <strong>ikke</strong> PLC-adgangskoder eller brugere.
+    Brugere og resten af databasen ligger i <strong>katastrofekopien</strong> (<code>scada-db-….db.gz</code>), som tages sammen med den
+    planlagte backup og kan sendes til en destination nedenfor.
   </p>
   <a class="btn" href="/api/backup" download>Hent backup</a>
 </section>
@@ -120,6 +130,8 @@
   <p class="muted small">
     Gendannelse <strong>erstatter</strong> alle nuværende PLC-forbindelser, tags, tegninger og bindinger.
     Brugere bevares. Der gemmes automatisk en backup af den nuværende tilstand først.
+    En <em>katastrofekopi</em> (<code>scada-db-….db.gz</code>) gendannes ikke her, men på maskinen med
+    <code>scada-tool backup restore FIL.db.gz</code> (se manualen, afsnittet Katastrofekopi).
   </p>
   <input type="file" accept=".json,.gz,application/json,application/gzip" onchange={(e) => choose((e.currentTarget as HTMLInputElement).files?.[0])} />
 
@@ -191,8 +203,8 @@
 
 <section class="panel">
   <h2>Backups på serveren</h2>
-  <p class="muted small">Automatiske backups (de seneste gemmes), backups taget lige før en gendannelse og automatiske
-    øjebliksbilleder af trend-historikken ("historik").</p>
+  <p class="muted small">Automatiske backups (de seneste gemmes), backups taget lige før en gendannelse, automatiske
+    øjebliksbilleder af trend-historikken ("historik") og katastrofekopier af databasen (med brugere — hent den og gem den uden for maskinen).</p>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Fil</th><th>Type</th><th>Tidspunkt</th><th>Størrelse</th><th></th></tr></thead>

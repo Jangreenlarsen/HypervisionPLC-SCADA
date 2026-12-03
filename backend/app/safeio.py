@@ -298,6 +298,22 @@ class SafeDir:
         finally:
             os.close(fd)
 
+    def fsync(self, name: str | None = None) -> None:
+        """fsync af en eksisterende almindelig fil (uden at følge symlinks) eller — uden navn — af selve mappen (holdbar omdøbning).
+        Mappen kan ikke fsync'es uden dir_fd (Windows/udvikling): så springes det over."""
+        if name is None:
+            if self.fd is not None:
+                try:
+                    os.fsync(self.fd)
+                except OSError:
+                    pass                    # omdøbningen er sket; kun holdbarheden af selve mappeposten er usikker
+            return
+        fd = self._open_regular(name, os.O_RDWR)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def truncate(self, name: str) -> int:
         """Tøm en eksisterende almindelig fil (bevarer filen). Returnerer den gamle størrelse."""
         fd = self._open_regular(name, os.O_WRONLY)

@@ -1,6 +1,6 @@
 """Backup-tidsplan og eksterne destinationer (lag 2, v3.23.0).
 
-Én samlet tidsplan (hver N. time / dagligt / ugentligt / fra) laver den lokale backup (konfiguration + trend-snapshot, som før) og sender
+Én samlet tidsplan (hver N. time / dagligt / ugentligt / fra) laver den lokale backup (konfiguration + trend-snapshot + katastrofekopi af databasen) og sender
 filerne videre til de destinationer, der er slået til: SFTP, SCP, FTP/FTPS, HTTPS (PUT), SMB (Windows-share/NAS) og NFS (monteres af
 root-hjælperen, se deploy/apply-backup-mounts.sh). Adgangskoder og SSH-nøgler er hemmeligheder: de ligger i `secrets.json`, sættes
 skriv-kun og når aldrig browseren, loggen eller auditloggen. Fejltekster renses for hemmeligheder, før de gemmes eller vises.
@@ -54,7 +54,9 @@ RETRY_DELAYS_S = (10.0, 30.0)                       # to genforsøg pr. destinat
 FAIL_ALARM_AFTER = 2                                # fejl i træk → problem på Status (og SYS-alarm)
 STARTUP_DELAY_S = 300.0                             # en kørsel, der er gået glip af (slukket), tages 5 min efter opstart
 NFS_ROOT = Path("/mnt/hv-backup")
-OWN_FILE = re.compile(r"^(scada-auto-\d{8}-\d{6}\.json(\.gz)?|trends-auto-\d{8}-\d{6}\.db\.gz)$")   # .json = fra før v6.32.0
+OWN_FILE = re.compile(r"^(scada-auto-\d{8}-\d{6}\.json(\.gz)?|trends-auto-\d{8}-\d{6}\.db\.gz|scada-db-\d{8}-\d{6}\.db\.gz)$")   # .json = fra før v6.32.0
+OWN_PREFIXES = ("scada-auto-", "trends-auto-", "scada-db-")        # hver slags ryddes for sig (behold N af hver)
+DR_WARN_FACTOR = 2.0                                               # Status: ingen afsendt katastrofekopi i så mange gange intervallet
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$")
 NAME_RE = re.compile(r"^[\w .,()æøåÆØÅ-]{2,48}$")
 PATH_RE = re.compile(r"^[\w ./()æøåÆØÅ-]{0,200}$")
@@ -137,7 +139,7 @@ def expected_interval_h(cfg: dict[str, Any]) -> float:
 # ------------------------------------------------------------------------------------------------ destinationer
 
 FIELDS = ("name", "method", "enabled", "host", "port", "path", "username", "url", "share", "export", "auth", "verify_tls",
-          "send_config", "send_trends", "keep", "http_auth")
+          "send_config", "send_trends", "send_db", "keep", "http_auth")
 
 
 def validate_target(body: Any, current: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -145,8 +147,9 @@ def validate_target(body: Any, current: dict[str, Any] | None = None) -> dict[st
     if not isinstance(body, dict):
         raise _bad("Ugyldig destination")
     t = dict(current or {"enabled": True, "port": None, "path": "", "username": "", "url": "", "share": "", "export": "",
-                         "auth": "password", "verify_tls": True, "send_config": True, "send_trends": True, "keep": 7,
-                         "http_auth": "none", "host": "", "host_key": None})
+                         "auth": "password", "verify_tls": True, "send_config": True, "send_trends": True, "send_db": False,
+                         "keep": 7, "http_auth": "none", "host": "", "host_key": None})
+    t.setdefault("send_db", False)                         # mål oprettet før DRI-2 har ikke feltet: katastrofekopien er fra (adgangskode-hashes)
     for k in FIELDS:
         if k in body:
             t[k] = body[k]
@@ -157,11 +160,11 @@ def validate_target(body: Any, current: dict[str, Any] | None = None) -> dict[st
     if not isinstance(t.get("name"), str) or not NAME_RE.match(t["name"].strip()):
         raise _bad("Navnet skal være 2-48 tegn")
     t["name"] = t["name"].strip()
-    for flag in ("enabled", "verify_tls", "send_config", "send_trends"):
+    for flag in ("enabled", "verify_tls", "send_config", "send_trends", "send_db"):
         if not isinstance(t[flag], bool):
             raise _bad(f"{flag} skal være sand/falsk")
-    if not (t["send_config"] or t["send_trends"]):
-        raise _bad("Vælg mindst én ting at sende (konfiguration og/eller historik)")
+    if not (t["send_config"] or t["send_trends"] or t["send_db"]):
+        raise _bad("Vælg mindst én ting at sende (konfiguration, historik og/eller katastrofekopi af databasen)")
     if not isinstance(t["keep"], int) or isinstance(t["keep"], bool) or not 0 <= t["keep"] <= 365:
         raise _bad("Behold skal være 0-365 (0 = ryd aldrig op)")
     m = t["method"]
@@ -548,6 +551,10 @@ class BackupScheduler:
         self.runs = {"ok": 0, "partial": 0, "error": 0}
         self.uploads: dict[str, dict[str, int]] = {}                # id → {"ok": n, "error": n}
         self.last_success: dict[str, float] = {}
+        self._state_lock = threading.Lock()                         # read-modify-write af backup_state (last_run + last_db_success)
+        self.started = time.time()
+        # id → seneste vellykkede afsendelse af en katastrofekopi (DRI-2); gemmes i settings.json (som last_run) og overlever genstart
+        self.last_db_success: dict[str, float] = self._load_db_success()
         self.transport_factory: Callable[..., _Transport] = self._transport   # kan udskiftes i test
 
     # ------------------------------------------------------------ konfiguration
@@ -571,6 +578,17 @@ class BackupScheduler:
         sysconfig.save_section(self.data_dir, SECTION, cfg)
         self._wake.set()
         return self.schedule_public()
+
+    def _load_db_success(self) -> dict[str, float]:
+        st = self._section(STATE_SECTION)
+        raw = st.get("last_db_success") if isinstance(st, dict) else None
+        return {k: float(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}             if isinstance(raw, dict) else {}
+
+    def _save_state(self, **updates: Any) -> None:
+        """Opdatér backup_state uden at miste de øvrige felter (last_run og last_db_success skrives fra forskellige steder)."""
+        with self._state_lock:
+            st = self._section(STATE_SECTION)
+            sysconfig.save_section(self.data_dir, STATE_SECTION, {**(st if isinstance(st, dict) else {}), **updates})
 
     def last_run(self) -> float | None:
         st = self._section(STATE_SECTION)
@@ -611,7 +629,7 @@ class BackupScheduler:
     def public(self, t: dict[str, Any]) -> dict[str, Any]:
         sec = self._secret(t["id"])
         pub = self.secrets.get_secret(SECRET_SECTION, f"{t['id']}.public_key")
-        return {**{k: v for k, v in t.items() if k != "host_key"},
+        return {"send_db": False, **{k: v for k, v in t.items() if k != "host_key"},
                 "host_key": t["host_key"]["fingerprint"] if t.get("host_key") else None,
                 "has_password": sec("password") is not None, "public_key": pub,
                 "last": self.results.get(t["id"]), "fails": self.fails.get(t["id"], 0),
@@ -659,6 +677,8 @@ class BackupScheduler:
         t["id"] = _secrets.token_hex(4)
         t["host_key"] = None
         self._apply_secret(t["id"], body)
+        if t["enabled"] and t["send_db"]:
+            t["send_db_since"] = time.time()                       # Status tæller først fra nu (DRI-2)
         targets.append(t)
         self._save_targets(targets)
         log.info("Backup-destination '%s' oprettet (%s)", t["name"], t["method"])
@@ -676,6 +696,8 @@ class BackupScheduler:
             raise ServiceError(409, "Der findes allerede en destination med det navn")
         if any(cur.get(k) != t.get(k) for k in ("host", "port")):
             t["host_key"] = None                                   # anden server → værtsnøglen skal godkendes igen
+        if t["enabled"] and t["send_db"] and not (cur.get("enabled") and cur.get("send_db")):
+            t["send_db_since"] = time.time()                       # katastrofekopien er lige slået til (eller målet genaktiveret)
         sent = body if isinstance(body, dict) else {}
         # SIK-5: ny modpart uden ny adgangskode/token → den gemte slettes (SSH-nøglen er klientens egen og bliver)
         cleared = (not sent.get("password") and (counterparty(cur) != counterparty(t) or weakened(cur, t))
@@ -701,6 +723,11 @@ class BackupScheduler:
             self.secrets.delete_secret(SECRET_SECTION, f"{target_id}.{name}")
         for d in (self.results, self.fails, self.uploads, self.last_success):
             d.pop(target_id, None)
+        if self.last_db_success.pop(target_id, None) is not None:
+            try:
+                self._save_state(last_db_success=dict(self.last_db_success))
+            except Exception as exc:  # noqa: BLE001 — målet er slettet; en uskrevet tidsangivelse er kun kosmetisk
+                log.warning("last_db_success kunne ikke gemmes efter sletning af en destination: %s", exc)
 
     def make_ssh_key(self, target_id: str) -> dict[str, Any]:
         """Nyt Ed25519-nøglepar til destinationen. Den private del bliver i secrets.json; den offentlige vises (til authorized_keys)."""
@@ -758,7 +785,7 @@ class BackupScheduler:
     def _prune(tr: _Transport, t: dict[str, Any]) -> int:
         names = [n for n in tr.list() if OWN_FILE.match(n)]
         removed = 0
-        for prefix in ("scada-auto-", "trends-auto-"):
+        for prefix in OWN_PREFIXES:
             mine = sorted(n for n in names if n.startswith(prefix))
             for old in mine[: max(0, len(mine) - t["keep"])]:
                 tr.delete(old)
@@ -785,6 +812,12 @@ class BackupScheduler:
             st["ok"] += 1
             self.fails[t["id"]] = 0
             self.last_success[t["id"]] = now
+            if any(f.name.startswith("scada-db-") for f in files):
+                self.last_db_success[t["id"]] = now
+                try:
+                    self._save_state(last_db_success=dict(self.last_db_success))
+                except Exception as exc:  # noqa: BLE001 — afsendelsen ER lykkedes; kun Status' hukommelse over den mangler
+                    log.warning("Tidspunktet for den sendte katastrofekopi kunne ikke gemmes: %s", exc)
             out = {"at": now, "ok": True, "error": "", "duration_s": round(time.monotonic() - t0, 1), **res}
             log.info("Backup sendt til '%s' (%s): %d filer, %d bytes, %d gamle fjernet", t["name"], t["method"], len(res["files"]),
                      res["bytes"], res["pruned"])
@@ -827,8 +860,16 @@ class BackupScheduler:
                 local_error = (local_error + "; " if local_error else "") + f"Historik: {exc}"
                 if not (isinstance(exc, ServiceError) and exc.status == 507):
                     log_throttle.error("backup.auto.trends", "Automatisk backup af trend-historik fejlede", exc_info=True, logger=log)
+        try:   # katastrofekopien (DRI-2): hele databasen med brugere, uden sessioner; sendes kun til mål med send_db
+            name = await asyncio.to_thread(self.backup.save_dr_copy)
+            files["db"] = self.backup.backup_dir / name
+            log_throttle.ok("backup.auto.db", log, "Automatisk katastrofekopi af databasen")
+        except Exception as exc:  # noqa: BLE001
+            local_error = (local_error + "; " if local_error else "") + f"Katastrofekopi: {exc}"
+            if not (isinstance(exc, ServiceError) and exc.status == 507):
+                log_throttle.error("backup.auto.db", "Automatisk katastrofekopi af databasen fejlede", exc_info=True, logger=log)
         try:   # en ulæselig indstillingsfil må ikke stoppe afsendelsen af en backup, der allerede er lavet
-            sysconfig.save_section(self.data_dir, STATE_SECTION, {"last_run": time.time()})
+            self._save_state(last_run=time.time())
         except Exception as exc:  # noqa: BLE001
             local_error = (local_error + "; " if local_error else "") + f"Tidspunkt for kørslen ikke gemt: {exc}"
             log.error("Tidspunktet for den automatiske backup kunne ikke gemmes: %s", exc)
@@ -836,7 +877,8 @@ class BackupScheduler:
         for t in self.targets():
             if not t["enabled"]:
                 continue
-            chosen = [p for k, p in files.items() if (k == "config" and t["send_config"]) or (k == "trends" and t["send_trends"])]
+            chosen = [p for k, p in files.items() if (k == "config" and t["send_config"]) or (k == "trends" and t["send_trends"])
+                      or (k == "db" and t.get("send_db"))]
             if chosen:
                 jobs.append(self._send(t, chosen))
         results = await asyncio.gather(*jobs) if jobs else []
@@ -913,10 +955,24 @@ class BackupScheduler:
         names = {t["id"]: t["name"] for t in self.targets() if t["enabled"]}
         return {names[i]: self.results.get(i, {}).get("error", "") for i, n in self.fails.items() if n >= FAIL_ALARM_AFTER and i in names}
 
+    def dr_status(self, now: float | None = None) -> dict[str, Any]:
+        """Katastrofekopien uden for maskinen (DRI-2), til Status: antal aktiverede mål med `send_db` og alder (s) på den bedste afsendelse.
+        Et mål, der har modtaget en kopi, tæller fra den seneste (gemt i settings.json, så den overlever en genstart); har det aldrig, tæller
+        det fra det senere af serverens start og tidspunktet, hvor katastrofekopien blev slået til — så et nyt mål ikke advarer med det
+        samme. `interval_h` er tidsplanens interval (0 = slået fra)."""
+        now = time.time() if now is None else now
+        mine = [t for t in self.targets() if t["enabled"] and t.get("send_db")]
+        since = lambda t: float(t.get("send_db_since") or 0)  # noqa: E731
+        ages = [now - max(self.last_db_success.get(t["id"]) or 0.0, since(t)) if self.last_db_success.get(t["id"])
+                else now - max(self.started, since(t)) for t in mine]
+        return {"interval_h": expected_interval_h(self.schedule()), "targets": len(mine),
+                "age_s": round(min(ages)) if ages else None}
+
     def metrics(self) -> dict[str, Any]:
         names = {t["id"]: t["name"] for t in self.targets()}
         return {"runs": dict(self.runs), "uploads": {names[i]: v for i, v in self.uploads.items() if i in names},
                 "last_success": {names[i]: v for i, v in self.last_success.items() if i in names},
+                "last_db_success": {names[i]: v for i, v in self.last_db_success.items() if i in names},
                 "failing": {names[i]: 1 if n >= FAIL_ALARM_AFTER else 0 for i, n in self.fails.items() if i in names}}
 
     def run_now(self) -> None:
