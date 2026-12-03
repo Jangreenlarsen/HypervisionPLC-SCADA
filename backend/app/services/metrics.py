@@ -211,6 +211,23 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
         x.gauge("scada_assist_warm", "LLM-hjælperens model er varmet op og klar (1)", asst.get("warm"))
         x.counter("scada_assist_warmups_total", "Opvarmninger af LLM-hjælperens model siden start", asst.get("warmups"))
         x.gauge("scada_assist_last_seconds", "Svartid for seneste kald til LLM-hjælperen", (asst.get("last_ms") or 0) / 1000)
+    tm = d.get("time") or {}
+    ts_ = d.get("time_server") or {}
+    fresh = bool(ts_.get("fresh"))
+    trk = ts_.get("tracking") or {}
+    if fresh:
+        x.gauge("scada_time_chrony_synced", "Maskinens tidsserver (chrony) er synkroniseret med en kilde", trk.get("synced"))
+        x.gauge("scada_time_chrony_stratum", "Maskinens stratum (chrony)", trk.get("stratum"))
+        x.gauge("scada_time_chrony_offset_seconds", "Maskinens uret minus tidskilden (chrony, sekunder; + = uret er foran)", trk.get("offset_s"))
+        x.gauge("scada_time_serving", "SCADA tilbyder tid til anlægsnettet (chrony har en allow-regel)", ts_.get("serving"))
+        x.gauge("scada_time_clients", "Klienter, der har hentet tid fra SCADA (chrony clients)", ts_.get("clients"))
+    clk = tm.get("clock") or {}
+    x.gauge("scada_time_synced_once", "Maskinens ur har været synkroniseret siden SCADA startede", clk.get("synced_once"))
+    plcs_t = tm.get("plcs") or []
+    x.metric("scada_plc_time_synced", "gauge", "PLC'ens ur er synkroniseret (NTP)", [({"plc": p["key"]}, p.get("synced")) for p in plcs_t])
+    x.metric("scada_plc_time_offset_seconds", "gauge", "PLC'ens ur minus SCADA'ens (sekunder; + = PLC'en er foran; opløsning ca. 1 s)",
+             [({"plc": p["key"]}, p.get("offset_s")) for p in plcs_t])
+    x.metric("scada_plc_time_checked_timestamp_seconds", "gauge", "Seneste måling af PLC'ens ur (Unix-tid)", [({"plc": p["key"]}, p.get("checked_at")) for p in plcs_t])
     x.gauge("scada_notification_queue", "Notifikationer der venter på at blive sendt", n.get("queued"))
     x.counter("scada_metrics_auth_failures_total", "Afviste forsøg på at hente /metrics (forkert eller manglende token)", auth_failures)
     return x.text()

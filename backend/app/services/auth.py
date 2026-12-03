@@ -151,7 +151,7 @@ class AuthService:
         self._ip_fails: dict[str, list[float]] = {}                 # IP → tidspunkter
         self._user_fails: dict[str, list[float]] = {}               # brugernavn (alle IP) → tidspunkter
         self._user_lock: dict[str, tuple[float, int, float]] = {}   # brugernavn → (låst til, niveau, sidste lås)
-        self._last_prune = 0.0
+        self._last_prune = float("-inf")     # (monotont ur: starter ikke ved 0)
         self._guard = threading.Lock()   # login kører i tråde (G1): tællerne opdateres under lås
         self._verify_slots = threading.BoundedSemaphore(VERIFY_CONCURRENCY)
         self._dummy_hash = hash_password(secrets.token_hex(16))
@@ -297,53 +297,54 @@ class AuthService:
         username = username.strip()
         ukey = username.lower()
         key = (ukey, ip)
-        now = time.time()
+        now = time.time()                       # vægur: kun til enheds-cookiens udløb og sessionen (gemmes i databasen)
+        mono = time.monotonic()                 # låse og tællere: et ur, der hopper (NTP, sommertid, manuel rettelse), må ikke låse op eller fra (TID-3)
         known = self._known_device(device, self.db.get_user(username), now)     # gyldig enheds-cookie for dette brugernavn
         with self._guard:
-            self._prune(now)
-            locked = self._locked_until.get(key, 0) - now
-            user_locked = 0.0 if known else self._user_lock.get(ukey, (0.0, 0, 0.0))[0] - now
-            ip_fails = self._recent(self._ip_fails, ip, IP_FAIL_WINDOW_S, now)
-            fails = self._recent(self._fails, key, FAIL_WINDOW_S, now)
-            user_fails = self._recent(self._user_fails, ukey, FAIL_WINDOW_S, now)
+            self._prune(mono)
+            locked = self._locked_until.get(key, 0) - mono
+            user_locked = 0.0 if known else self._user_lock.get(ukey, (0.0, 0, 0.0))[0] - mono
+            ip_fails = self._recent(self._ip_fails, ip, IP_FAIL_WINDOW_S, mono)
+            fails = self._recent(self._fails, key, FAIL_WINDOW_S, mono)
+            user_fails = self._recent(self._user_fails, ukey, FAIL_WINDOW_S, mono)
             if locked > 0:
                 raise ServiceError(429, f"For mange fejlede login-forsøg — prøv igen om {int(locked) + 1} s")
             if user_locked > 0:
                 raise ServiceError(429, f"For mange fejlede login-forsøg på dette brugernavn — prøv igen om {int(user_locked) + 1} s")
             if len(ip_fails) >= IP_MAX_FAILS:
-                wait = int(IP_FAIL_WINDOW_S - (now - ip_fails[0])) + 1
+                wait = int(IP_FAIL_WINDOW_S - (mono - ip_fails[0])) + 1
                 raise ServiceError(429, f"For mange fejlede login-forsøg fra denne adresse — prøv igen om {wait} s")
             if len(fails) >= MAX_FAILS or (not known and len(user_fails) >= USER_MAX_FAILS):     # (grænsen er nået af forsøg, der stadig behandles)
                 raise ServiceError(429, "For mange login-forsøg på én gang — prøv igen om lidt")
             # reservér forsøget som en fejl; det trækkes fra igen ved succes
-            self._fails.setdefault(key, []).append(now)
-            self._ip_fails.setdefault(ip, []).append(now)
+            self._fails.setdefault(key, []).append(mono)
+            self._ip_fails.setdefault(ip, []).append(mono)
             if not known:
-                self._user_fails.setdefault(ukey, []).append(now)
+                self._user_fails.setdefault(ukey, []).append(mono)
         try:
             user = self.db.get_user(username)
             # Verificér altid (også for ukendt bruger), så svartiden ikke afslører om brugeren findes.
             ok = self.verify(password, user["password_hash"] if user else self._dummy_hash)
         except BaseException:
-            self._release(key, ip, ukey, now)       # uafgjort (fx 503 optaget, databasefejl): ingen fejl at tælle
+            self._release(key, ip, ukey, mono)       # uafgjort (fx 503 optaget, databasefejl): ingen fejl at tælle
             raise
         if not user or not ok or user["disabled"]:
             with self._guard:
                 if len(self._fails.get(key, [])) >= MAX_FAILS:
-                    self._locked_until[key] = now + LOCK_S
+                    self._locked_until[key] = mono + LOCK_S
                     self._fails.pop(key, None)
                 if not known and len(self._user_fails.get(ukey, [])) >= USER_MAX_FAILS:
                     _until, level, last = self._user_lock.get(ukey, (0.0, 0, 0.0))
-                    level = level + 1 if now - last < USER_LEVEL_DECAY_S else 1
+                    level = level + 1 if mono - last < USER_LEVEL_DECAY_S else 1
                     wait_s = min(USER_LOCK_BASE_S * 2 ** (level - 1), USER_LOCK_MAX_S)
-                    self._user_lock[ukey] = (now + wait_s, level, now)
+                    self._user_lock[ukey] = (mono + wait_s, level, mono)
                     self._user_fails.pop(ukey, None)
                     log.warning("Brugernavnet '%s' er låst i %d s efter %d fejlede forsøg fra flere adresser", username[:64], wait_s, USER_MAX_FAILS)
             log.warning("Fejlet login for '%s' fra %s", username[:64], ip)
             if user and ok and user["disabled"]:
                 raise ServiceError(403, "Brugeren er deaktiveret")
             raise ServiceError(401, "Forkert brugernavn eller adgangskode")
-        self._release(key, ip, ukey, now)
+        self._release(key, ip, ukey, mono)
         with self._guard:
             self._fails.pop(key, None)
             self._user_fails.pop(ukey, None)

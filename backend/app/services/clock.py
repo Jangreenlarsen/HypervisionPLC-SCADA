@@ -43,12 +43,18 @@ def install_floor() -> float:
 
 
 class Clock:
-    def __init__(self, floor: float | None = None, grace_s: float = GRACE_S):
+    def __init__(self, floor: float | None = None, grace_s: float = GRACE_S, quiet: bool = False):
         self.floor = install_floor() if floor is None else floor
         self.grace_s = grace_s
         self._t0 = time.monotonic()
         self._synced_once = False
         self._last_state = ""
+        self.quiet = quiet          # tid-siden (TimeService) kun aflæser: ugeprogrammer og trends logger allerede tilstandsskift
+
+    @property
+    def synced_once(self) -> bool:
+        """Har uret været synkroniseret siden tjenesten startede? (Status: et senere tab regnes ikke som 'ikke synkroniseret'.)"""
+        return self._synced_once
 
     def state(self) -> str:
         """invalid | waiting | unsynced | synced | unknown. Kan starte timedatectl (højst hvert 60. s): kald i en tråd."""
@@ -67,7 +73,8 @@ class Clock:
             else:
                 st = "unsynced"
         if st != self._last_state:
-            self._log(st)
+            if not self.quiet:
+                self._log(st)
             self._last_state = st
         return st
 

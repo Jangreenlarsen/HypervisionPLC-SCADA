@@ -1,0 +1,15 @@
+[Unit]
+Description=Anvend en tidsændring (chrony, tidszone) fra HypervisionPLC SCADA (root)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/hypervisionplc-scada/apply-time.sh
+# Genstart af chrony og systemd's tidszone: normalt få sekunder
+TimeoutStartSec=300
+# Hærdning: kun det scriptet skal bruge er skrivbart (systemctl og timedatectl taler med systemd over D-Bus)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# /etc/chrony: drop-in og confdir-linjen i chrony.conf. /run/chrony: chronyc's klient-socket
+ReadWritePaths=-/var/lib/hypervisionplc-scada-net -/var/lib/hypervisionplc-scada/config -/etc/chrony -/run/chrony

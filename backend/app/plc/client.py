@@ -17,6 +17,7 @@ import asyncio
 import logging
 import math
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -125,6 +126,7 @@ class PlcClient:
         params: dict[str, Any] | None = None,
         accept: tuple[int, ...] = (),
         urgent: bool = False,
+        timing: dict[str, float] | None = None,
     ) -> Any:
         """Udfør et autentificeret kald og returnér den parsede JSON-body. Statuskoder i `accept`
         returnerer også body'en (fx /api/ext-skrivning, hvor 502/504 bærer slavens resultat).
@@ -133,13 +135,13 @@ class PlcClient:
         async with self._lock:
             if self._token is None:
                 await self._login_locked()
-            resp = await self._send(method, path, json=json, params=params, urgent=urgent)
+            resp = await self._send(method, path, json=json, params=params, urgent=urgent, timing=timing)
             if resp.status_code == 401:
                 # Token udløbet/revokeret (fx efter en ACL-ændring på PLC'en): ét nyt login.
                 log.info("PLC %s afviste token (401) — logger ind igen", self.name)
                 self._token = None
                 await self._login_locked()
-                resp = await self._send(method, path, json=json, params=params, urgent=urgent)
+                resp = await self._send(method, path, json=json, params=params, urgent=urgent, timing=timing)
             if resp.status_code in accept:
                 body, _ = _parse(resp)
                 if isinstance(body, dict):
@@ -175,6 +177,7 @@ class PlcClient:
         auth: tuple[str, str] | None = None,
         use_token: bool = True,
         urgent: bool = False,
+        timing: dict[str, float] | None = None,
     ) -> httpx.Response:
         wait = self._backoff_until - time.monotonic()
         if wait > 0 and not urgent:
@@ -185,7 +188,12 @@ class PlcClient:
             headers["Authorization"] = f"Bearer {self._token}"
         try:
             self.request_count += 1
-            return await self._http.request(method, path, json=json, params=params, auth=auth, headers=headers)
+            if timing is not None:
+                timing["sent"] = time.time()       # vægur lige før selve kaldet (efter rate-budget og evt. login)
+            resp = await self._http.request(method, path, json=json, params=params, auth=auth, headers=headers)
+            if timing is not None:
+                timing["received"] = time.time()
+            return resp
         except httpx.ConnectTimeout as exc:
             raise PlcUnreachable(f"PLC'en svarede ikke inden for tidsgrænsen ({self.base_url})", connect=True) from exc
         except httpx.ConnectError as exc:
@@ -338,6 +346,77 @@ class PlcClient:
         if not isinstance(body, dict):
             raise PlcApiError("Uventet svar fra PLC på /api/events/status")
         return body
+
+    async def get_ntp(self) -> NtpStatus:
+        """PLC'ens tidskilde og -status (GET /api/ntp, B.12)."""
+        timing: dict[str, float] = {}      # tiden omkring selve HTTP-kaldet: ikke ventetiden på låsen, rate-budgettet eller et login
+        body = await self.request("GET", "/api/ntp", timing=timing)
+        now = time.time()
+        return parse_ntp(body, timing.get("sent", now), timing.get("received", now))
+
+    async def set_ntp(self, *, enabled: bool, server: str, timezone: str, sync_interval_min: int) -> Any:
+        """Sæt PLC'ens tidskilde (POST /api/ntp, CHECK_AUTH_WRITE). Anvendes straks på PLC'en, men gemmes først varigt ved `save_config`.
+        Alle fire felter sendes altid (PLC'en tolker et manglende tekstfelt som en tom pointer). Længder og interval kontrolleres her,
+        fordi PLC'en afkorter stille ved for lange tekster."""
+        for label, text in (("NTP-server", server), ("Tidszone", timezone)):
+            if not isinstance(text, str) or not text.strip() or len(text) > NTP_TEXT_MAX or any(ord(c) < 32 for c in text):
+                raise ValueError(f"{label}: skal være 1-{NTP_TEXT_MAX} tegn")
+        if isinstance(sync_interval_min, bool) or not isinstance(sync_interval_min, int) or not 1 <= sync_interval_min <= 1440:
+            raise ValueError("Synkroniseringsinterval: 1-1440 minutter")
+        return await self.request("POST", "/api/ntp", json={"enabled": bool(enabled), "server": server, "timezone": timezone,
+                                                             "sync_interval_min": sync_interval_min})
+
+    async def save_config(self) -> Any:
+        """Gem PLC'ens hele konfiguration varigt (POST /api/system/save) — også andre ændringer, der kun ligger i PLC'ens RAM."""
+        return await self.request("POST", "/api/system/save", json={})
+
+
+NTP_TEXT_MAX = 47   # PLC'ens NTP-server og tidszone er 48 tegn inkl. afslutning (NTP_SERVER_MAX_LEN / NTP_TZ_MAX_LEN)
+
+
+@dataclass(frozen=True)
+class NtpStatus:
+    """PLC'ens tidsopsætning og -status (GET /api/ntp). `epoch` er Unix-tid (UTC, hele sekunder), kun når PLC'en er synkroniseret.
+    `sent_at`/`received_at`: SCADA's vægur lige før og efter kaldet — afvigelsen regnes ud fra midtpunktet (svartiden trækkes fra)."""
+    enabled: bool
+    server: str
+    timezone: str
+    sync_interval_min: int | None
+    synced: bool
+    sync_count: int | None
+    error_count: int | None
+    epoch: int | None
+    last_sync_age_ms: int | None
+    local_time: str
+    sent_at: float
+    received_at: float
+
+    def config(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, "server": self.server, "timezone": self.timezone,
+                "sync_interval_min": self.sync_interval_min}
+
+
+def _int_or_none(value: Any) -> int | None:
+    """Et endeligt heltal (også 0), ellers None — aldrig ren truthiness (0 er en lovlig værdi)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(value)
+
+
+def parse_ntp(body: Any, sent_at: float, received_at: float) -> NtpStatus:
+    """GET /api/ntp-svaret → NtpStatus. Et svar uden de to grundfelter afvises (PlcApiError) i stedet for at give gæt."""
+    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool) or not isinstance(body.get("synced"), bool):
+        raise PlcApiError("Uventet svar fra PLC på /api/ntp: mangler 'enabled' og 'synced'")
+    synced = body["synced"]
+    epoch = _int_or_none(body.get("epoch")) if synced else None
+    if epoch is not None and epoch <= 0:
+        epoch = None      # 0 = ikke synkroniseret (PLC'ens egen konvention)
+    return NtpStatus(
+        enabled=body["enabled"], server=str(body.get("server") or ""), timezone=str(body.get("timezone") or ""),
+        sync_interval_min=_int_or_none(body.get("sync_interval_min")), synced=synced,
+        sync_count=_int_or_none(body.get("sync_count")), error_count=_int_or_none(body.get("error_count")),
+        epoch=epoch, last_sync_age_ms=_int_or_none(body.get("last_sync_age_ms")) if synced else None,
+        local_time=str(body.get("local_time") or ""), sent_at=sent_at, received_at=received_at)
 
 
 EXT_MAX = 16  # højst 16 registre pr. /api/ext-kald

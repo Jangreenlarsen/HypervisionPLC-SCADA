@@ -168,7 +168,24 @@
       <div class="card"><div class="muted small">Ur (NTP)</div>
         {#if health.host.time_sync === true}<strong>synkroniseret</strong>
         {:else if health.host.time_sync === false}<strong class="bad">ikke synkroniseret</strong><div class="muted small">tider i alarmer og trends kan være forkerte</div>
-        {:else}<strong>—</strong><div class="muted small">kan ikke aflæses</div>{/if}</div>
+        {:else}<strong>—</strong><div class="muted small">kan ikke aflæses</div>{/if}
+        {#if health.time_server?.fresh && health.time_server.tracking}
+          <div class="muted small">{health.time_server.tracking.local ? 'eget ur (nødkilde)' : `kilde ${health.time_server.tracking.ref || '—'}`}, stratum {health.time_server.tracking.stratum ?? '—'}</div>
+        {/if}
+        {#if health.time}<div class="muted small">{health.time.clock.synced_once ? 'har været synkroniseret siden start' : 'endnu ikke synkroniseret siden start'}</div>{/if}</div>
+      {#if health.time_server?.fresh && health.time_server.chrony_installed}
+        <div class="card"><div class="muted small">Tidsserver (chrony)</div>
+          <strong class:bad={!health.time_server.chrony_active}>{health.time_server.chrony_active ? (health.time_server.serving ? 'tilbyder tid' : 'kører') : 'kører ikke'}</strong>
+          {#if health.time_server.serving}<div class="muted small">{health.time_server.clients ?? '—'} klient{health.time_server.clients === 1 ? '' : 'er'}</div>{/if}</div>
+      {/if}
+      {#if health.time && health.time.plcs.some((p) => p.ntp_enabled)}
+        {@const tp = health.time.plcs.filter((p) => p.ntp_enabled)}
+        {@const off = tp.filter((p) => p.synced === false).length}
+        {@const worst = Math.max(0, ...tp.map((p) => Math.abs(p.offset_s ?? 0)))}
+        <div class="card"><div class="muted small">PLC'ernes ur</div>
+          <strong class:bad={off > 0}>{tp.length - off} af {tp.length} synkroniseret</strong>
+          <div class="muted small">største afvigelse {worst.toFixed(0)} s — se System › Konfiguration › Tid</div></div>
+      {/if}
       <div class="card"><div class="muted small">Strøm og varme (Pi)</div>
         {#if health.host.throttled === null}<strong>—</strong><div class="muted small">kun på en Raspberry Pi</div>
         {:else if health.host.throttled.now.length}<strong class="bad">{health.host.throttled.now.join(', ')}</strong>

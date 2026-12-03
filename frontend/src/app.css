@@ -186,3 +186,6 @@ text.hv-nav-badge-active, text.hv-nav-badge-unack { fill: #fff; }
 .frows { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: .4rem .75rem; align-items: start; }
 .frows > .fl { font-size: .85rem; color: var(--muted); padding-top: .4rem; }
 .frows > .fc { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; min-width: 0; }
+
+/* Et flueben/radio i en flex-etiket (label.check) må aldrig klemmes sammen af en lang tekst (set i System › Konfiguration › Tid) */
+label.check > input[type="checkbox"], label.check > input[type="radio"] { flex: none; }

@@ -24,8 +24,9 @@ log = logging.getLogger(__name__)
 
 # Problemer der kun står på Status-siden: "siden opstart" varer til genstart og ville give en alarm, der aldrig ophører.
 # `dr_backup` (DRI-2: ingen katastrofekopi uden for maskinen) er en opsætningsråd til administratoren, ikke en driftsalarm til betjeningen.
-# Det samme gælder `restarts` og `units_failed` (DRI-8: varer til næste manuelle start/nulstilling af enheden) og `env` (DRI-9: tastefejl i miljøfilen).
-NO_ALARM_CODES = frozenset({"plc", "power_past", "dr_backup", "restarts", "units_failed", "env"})
+# Det samme gælder `restarts` og `units_failed` (DRI-8: varer til næste manuelle start/nulstilling af enheden) og `env` (DRI-9: tastefejl i miljøfilen),
+# `tz` (maskinens tidszone ≠ SCADA'ens) og `chrony` (tidsserveren mangler/kører ikke: opsætning, ikke drift — PLC'ernes ur har egne alarmer).
+NO_ALARM_CODES = frozenset({"plc", "power_past", "dr_backup", "restarts", "units_failed", "env", "tz", "chrony"})
 
 
 class HealthAlarms:

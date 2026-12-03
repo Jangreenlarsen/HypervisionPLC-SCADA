@@ -29,7 +29,7 @@ KNOWN: dict[str, str] = {
     "SCADA_ADMIN_PASSWORD": "str", "SCADA_BACKUP_HOURS": "float", "SCADA_BACKUP_KEEP": "int+", "SCADA_TREND_BACKUP_KEEP": "int+",
     "SCADA_ALARM_TICK_S": "float", "SCADA_SYMBOL_TICK_S": "float", "SCADA_ALARM_COMM_DELAY_S": "float", "SCADA_HEALTH_ALARMS": "bool",
     "SCADA_HEALTH_ALARM_SAMPLE_S": "float", "SCADA_HEALTH_ALARM_WARMUP_S": "float", "SCADA_TREND_DAYS": "float",
-    "SCADA_TREND_FLUSH_S": "float", "SCADA_ENERGY_DAYS": "float", "SCADA_NET_STATE_DIR": "path", "SCADA_UPDATE_STATE_DIR": "path",
+    "SCADA_TREND_FLUSH_S": "float", "SCADA_ENERGY_DAYS": "float", "SCADA_TIME_PLC_S": "float", "SCADA_NET_STATE_DIR": "path", "SCADA_UPDATE_STATE_DIR": "path",
     "SCADA_KEYS_DIR": "path", "SCADA_LLM_PORT": "port", "SCADA_TRUSTED_PROXIES": "str", "SCADA_TZ": "tz",
     # værktøj og udvikling (scada-tool, test) — kan stå i miljøet uden at være en fejl
     "SCADA_APP_DIR": "path", "SCADA_RELEASES_DIR": "path", "SCADA_OTA_HELPER": "str", "SCADA_KEYS_TRUSTED": "str",

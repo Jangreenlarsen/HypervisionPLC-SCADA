@@ -2,6 +2,17 @@
 
 ---
 
+## v6.39.1 — 2026-12-03 — Tid-siden kan gemme
+
+- Opsætningen på System › Konfiguration › Tid kunne ikke gemmes på Debian (systemets sikkerhedsprofil for chrony afviste kontrollen). Rettet.
+
+## v6.39.0 — 2026-12-03 — Tid: SCADA som tidsserver for anlægget
+
+- **Ny side: System › Konfiguration › Tid.** Angiv anlæggets tidsservere (eller brug standarden), og vælg om SCADA skal levere tid til PLC-nettet. Siden viser om uret er synkroniseret, kilden og afvigelsen.
+- **SCADA kan være tidsserver for PLC'erne** — også på et isoleret anlæg (nødkilde, som du selv skal slå til). Knappen **Brug SCADA som tidsserver** sætter PLC'ernes NTP-opsætning (kun admin, med bekræftelse, audit og *Sæt tilbage*).
+- **PLC'ernes ur overvåges**: der kommer en alarm, hvis en PLC's ur ikke er synkroniseret eller afviger mere end 5 sekunder.
+- Maskinen bruger nu **chrony** i stedet for systemd-timesyncd (installeres ved opdateringen). En egen tidsserver fra timesyncd overføres. Har maskinen en firewall, skal UDP 123 åbnes for PLC-nettet.
+
 ## v6.38.1 — 2026-12-03 — Hurtigere start, tegninger der opdaterer sig selv, sikrere drift
 
 - **Siden starter hurtigere**: browseren henter kun de sider, der bruges (driftpanelet kun Overview, Alarmer og Trends).
