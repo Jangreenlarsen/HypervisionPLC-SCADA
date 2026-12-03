@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // Symbol-guiden (symbolstandarden, fase 6): 6 trin til én konfiguration pr. symbol.
   // Valideringen er serverens (POST …/preview, kaldt løbende) — guiden viser fejl pr. trin og skriveplanen.
   // Reference for opførsel: docs/prototyper/symbolguide.html · teknik: docs/SYMBOLSTANDARD_IMPLEMENTERING.md afsnit 8.
@@ -8,7 +9,7 @@
   import { textFor } from './animate';
   import { expressionError } from './expression';
   import { pasteReport, type CopyResponse } from './symbolCopy';
-  import { LiveClient } from './live';
+  import { LiveHandle } from './liveHub';
   import { postStream } from './assist';
   import { assist } from './assistStore.svelte';
   import SymbolCopy from './SymbolCopy.svelte';
@@ -128,9 +129,8 @@ import { AVERAGE_CHOICES } from './trendData';
   const palette = $derived(mergePalette([paramColors(cfg.anims), drawnOwn, drawnAll]));
   let memberOf = $state<SymbolGroup[] | null>(null);   // grupperne symbolet er medlem af (null = ikke hentet endnu)
   onMount(() => {
-    fetch(`/api/drawings/${encodeURIComponent(drawingId)}/svg`, { credentials: 'same-origin' })
-      .then((r) => (r.ok ? r.text() : ''))
-      .then((svg) => { drawingSvg = svg; drawnOwn = svgColors(svg, element); drawnAll = svgColors(svg); })
+    get<string>(`/api/drawings/${encodeURIComponent(drawingId)}/svg`)   // api(): fælles fejl- og 401-håndtering (UI-3)
+      .then((text) => { const svg = typeof text === 'string' ? text : ''; drawingSvg = svg; drawnOwn = svgColors(svg, element); drawnAll = svgColors(svg); })
       .catch((e) => console.error('Tegningens farver kunne ikke hentes:', e));
     listGroups(drawingId)
       .then((all) => (memberOf = groupsOf(all, element)))
@@ -209,7 +209,7 @@ import { AVERAGE_CHOICES } from './trendData';
   });
 
   // ---------------------------------------------------------------- live-værdier (trin 6)
-  const live = new LiveClient((changes) => { liveVals = { ...liveVals, ...changes }; });
+  const live = new LiveHandle((changes) => { liveVals = { ...liveVals, ...changes }; });
   const usedTags = $derived([...new Set([
     ...cfg.signals.flatMap((s) => [s.tag, s.fb]), cfg.fault, ...cfg.anims.map((a) => a.src), ...cfg.anims.map((a) => a.params.dir_tag ?? ''),
     ...cfg.logic.flatMap((b) => b.inputs.map((i) => i.src)), ...(cfg.chart?.tags ?? []),
@@ -692,7 +692,7 @@ import { AVERAGE_CHOICES } from './trendData';
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={() => !saving && !copyOpen && close()}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel guide" role="dialog" aria-modal="true" aria-label="Opsæt symbol {name}" tabindex="-1" onclick={(e) => e.stopPropagation()}
+  <div class="panel guide" role="dialog" aria-modal="true" use:trapFocus aria-label="Opsæt symbol {name}" tabindex="-1" onclick={(e) => e.stopPropagation()}
     style="transform: translate({dx}px, {dy}px)">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <header class="row head" title="Træk i overskriften for at flytte dialogen" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragEnd}>
@@ -721,13 +721,13 @@ import { AVERAGE_CHOICES } from './trendData';
     {#if groupInfo || groupProblems.length}
       <div class="small group-res">
         {#if groupInfo}<p>{groupInfo}</p>{/if}
-        {#if groupProblems.length}<div class="error"><strong>Ikke alt kunne overføres</strong> — de øvrige har fået opsætningen:<ul>{#each groupProblems as m}<li>{m}</li>{/each}</ul></div>{/if}
+        {#if groupProblems.length}<div class="error" role="alert"><strong>Ikke alt kunne overføres</strong> — de øvrige har fået opsætningen:<ul>{#each groupProblems as m}<li>{m}</li>{/each}</ul></div>{/if}
       </div>
     {/if}
     {#if loading}
       <p class="muted">Henter…</p>
     {:else if !symbol}
-      <p class="error">{loadError}</p>
+      <p class="error" role="alert">{loadError}</p>
     {:else}
       <nav class="steps" aria-label="Trin">
         {#each STEPS as s, k}
@@ -839,7 +839,7 @@ import { AVERAGE_CHOICES } from './trendData';
                         {#each typeStates as st (st.name)}<option value={st.name}>{st.name}</option>{/each}
                       </select></td>
                       <td><input class="lbl" maxlength="20" bind:value={p.label} aria-label="Position {j + 1}: navn på tegningen" /></td>
-                      <td class="small muted">{#if unknownState(p.state)}<span class="error">Typen har ikke længere tilstanden "{p.state}" — vælg en anden.</span>{:else}{stateMeaning(p.state)}{/if}</td>
+                      <td class="small muted">{#if unknownState(p.state)}<span class="error" role="alert">Typen har ikke længere tilstanden "{p.state}" — vælg en anden.</span>{:else}{stateMeaning(p.state)}{/if}</td>
                       <td><button class="small" onclick={() => removePosition(j)} disabled={n <= 2} aria-label="Fjern position {j + 1}">✕</button></td></tr>
                   {/each}
                 </tbody>
@@ -1309,7 +1309,7 @@ import { AVERAGE_CHOICES } from './trendData';
           {#if preview?.warnings.length}<ul class="warnings small">{#each preview.warnings as w}<li>{w}</li>{/each}</ul>{/if}
         {/if}
         {#if previewError}<p class="small error">Kontrol fejlede: {previewError}</p>{/if}
-        {#if error}<p class="error">{error}</p>{/if}
+        {#if error}<p class="error" role="alert">{error}</p>{/if}
       </div>
 
       <footer class="row">

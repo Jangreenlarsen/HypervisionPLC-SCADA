@@ -4,7 +4,7 @@
   import { get, post, type Alarm, type AlarmSummary, type ShelvedAlarm } from '../lib/api';
   import ShelveDialog from '../lib/ShelveDialog.svelte';
   import { canShelve, remainingNow, remainingText } from '../lib/shelf';
-  import { LiveClient } from '../lib/live';
+  import { LiveHandle } from '../lib/liveHub';
   import { askAssist, assist } from '../lib/assistStore.svelte';
   import { defaultSystem, inSystem, NO_SYSTEM, systemsOf, type AlarmSystem } from '../lib/alarmSystems';
   import { lastDrawing } from '../lib/backToDrawing';
@@ -60,7 +60,7 @@
   // UI-1: alarmlisten kommer via live-forbindelsen — er den tabt, er listen forældet og skal se sådan ud
   let connected = $state(false);
   let staleSince = $state<number | null>(null);
-  const live = new LiveClient(() => {}, (_p, c) => { connected = c; staleSince = live.staleSince; });
+  const live = new LiveHandle(() => {}, (_p, c) => { connected = c; staleSince = live.staleSince; });
   const stale = $derived(!connected && staleSince !== null);
   live.onAlarms = (s, a) => {
     summary = s;
@@ -199,8 +199,8 @@
   });
 </script>
 
-{#if error}<div class="error">{error}</div>{/if}
-{#if shelvedError}<div class="error">Udsatte alarmer kunne ikke hentes: {shelvedError}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
+{#if shelvedError}<div class="error" role="alert">Udsatte alarmer kunne ikke hentes: {shelvedError}</div>{/if}
 
 <section class="panel">
   <div class="row" style="justify-content: space-between">

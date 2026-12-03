@@ -339,6 +339,45 @@ _WRITE = re.compile(r'^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE
                     re.I)
 
 
+class SchemaTooNew(Exception):
+    """Databasen er fra en NYERE version end koden (nedgraderingsværn, DRI-9): intet skrives, og tjenesten starter ikke."""
+
+
+def read_schema_version(path: Path) -> int | None:
+    """`schema_version` i en SQLite-fil — kun læsning, rører hverken skema eller -wal. None: filen findes ikke, har ingen meta-tabel
+    eller en værdi, der ikke kan læses som helt tal."""
+    if not path.is_file():
+        return None
+    con = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=10)
+    try:
+        row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    except sqlite3.DatabaseError as exc:
+        # kun "ingen meta-tabel" (ny/fremmed fil) og en ødelagt fil ("file is not a database", "malformed") er "ukendt": Database() afgør
+        # resten og giver den kendte besked. En LÅST database ("database is locked") må ikke læses som "ingen version" — den kastes.
+        if any(t in str(exc).lower() for t in ("no such table", "not a database", "malformed")):
+            return None
+        raise
+    finally:
+        con.close()
+    try:
+        return int(row[0]) if row else None
+    except (TypeError, ValueError):
+        return None
+
+
+def check_schema_not_newer(path: Path) -> None:
+    """Kaster SchemaTooNew, hvis databasen er skrevet af en nyere version, end denne kode kender (SCHEMA_VERSION)."""
+    found = read_schema_version(path)
+    if found is not None and found > SCHEMA_VERSION:
+        raise SchemaTooNew(schema_too_new_text(path, found))
+
+
+def schema_too_new_text(path: Path, found: int) -> str:
+    return (f"Databasen {path} er fra en NYERE version af SCADA (schema_version {found}; denne version kender højst {SCHEMA_VERSION}) — "
+            "den er ikke rørt. Installér den nyere version igen, eller gå tilbage: 'scada-tool update rollback' gendanner også databasen fra "
+            "før opdateringen; en ældre backup gendannes med 'scada-tool backup restore'.")
+
+
 def quick_check(path: Path) -> str:
     """`PRAGMA quick_check` på databasefilen med en egen læseforbindelse (DRI-1) — blokerer ikke tjenestens forbindelse (WAL: læsere
     venter ikke på skrivere). → "ok", eller SQLites beskrivelse af skaden (højst de første 5 linjer). Kaster sqlite3.Error/OSError."""
@@ -395,6 +434,7 @@ class Database:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._path = path
+        check_schema_not_newer(path)          # FØR noget skrives: en nyere databases schema_version må aldrig sænkes af `_migrate`
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         # SQLites lower() kender kun ASCII — søgning i alarmhistorikken skal også ramme æøå

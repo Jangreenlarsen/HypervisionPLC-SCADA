@@ -20,6 +20,9 @@ WorkingDirectory=/opt/hypervisionplc-scada/backend
 EnvironmentFile=/etc/hypervisionplc-scada.env
 ExecStart=/opt/hypervisionplc-scada/venv/bin/python -m app
 Restart=always
+# Exit 78 (EX_CONFIG): miljøfilen er ugyldig, eller databasen er fra en nyere version (app/envcheck.py, DRI-9). At prøve igen hjælper ikke;
+# tjenesten står som 'failed' med en klar besked i journalen (scada-tool check), indtil fejlen er rettet og tjenesten startes.
+RestartPreventExitStatus=78
 RestartSec=3
 RestartSteps=5
 RestartMaxDelaySec=60

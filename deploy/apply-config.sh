@@ -15,7 +15,11 @@
 # genstarter maskinen, mens der ventes, er den varige profil urørt → den gamle opsætning vender tilbage af sig selv;
 # ExecStopPost kører desuden `--recover`.
 #
-# Til test kan kommandoer og mapper overstyres: NMCLI, HOSTNAMECTL, DATA, STATE, TIMEOUT_CMD, RUNNM.
+# KONTROL FØR BEKRÆFTELSE (DRI-10): efter at ændringen er anvendt, og før der ventes på bekræftelsen, tjekkes det NYE netværk — ligger
+# gatewayen i subnettet, svarer den på ARP, og kan PLC'erne nås (kun en TCP-forbindelse, ingen data)? Resultatet skrives til
+# <state>/netcheck.json og vises i web-siden; ved en fejl kræver bekræftelsen et aktivt valg. Selve tilbagerulningen (fristen) er uændret.
+#
+# Til test kan kommandoer og mapper overstyres: NMCLI, HOSTNAMECTL, DATA, STATE, TIMEOUT_CMD, RUNNM, IPCMD, PY3.
 # Efter en bekræftet ændring skrives <state>/watchdog.conf til DHCP-vagten (deploy/net-watchdog.sh).
 set -u
 set -f   # ingen glob-udvidelse af uquotede variabler
@@ -57,6 +61,11 @@ if [ "${IFRUN+set}" != set ]; then
     if command -v systemd-run >/dev/null 2>&1; then IFRUN="systemd-run --quiet --wait --collect --pipe -p KillMode=process"; else IFRUN=""; fi
 fi
 NEWFILE=$W/interfaces.new
+IPCMD=${IPCMD:-ip}
+PY3=${PY3:-python3}
+NETCHECK=$W/netcheck.json
+NETCHECK_WAIT=${NETCHECK_WAIT:-1}     # sekunder efter ARP-forsøget, før naboskabstabellen læses (test: 0)
+ROUTE_WAIT=${ROUTE_WAIT:-5}           # sekunder, der ventes på en DHCP-gateway (test: 0)
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 nm() { $TIMEOUT_CMD "$NM_T" $NMCLI "$@"; }
@@ -218,6 +227,81 @@ finalize_if() {
     return 0
 }
 
+# Er IPv4-adressen $1 i samme subnet som $2/$3? (awk regner i 64 bit, så 2^32 er eksakt)
+in_subnet() {
+    awk -v a="$1" -v b="$2" -v p="$3" '
+        function toint(s,   o) { split(s, o, "."); return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4] }
+        BEGIN { m = 2 ^ (32 - p); exit (int(toint(a) / m) == int(toint(b) / m)) ? 0 : 1 }'
+}
+
+# Svarer gatewayen $1 på ARP? Et UDP-"pip" får kernen til at slå adressen op med ARP, og svaret ses i naboskabstabellen (en post med
+# lladdr = der kom et ARP-svar). Ping bruges ikke: ICMP kan være spærret, selv om gatewayen svarer på ARP. arping bruges ikke:
+# de to programmer med det navn (iputils, Habets) har uforenelige flag.
+arp_probe() {
+    $IPCMD -4 neigh del "$1" dev "$IFACE" >/dev/null 2>&1
+    $TIMEOUT_CMD 4 $PY3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(1)
+s.connect((sys.argv[1], 9))
+s.send(b"x")' "$1" >/dev/null 2>&1
+    [ "$NETCHECK_WAIT" -gt 0 ] && sleep "$NETCHECK_WAIT"
+    $IPCMD -4 neigh show "$1" dev "$IFACE" 2>/dev/null | grep -Eq 'lladdr [0-9A-Fa-f:]{17}'
+}
+
+# Kan en TCP-forbindelse til vært:port oprettes (3 s)? Kun forbindelsen, ingen data sendes.
+tcp_probe() {
+    $TIMEOUT_CMD 5 $PY3 -c 'import socket, sys
+socket.create_connection((sys.argv[1], int(sys.argv[2])), 3).close()' "${1%:*}" "${1##*:}" >/dev/null 2>&1
+}
+
+# Kontrollen før bekræftelse → $NETCHECK (JSON; kun værdier der er valideret eller er faste ord)
+preflight() {
+    rm -f "$NETCHECK"
+    status applying "Kontrollerer gateway og PLC'er på det nye netværk"
+    gw=$GATEWAY; gwsrc=request
+    if [ "$MODE" = static ] && [ -z "$gw" ]; then gwsrc=none; fi
+    if [ -z "$gw" ] && [ "$gwsrc" != none ]; then
+        gwsrc=dhcp; waited=0
+        while :; do
+            gw=$($IPCMD -4 route show default dev "$IFACE" 2>/dev/null | awk '/^default/ { for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }')
+            if [ -n "$gw" ] || [ "$waited" -ge "$ROUTE_WAIT" ]; then break; fi
+            sleep 1; waited=$((waited + 1))
+        done
+        is_ipv4 "$gw" || { gw=; gwsrc=none; }
+    fi
+    insub=skipped
+    if [ "$gwsrc" = request ] && [ -n "$IP" ]; then
+        if in_subnet "$gw" "$IP" "$PREFIX"; then insub=ok; else insub=fail; fi
+    fi
+    arp=skipped
+    if [ -n "$gw" ]; then
+        if arp_probe "$gw"; then arp=ok; else arp=fail; fi
+    fi
+    # PLC'erne tjekkes samtidig (hver højst 5 s), så en række døde PLC'er ikke trækker kontrollen i langdrag
+    plcjson=""; plcok=1
+    pfdir=$W/preflight.$$
+    rm -rf "$pfdir"; mkdir -p "$pfdir"
+    i=0
+    for ep in $PLC_LIST; do
+        i=$((i + 1))
+        ( tcp_probe "$ep" && : > "$pfdir/$i.ok" ) &
+    done
+    wait
+    i=0
+    for ep in $PLC_LIST; do
+        i=$((i + 1))
+        if [ -e "$pfdir/$i.ok" ]; then r=true; else r=false; plcok=0; fi
+        plcjson="${plcjson:+$plcjson,}{\"endpoint\":\"$ep\",\"ok\":$r}"
+    done
+    rm -rf "$pfdir"
+    allok=true
+    if [ "$arp" = fail ] || [ "$insub" = fail ] || [ "$plcok" = 0 ]; then allok=false; fi
+    printf '{"ts":%s,"iface":"%s","gateway":"%s","gateway_source":"%s","in_subnet":"%s","arp":"%s","plcs":[%s],"ok":%s}\n' \
+        "$(date +%s)" "$IFACE" "$gw" "$gwsrc" "$insub" "$arp" "$plcjson" "$allok" > "$NETCHECK.tmp" \
+        && chmod 0644 "$NETCHECK.tmp" && mv "$NETCHECK.tmp" "$NETCHECK"
+    log "Kontrol før bekræftelse: gateway=${gw:-ingen} ($gwsrc) subnet=$insub arp=$arp plcs=$([ "$plcok" = 1 ] && echo ok || echo FEJL) → ok=$allok"
+}
+
 # ---------------------------------------------------------------- --recover (ExecStopPost): scriptet døde midt i en ændring
 if [ "${1:-}" = "--recover" ]; then
     state=$(sed -n 's/.*"state": *"\([a-z_]*\)".*/\1/p' "$STATUS" 2>/dev/null | head -n 1)
@@ -259,8 +343,17 @@ field() { sed -n "s/^$1=//p" "$WORKREQ" | head -n 1; }
 BY=$(field BY | tr -cd 'A-Za-z0-9_.@-' | cut -c1-64); BY=${BY:-ukendt}
 CONFIRM_S=$(field CONFIRM_S)
 FALLBACK_AFTER=$(field FALLBACK_AFTER); IFACE=$(field IFACE); MODE=$(field MODE); IP=$(field IP); PREFIX=$(field PREFIX)
-GATEWAY=$(field GATEWAY); DNS=$(field DNS); HOSTNAME_NEW=$(field HOSTNAME)
-rm -f "$WORKREQ" "$CONFIRM" "$REVERT"
+GATEWAY=$(field GATEWAY); DNS=$(field DNS); HOSTNAME_NEW=$(field HOSTNAME); PLCS_RAW=$(field PLCS)
+rm -f "$WORKREQ" "$CONFIRM" "$REVERT" "$NETCHECK"
+# PLC'erne, der skal kunne nås (vært:port, højst 10): ugyldige poster springes over — intet fra anmodningen når et shell
+PLC_LIST=""; n=0
+for ep in $(printf '%s' "$PLCS_RAW" | tr ',' ' '); do
+    printf '%s' "$ep" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$' || continue
+    port=${ep##*:}
+    { [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; } || continue
+    n=$((n + 1)); [ "$n" -le 10 ] || break
+    PLC_LIST="${PLC_LIST:+$PLC_LIST }$ep"
+done
 
 # ---------------------------------------------------------------- validering
 is_ipv4() {
@@ -279,7 +372,10 @@ if [ "$MODE" != dhcp ]; then
     is_ipv4 "$IP" || fail "Ugyldig IP-adresse"
     printf '%s' "$PREFIX" | grep -Eq '^[1-9][0-9]?$' || fail "Ugyldigt subnet"
     [ "$PREFIX" -ge 8 ] && [ "$PREFIX" -le 30 ] || fail "Subnet-præfikset skal være mellem 8 og 30"
-    if [ -n "$GATEWAY" ]; then is_ipv4 "$GATEWAY" || fail "Ugyldig gateway"; fi
+    if [ -n "$GATEWAY" ]; then
+        is_ipv4 "$GATEWAY" || fail "Ugyldig gateway"
+        in_subnet "$GATEWAY" "$IP" "$PREFIX" || fail "Gatewayen $GATEWAY ligger ikke i subnettet $IP/$PREFIX — maskinen kunne ikke nå den"
+    fi
 fi
 if [ -n "$DNS" ]; then
     for d in $(printf '%s' "$DNS" | tr ',' ' '); do is_ipv4 "$d" || fail "Ugyldig DNS-adresse"; done
@@ -308,6 +404,7 @@ if [ "$BACKEND" = ifupdown ]; then
         restore_if; status failed "Netkortet kunne ikke komme op med den nye opsætning — den gamle er gendannet"; exit 1
     fi
 
+    preflight
     DEADLINE=$(( $(date +%s) + CONFIRM_S ))
     status waiting_confirm "Åbn siden på den nye adresse og tryk Bekræft — ellers gendannes den gamle opsætning" "$DEADLINE"
     log "Venter på bekræftelse til $DEADLINE"
@@ -397,6 +494,7 @@ if ! nm --wait 30 connection up uuid "$UUID" >> "$LOG" 2>&1; then
 fi
 
 # ---------------------------------------------------------------- vent på bekræftelse
+preflight
 DEADLINE=$(( $(date +%s) + CONFIRM_S ))
 status waiting_confirm "Åbn siden på den nye adresse og tryk Bekræft — ellers gendannes den gamle opsætning" "$DEADLINE"
 log "Venter på bekræftelse til $DEADLINE"

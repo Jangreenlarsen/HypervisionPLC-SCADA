@@ -69,7 +69,7 @@
     </div>
   </div>
   <p class="muted small">Alle skrivninger til PLC'erne og ændringer af konfigurationen — også afviste forsøg.</p>
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
   <div class="table-wrap">
     <table>
       <thead><tr><th>Tid</th><th>Bruger</th><th>Handling</th><th>Mål</th><th>Detaljer</th><th>Resultat</th></tr></thead>

@@ -4,8 +4,8 @@ Tillæg til hjælperens LLM-manual (vises IKKE i Manual-siden) — se llm/tegn.m
 # Tillæg: Drift, tags og system
 
 ## Hvordan vedligeholder jeg serveren fra kommandolinjen (scada-tool, serveren starter ikke, opdatering hænger, glemt adgangskode)?
-<!-- kilde: 13-system#m-server-vaerktoejskassen-scada-tool sha:650e05ad -->
-På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (diagnose: hvorfor starter serveren ikke), `logs [--fejl] [-f]`, `start|stop|restart`, `update status|reset|apply FIL.tar|rollback|allow-unsigned` (`reset` rydder en opdatering, der står fast som "i gang"; `rollback` skifter til den forrige version; `status` viser versionerne på disken og udgiverens nøgler; `apply` kræver signaturen `FIL.tar.sig` ved siden af pakken; `allow-unsigned FIL.tar` tillader netop den pakke usigneret i 1 time), `backup list|create|restore FIL.db|FIL.db.gz` (`.db.gz` er katastrofekopien med brugere), `user reset NAVN` (nulstil en adgangskode) og `config`. Ændringer spørger først og logges.
+<!-- kilde: 13-system#m-server-vaerktoejskassen-scada-tool sha:4ea198cc -->
+På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (diagnose: hvorfor starter serveren ikke — også ugyldig miljøfil, dødt Python-miljø og en database fra en nyere version), `repair-venv [--wheels MAPPE] [--force]` (genskab Python-miljøet efter en OS-opgradering), `logs [--fejl] [-f]`, `start|stop|restart`, `update status|reset|apply FIL.tar|rollback|allow-unsigned` (`reset` rydder en opdatering, der står fast som "i gang"; `rollback` skifter til den forrige version; `status` viser versionerne på disken og udgiverens nøgler; `apply` kræver signaturen `FIL.tar.sig` ved siden af pakken; `allow-unsigned FIL.tar` tillader netop den pakke usigneret i 1 time), `backup list|create|restore FIL.db|FIL.db.gz` (`.db.gz` er katastrofekopien med brugere), `user reset NAVN` (nulstil en adgangskode) og `config`. Ændringer spørger først og logges.
 
 ## Hvordan kvitterer jeg en alarm (acknowledge, bekræft alarm, klokken blinker)?
 <!-- kilde: 03-alarmer#m-kvitt-r-en-alarm sha:6179b5ce -->
@@ -20,7 +20,7 @@ På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (
 Værdien er ikke frisk: der er kommunikationsfejl til PLC'en, en ekstern enheds (RS485/expansion board) værdi er forældet (intet nyt svar i ca. 10 s), tagget kan ikke læses (dårlig), eller der er endnu ingen værdi (ukendt). Symbolet tones ned, og betjening afvises, til værdien er god igen (dog ikke trykknapper/puls, som kun kræver forbindelsen). Tjek PLC'en under **System › Status**.
 
 ## Hvordan sletter jeg flere tags på én gang (fjern tags, oprydning)?
-<!-- kilde: 05-plcer-og-tags#m-tags sha:23ece453 -->
+<!-- kilde: 05-plcer-og-tags#m-tags sha:167b8961 -->
 Under **Tags**: afkryds tagsene (Shift-klik vælger et interval, **Vælg alle** vælger alle viste) og tryk **Slet valgte (N)**. Du ser, hvor tagsene bruges, og bekræfter; der tages backup først. Et enkelt tag slettes med **Slet** i rækken.
 
 ## Hvordan sætter jeg en alarmgrænse på et tag (høj temperatur, H, HH, L, LL, hysterese, dødbånd)?
@@ -60,7 +60,7 @@ Som admin: **System › Hjælper (LLM)**. Vælg hardwareprofil, og tryk **Hent o
 Åbn **System › Log** (tekniker og admin). Loggen viser alle skrivninger til PLC'erne og alle ændringer af opsætningen — også afviste forsøg — med tidspunkt, bruger, handling og resultat. Filtrér med *Skrivninger*, *Til/fra*, *Pulser* m.fl. Ændres et tag, står gammel og ny værdi for de rettede felter i detaljerne (fx `alarm_h: 80 → 75`). Alarmkvitteringer står under **Alarmer › Historik**.
 
 ## Hvordan importerer eller henter jeg mange tags på én gang (hent tags fra PLC'en)?
-<!-- kilde: 05-plcer-og-tags#m-tags sha:23ece453 -->
+<!-- kilde: 05-plcer-og-tags#m-tags sha:167b8961 -->
 Under **Tags**: tryk **Foreslå tags fra PLC**. SCADA'en henter PLC'ens variabler som forslag; afkryds dem, du vil have, og tryk **Importér valgte**. En hel opsætning med tags flyttes mellem servere med **System › Backup** (hent og gendan).
 
 ## Hvordan begrænser jeg en operatør til én eller få tegninger (tegningsadgang, kun se én tegning)?

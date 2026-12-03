@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeFragment } from './svg';
   // Opsætning › Symboler › Organisér bibliotek (v3.31.0; v6.11.0 under knappen Organisér bibliotek): organisér hele symbolbiblioteket — egne sektioner (opret, omdøb, slet,
   // rækkefølge), flyt og ordn symboler, omdøb/slet egne symboler — og importér/eksportér (SVG-filer, bibliotekspakke).
   // Opdelingen gemmes samlet med revision (services/library.py), så samtidige ændringer afvises i stedet for at overskrive.
@@ -208,7 +209,7 @@
   <button onclick={download} disabled={busy || !library.own.length}>Eksportér pakke</button>
   <span class="muted small">{library.own.length} egne symboler</span>
 </div>
-{#if library.error}<p class="error small">{library.error}</p>{/if}
+{#if library.error}<p class="error small" role="alert">{library.error}</p>{/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 {#if info}<p class="notice">{info}</p>{/if}
 
@@ -270,7 +271,7 @@
         <li class:picked={sel.includes(d.id)}>
           <input type="checkbox" class="pick" checked={sel.includes(d.id)} disabled={busy} aria-label="Vælg {d.label}"
                  onclick={(e) => pick(d.id, i, e)} />
-          <svg class="pv" viewBox="0 0 100 100" aria-hidden="true" use:fit={d.svg}>{@html d.svg}</svg>
+          <svg class="pv hv-scope" viewBox="0 0 100 100" aria-hidden="true" use:fit={d.svg}>{@html scopeFragment(d.svg)}</svg>
           <div class="info">
             {#if renaming === d.id}
               <input bind:value={renameText} maxlength="40" aria-label="Symbolets navn" />

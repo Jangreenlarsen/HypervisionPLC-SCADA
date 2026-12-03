@@ -26,7 +26,7 @@
 
 <form class="login" class:panel={!embedded} class:embedded onsubmit={submit}>
   {#if !embedded}<h2>Log ind</h2>{/if}
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
   <label>Brugernavn<input bind:value={username} autocomplete="username" autocapitalize="off" spellcheck="false" required /></label>
   <!-- svelte-ignore a11y_autofocus -->
   <label>Adgangskode<input type="password" bind:value={password} autocomplete="current-password" required autofocus={embedded} /></label>

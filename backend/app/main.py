@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import socket
 import sqlite3
 import threading
@@ -17,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import sdnotify
+from . import envcheck, sdnotify
 from .api.errors import install_error_handlers
 from .api.origin import origin_matches_host
 from .api.alarms import router as alarms_router
@@ -55,7 +56,7 @@ from .api.routes import router
 from .config import Settings, read_version
 from .services.alarms import AlarmService
 from .services import sysconfig
-from .services.netconfig import NetworkService
+from .services.netconfig import NetworkService, plc_probe_endpoints, plc_unchecked
 from .services.power import PowerService
 from .services.hwprofile import HwProfileService
 from .services.assistant import AssistantService
@@ -94,7 +95,7 @@ from .services.plc_removal import PlcRemovalService
 from .services.tags import TagService
 from .services.updates import UpdateService
 from .services.github_releases import GitHubReleases
-from .storage.db import Database
+from .storage.db import Database, SchemaTooNew
 from .storage.files import DrawingFiles
 from .storage.trends_db import TrendDatabase
 from .storage.secrets import SecretStore
@@ -110,8 +111,15 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         for warning in settings.warn_insecure():
             log.warning("SIKKERHED: %s", warning)
+        # Miljøfilen (DRI-9): `python -m app` har allerede stoppet ved fejl; advarsler (ukendte navne, uklare til/fra-værdier) vises på Status
+        app.state.env_warnings = envcheck.check_environ(os.environ)[1]
+        for warning in app.state.env_warnings:
+            log.warning("MILJØ: %s", warning)
         try:
             db = Database(settings.db_path)
+        except SchemaTooNew as exc:
+            log.critical("%s", exc)             # nedgraderingsværn (DRI-9): intet er skrevet; `python -m app` fanger det før opstart (exit 78)
+            raise
         except sqlite3.DatabaseError as exc:
             # Så skadet, at den ikke kan åbnes: tjenesten kan ikke køre uden — en tydelig besked i loggen i stedet for kun en traceback
             log.critical("DATABASEN %s KAN IKKE ÅBNES (beskadiget?): %s — SCADA kan ikke starte. Gendan en backup: "
@@ -165,7 +173,10 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         app.state.update_service = UpdateService(settings.data_dir, app.state.backup_service, state_dir=settings.update_state_dir,
                                                  keys_dir=settings.keys_dir)
         app.state.github_releases = GitHubReleases(settings.update_repo)
-        app.state.network_service = NetworkService(settings.data_dir, settings.net_state_dir)
+        # kontrollen før bekræftelse (DRI-10) kender PLC'ernes adresser; navnene vises i resultatet
+        app.state.network_service = NetworkService(settings.data_dir, settings.net_state_dir,
+                                                   lambda: plc_probe_endpoints(manager.db.list_plcs()),
+                                                   lambda: plc_unchecked(manager.db.list_plcs()))
         app.state.power_service = PowerService(settings.data_dir, settings.net_state_dir)
         app.state.hw_profile = HwProfileService(settings.data_dir)
         app.state.assistant = AssistantService(settings.data_dir, app.state.hw_profile,

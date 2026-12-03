@@ -168,7 +168,7 @@
     Det certifikat, nginx bruger til HTTPS. Et nyt certifikat kontrolleres, før det tages i brug (passer nøglen, er det gyldigt, accepterer
     nginx det); går noget galt, gendannes det forrige automatisk. Private nøgler og adgangskoder sendes kun til serveren og vises aldrig igen.
   </p>
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
   {#if notice}<div class="notice">{notice}</div>{/if}
   {#each warnings as w (w)}<div class="notice warn">{w}</div>{/each}
 
@@ -285,7 +285,7 @@
     Pi'en udefra. <strong>DNS-01 (deSEC)</strong>: virker uden åbne porte, men kræver en deSEC-konto og en CNAME-post
     <span class="mono">_acme-challenge.&lt;navn&gt;</span> → <span class="mono">&lt;navn i deSEC&gt;.&lt;zone&gt;</span>.
   </p>
-  {#if leError}<div class="error">{leError}</div>{/if}
+  {#if leError}<div class="error" role="alert">{leError}</div>{/if}
   {#if le?.info}
     {@const i = le.info}
     <ul class="small">

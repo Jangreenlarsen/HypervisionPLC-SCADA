@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeFragment } from '../lib/svg';
   // Opsætning › Symboler (v6.11.0, PLAN.md › Symboler — symbolet i centrum; Jan: "vælg et symbol i biblioteket og lav derfra alle
   // operationer"): vælg et symbol én gang i listen, og gør alt på det i panelet — Redigér grafik, Omdøb, Slet, Flyt til sektion
   // og fanerne Tilslutningspunkter og Ind/ud og veje. "Organisér bibliotek …" samler det, der gælder hele biblioteket.
@@ -243,7 +244,7 @@
 
   <section class="panel edit">
     <div class="head">
-      <svg class="pv" viewBox="0 0 100 100" aria-hidden="true" use:fit={def.svg}>{@html def.svg}</svg>
+      <svg class="pv hv-scope" viewBox="0 0 100 100" aria-hidden="true" use:fit={def.svg}>{@html scopeFragment(def.svg)}</svg>
       <div class="who">
         {#if renaming}
           <input bind:value={renameText} maxlength="40" aria-label="Symbolets navn" />

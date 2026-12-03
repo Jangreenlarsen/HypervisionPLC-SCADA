@@ -110,7 +110,7 @@
   onMount(refresh);
 </script>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 
 <section class="panel">
   <h2>Tag backup</h2>
@@ -190,7 +190,7 @@
     <input type="file" accept=".gz,.db,application/gzip" onchange={(e) => { trendFile = (e.currentTarget as HTMLInputElement).files?.[0] ?? null; trendResult = null; trendError = ''; }} />
     <button class="primary" onclick={mergeTrends} disabled={!trendFile || trendBusy}>{trendBusy ? 'Indlæser …' : 'Indlæs og flet'}</button>
   </div>
-  {#if trendError}<div class="error">{trendError}</div>{/if}
+  {#if trendError}<div class="error" role="alert">{trendError}</div>{/if}
   {#if trendResult}
     <div class="notice ok-box">
       Indlæst: {trendResult.samples_added.toLocaleString('da-DK')} nye værdier for {trendResult.tags} tags.

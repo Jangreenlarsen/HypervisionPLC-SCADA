@@ -15,6 +15,12 @@ export function pruneAcked(acked: ReadonlySet<string>, plcs: Record<string, PlcL
   return new Set([...acked].filter((k) => plcs[k]?.state === 'error'));
 }
 
+/** Som `pruneAcked`, men først når serveren har sendt PLC-status: før da er `plcs` tom, og alle kvitteringer ville blive slettet (en genindlæsning
+ *  mistede ellers de kvitterede fejl, F-21). */
+export function pruneAckedWhenKnown(acked: ReadonlySet<string>, plcs: Record<string, PlcLike>, known: boolean | undefined): ReadonlySet<string> {
+  return known ? pruneAcked(acked, plcs) : acked;
+}
+
 export function loadAcked(): Set<string> {
   try {
     const raw = sessionStorage.getItem(KEY);

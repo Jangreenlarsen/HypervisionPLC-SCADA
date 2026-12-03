@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeFragment } from '../lib/svg';
   import { rememberDrawing } from '../lib/nav';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { ask as askUser, askText } from '../lib/ask';
@@ -589,9 +590,9 @@
       const detail = await get<Detail>(`/api/drawings/${encodeURIComponent(id)}`);
       rememberDrawing(id);
       const v = version ?? detail.active_version;
-      const resp = await fetch(`/api/drawings/${encodeURIComponent(id)}/svg?version=${v}`);
-      if (!resp.ok) throw new Error(`Kunne ikke hente SVG (HTTP ${resp.status})`);
-      const text = await resp.text();
+      // api(): fælles fejl- og 401-håndtering (UI-3) — serverens egen fejltekst vises; SVG-teksten er ikke JSON og returneres som tekst
+      const text = await get<string>(`/api/drawings/${encodeURIComponent(id)}/svg?version=${v}`);
+      if (typeof text !== 'string' || !text.trim()) throw new Error('Kunne ikke hente SVG: serveren svarede med en tom tegning');
       // De reserverede id'er skal kendes FØR indlæsningen: SVG-Edit giver elementer uden id (fx dele af 3-vejs ventilen)
       // et svg_N-id, når tegningen indlæses — ellers kan de få et id med en gammel opsætning (BUGS.md v0.83.1)
       await refreshReservedIds(id);
@@ -1699,7 +1700,7 @@
 {/snippet}
 
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 <div class="layout">
   <div class="frame" bind:this={frameBox}>
     <DrawCanvas height={editorHeight} dropType={SYMBOL_DRAG} ondropsymbol={(id, x, y) => ed && insert(id, ed.docPointAt(x, y))} ondropfiles={(files, x, y) => ed && insertSvgFiles(files, ed.docPointAt(x, y))} onready={(api) => attach(api as ScadaApi)} onupdate={() => inspectRev++} onzoom={(z) => (zoomLevel = z)} bind:this={canvasRef} bar={false}
@@ -1862,7 +1863,7 @@
   <div class="tile">
     <button class="ins" onclick={() => insert(s.id)} disabled={!ready} title="{s.hint} — klik for at indsætte, eller træk ind på tegningen"
             draggable={ready} ondragstart={(e) => { e.dataTransfer?.setData(SYMBOL_DRAG, s.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy'; }}>
-      <svg viewBox="-4 -4 168 152" aria-hidden="true" {@attach fitPreview(s.id)}>{@html s.svg}</svg>
+      <svg class="hv-scope" viewBox="-4 -4 168 152" aria-hidden="true" {@attach fitPreview(s.id)}>{@html scopeFragment(s.svg)}</svg>
       <span>{s.label}</span>
     </button>
     <button class="star" class:on={fav} onclick={() => saveFavorites(toggleFavorite(favorites, s.id))}

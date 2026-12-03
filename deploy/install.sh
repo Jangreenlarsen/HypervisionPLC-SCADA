@@ -220,7 +220,7 @@ if [ "$UPDATE" -eq 1 ] && python3 -c 'import venv, ensurepip' 2>/dev/null; then
     echo "(--update: apt springes over)"
 else
     apt-get update -qq
-    apt-get install -y -qq python3 python3-venv libgomp1 openssl >/dev/null   # libgomp1: OpenMP til LLM-hjælperen; openssl: signaturkontrol (SIK-4)
+    apt-get install -y -qq python3 python3-venv libgomp1 openssl logrotate >/dev/null   # libgomp1: OpenMP til LLM-hjælperen; openssl: signaturkontrol (SIK-4); logrotate: hjælpernes logfiler (DRI-9)
 fi
 PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "ukendt")
 [ "$PYV" = "3.13" ] || refuse "Python $PYV efter installationen af pakkerne — SCADA kræver Python 3.13."
@@ -228,6 +228,10 @@ PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null
 # LLM-hjælperens llama-server kræver OpenMP (libgomp1). Ved OTA (--update) kun hvis den mangler, og uden at fejle offline
 if [ "$UPDATE" -eq 1 ] && ! dpkg -s libgomp1 >/dev/null 2>&1; then
     apt-get install -y -qq libgomp1 >/dev/null 2>&1 || echo "BEMÆRK: libgomp1 mangler — LLM-hjælperen kræver 'sudo apt install libgomp1'" >&2
+fi
+
+if [ "$UPDATE" -eq 1 ] && ! command -v logrotate >/dev/null 2>&1; then
+    apt-get install -y -qq logrotate >/dev/null 2>&1 || echo "BEMÆRK: logrotate mangler — hjælpernes logfiler roteres ikke, før 'sudo apt install logrotate' er kørt" >&2
 fi
 
 # Opdateringshjælperen kontrollerer pakkernes signatur med openssl (SIK-4) — uden den afvises alle opdateringer
@@ -277,6 +281,14 @@ scada_dir() { as_scada mkdir -p -m 0750 "$1"; }
 scada_marker() { as_scada sh -c '[ -e "$1" ] || : > "$1"' sh "$1"; }
 # Skriv stdin til en fil som scada. Findes filen (evt. root-ejet fra en ældre version), fjernes navnet først: scada ejer mappen
 scada_write() { as_scada sh -c 'rm -f -- "$1" && cat > "$1"' sh "$1"; }
+# Er hardwareprofilen valgt af en administrator under System › Hjælper (hw.json har "by": <brugernavn>)? Så må `--hw` ikke overskrive
+# den (en geninstallation med --hw skal ikke fortryde et valg, en admin har truffet). Filen læses som scada (aldrig som root gennem
+# et symlink i tjenestens mappe). Kun en fil skrevet af install.sh selv ("by": "install.sh"), en uden "by" eller en ulæselig fil
+# erstattes.
+hw_is_admin_choice() {
+    hw_by=$(as_scada sed -n 's/.*"by": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1) || return 1
+    [ -n "$hw_by" ] && [ "$hw_by" != "install.sh" ]
+}
 # <<< as_scada
 
 echo "== Kode ($NEW i $REL — den kørende version røres ikke)"
@@ -516,6 +528,28 @@ install -m 0755 "$SRC/deploy/apply-letsencrypt.sh" /usr/local/lib/hypervisionplc
 mv /usr/local/lib/hypervisionplc-scada/apply-letsencrypt.sh.new /usr/local/lib/hypervisionplc-scada/apply-letsencrypt.sh
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-le.service" "$SRC/deploy/hypervisionplc-scada-le.path" /etc/systemd/system/
 
+echo "== Selvsigneret certifikat: automatisk fornyelse (DRI-9)"
+# Fornyer kun et certifikat, install.sh selv har lavet (selvsigneret, O=HypervisionPLC SCADA), og først når der er under 30 dage tilbage
+install -m 0755 "$SRC/deploy/tls-renew.sh" /usr/local/lib/hypervisionplc-scada/tls-renew.sh.new
+mv /usr/local/lib/hypervisionplc-scada/tls-renew.sh.new /usr/local/lib/hypervisionplc-scada/tls-renew.sh
+install -m 0644 "$SRC/deploy/hypervisionplc-scada-certrenew.service" "$SRC/deploy/hypervisionplc-scada-certrenew.timer" /etc/systemd/system/
+
+echo "== Logrotation og journald (DRI-9)"
+install -m 0644 "$SRC/deploy/logrotate-hypervisionplc-scada" /etc/logrotate.d/hypervisionplc-scada
+# journald: SystemMaxUse sættes kun, hvis administratoren ikke selv har sat det (vores egen fil tæller ikke med)
+if grep -rqsE '^[[:space:]]*SystemMaxUse=' /etc/systemd/journald.conf /etc/systemd/journald.conf.d --exclude=90-hypervisionplc-scada.conf; then
+    if [ -e /etc/systemd/journald.conf.d/90-hypervisionplc-scada.conf ]; then
+        rm -f /etc/systemd/journald.conf.d/90-hypervisionplc-scada.conf
+        systemctl restart systemd-journald 2>/dev/null || true       # så administratorens grænse gælder igen med det samme
+    fi
+    echo "(SystemMaxUse er allerede sat af administratoren — journald røres ikke)"
+elif ! cmp -s "$SRC/deploy/journald-hypervisionplc-scada.conf" /etc/systemd/journald.conf.d/90-hypervisionplc-scada.conf 2>/dev/null; then
+    install -d -m 0755 /etc/systemd/journald.conf.d
+    install -m 0644 "$SRC/deploy/journald-hypervisionplc-scada.conf" /etc/systemd/journald.conf.d/90-hypervisionplc-scada.conf
+    systemctl restart systemd-journald 2>/dev/null || true
+    echo "journald: SystemMaxUse=200M"
+fi
+
 echo "== LLM-hjælper (System › Hjælper) — valgfri; selve tjenesten startes først, når en LLM-pakke er installeret og slået til"
 id scada-llm >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin scada-llm
 scada_dir "$DATA/llm" || echo "ADVARSEL: $DATA/llm kunne ikke oprettes som scada — kontrollér ejerskabet" >&2
@@ -526,7 +560,9 @@ LLM_CHANGED=0
 cmp -s "$SRC/deploy/hypervisionplc-scada-llm.service" /etc/systemd/system/hypervisionplc-scada-llm.service || LLM_CHANGED=1
 install -m 0644 "$SRC/deploy/hypervisionplc-scada-llm.service" "$SRC/deploy/hypervisionplc-scada-llm-apply.service"     "$SRC/deploy/hypervisionplc-scada-llm-apply.path" /etc/systemd/system/
 : > /var/lib/hypervisionplc-scada-net/llm-enabled
-if [ -n "$HW" ]; then
+if [ -n "$HW" ] && hw_is_admin_choice "$DATA/config/hw.json"; then
+    echo "Hardwareprofil: en administrator har valgt profilen under System › Hjælper — --hw $HW ændrer den ikke (ret den dér)"
+elif [ -n "$HW" ]; then
     # skrives som scada (aldrig som root gennem et muligt symlink): filen får tjenestens ejer af sig selv
     printf '{"profile": "%s", "by": "install.sh"}\n' "$HW" | scada_write "$DATA/config/hw.json"         || echo "ADVARSEL: hardwareprofilen kunne ikke gemmes i $DATA/config/hw.json — vælg den under System › Hjælper" >&2
     echo "Hardwareprofil: $HW"
@@ -565,6 +601,8 @@ systemctl enable -q hypervisionplc-scada-tls.path
 systemctl restart hypervisionplc-scada-tls.path
 systemctl enable -q hypervisionplc-scada-le.path
 systemctl restart hypervisionplc-scada-le.path
+systemctl enable -q hypervisionplc-scada-certrenew.timer; systemctl restart hypervisionplc-scada-certrenew.timer
+/usr/local/lib/hypervisionplc-scada/tls-renew.sh || true     # et certifikat, der allerede er ved at udløbe, fornyes nu (ikke først i morgen)
 systemctl enable -q hypervisionplc-scada-netwatch.timer; systemctl restart hypervisionplc-scada-netwatch.timer   # kører også net-detect.sh (hold capabilities opdateret)
 if [ "$WITH_MOCK" -eq 1 ]; then
     systemctl enable -q hypervisionplc-mock-plc

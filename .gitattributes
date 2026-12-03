@@ -8,6 +8,9 @@
 
 # Git-hooks og shell-scripts uden endelse skal have LF (Git for Windows kører dem med sh)
 .githooks/* text eol=lf
+# Alt under deploy/ installeres på Linux — også filer uden endelse (fx logrotate-konfigurationen). text=auto lader binære filer være.
+deploy/** text=auto eol=lf
+.github/** text=auto eol=lf
 *.yml     text eol=lf
 *.toml    text eol=lf
 *.ini     text eol=lf

@@ -252,4 +252,33 @@ describe('LiveClient', () => {
     expect(c.staleSince).toBeNull();
     c.close();
   });
+
+  it('en lukket klient melder intet mere — en sen onclose giver ikke "Ingen forbindelse" i topbaren efter nyt login (F-24)', () => {
+    const status: boolean[] = [];
+    const c = new LiveClient(() => {}, (_p, ok) => status.push(ok));
+    const ws = FakeWs.last;
+    ws.open();
+    ws.msg({ type: 'snapshot', values: {} });
+    expect(status).toEqual([true]);
+    c.close();
+    expect(ws.onclose).toBeNull();                         // den lukkede forbindelse har ingen handlere …
+    ws.onclose?.({ code: 1006 });                          // … og selv en alligevel udløst lukning melder intet
+    vi.advanceTimersByTime(60000);
+    expect(status).toEqual([true]);
+    expect(FakeWs.last).toBe(ws);                          // og forbinder ikke igen
+  });
+
+  it('serverens fejltekst sendes til statuslytteren med det samme og fjernes ved næste gyldige snapshot (UI-4)', () => {
+    const calls: Array<string | null | undefined> = [];
+    const c = new LiveClient(() => {}, (_p, _ok, err) => calls.push(err));
+    const ws = FakeWs.last;
+    ws.open();
+    ws.msg({ type: 'snapshot', values: {} });
+    ws.msg({ type: 'error', error: "Forventet {'type':'subscribe','tags':[...]} med max 2000 navne" });
+    expect(calls.at(-1)).toContain('max 2000');
+    ws.msg({ type: 'snapshot', values: {} });
+    expect(calls.at(-1)).toBeNull();
+    expect(c.lastError).toBeNull();
+    c.close();
+  });
 });

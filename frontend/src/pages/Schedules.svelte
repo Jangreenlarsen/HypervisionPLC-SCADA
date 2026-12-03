@@ -132,7 +132,7 @@
   <button class="primary" onclick={newSchedule} disabled={!!editing}>+ Nyt ugeprogram</button>
   <span class="muted small">Ugeprogrammer skriver til PLC'en ved hvert skift — kun hvis værdien ikke allerede er sat, så en manuel ændring holder til næste skift.</span>
 </div>
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 
 {#if editing}
   {@const f = editing.form}
@@ -212,7 +212,7 @@
       <button class="small" onclick={schedulePreview}>Vis forhåndsvisning</button>
     {/if}
 
-    {#if formError}<div class="error">{formError}</div>{/if}
+    {#if formError}<div class="error" role="alert">{formError}</div>{/if}
     <div class="row" style="margin-top: .8rem">
       <button class="primary" onclick={save} disabled={saving}>{saving ? 'Gemmer …' : 'Gem'}</button>
       <button onclick={() => (editing = null)} disabled={saving}>Annullér</button>

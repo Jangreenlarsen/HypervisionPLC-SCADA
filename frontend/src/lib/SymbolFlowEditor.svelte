@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeFragment } from './svg';
   // Ind/ud, navne og veje på et symbol (v4.13.0, PLAN.md › Signalveje 2): punkter med navn (A, B, AB …), rolle (ind/ud/begge) og
   // "fælles", og de veje symbolet kan lave (AB → A, AB → B). Gemmes pr. symboltype og bruges af flowberegningen (v6.1.0). Punkterne er
   // brøkdele af symbolets boks. v6.3.0: flow-profilen — rolle (forbruger/pumpe/rørstykke), medie og standarder — for enhver symboltype.
@@ -205,7 +206,7 @@
     void svg;
     const host = pvHost;
     if (!host) return;
-    host.innerHTML = svg;
+    host.innerHTML = scopeFragment(svg);
     for (const it of look) {
       const el = host.querySelector<SVGGraphicsElement>(`#${CSS.escape(it.part)}`);
       if (!el) continue;
@@ -319,9 +320,9 @@
 </fieldset>
 <!-- klik tilføjer et punkt; træk et punkt for at flytte det; højreklik fjerner det -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<svg bind:this={svgEl} class="stage" {viewBox} onmousedown={downOnCanvas} onmousemove={move} oncontextmenu={(e) => e.preventDefault()}>
+<svg bind:this={svgEl} class="stage hv-scope" {viewBox} onmousedown={downOnCanvas} onmousemove={move} oncontextmenu={(e) => e.preventDefault()}>
   {#if box}<rect x={box.x} y={box.y} width={box.w} height={box.h} class="bbox" />{/if}
-  <g bind:this={holder}>{@html svg}</g>
+  <g bind:this={holder}>{@html scopeFragment(svg)}</g>
   {#each ports as p, i}
     {@const l = toLocal(p)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -424,7 +425,7 @@
 {#snippet lookEditor(i: number, cols: number)}
   <tr class="look-row"><td colspan={cols}>
     <div class="look">
-      <svg class="pv" {viewBox} aria-label="Forhåndsvisning af {states[i]?.name}"><g bind:this={pvHost}></g></svg>
+      <svg class="pv hv-scope" {viewBox} aria-label="Forhåndsvisning af {states[i]?.name}"><g bind:this={pvHost}></g></svg>
       <div class="look-list">
         <strong class="small">Udseende i "{states[i]?.name}"</strong>
         {#each lookOf(i) as it, k (k)}

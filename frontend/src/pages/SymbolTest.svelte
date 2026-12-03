@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeFragment } from '../lib/svg';
   import { onMount, untrack } from 'svelte';
   import { CATEGORIES, SYMBOL_COLORS, type SymbolCategory } from '../lib/symbols';
   import { OWN_LABEL, OWN_SECTION } from '../lib/library';
@@ -163,7 +164,7 @@
   { const l = initial(defs()[0].id); tags = l.tags; anims = l.anims; }
   $effect(() => {
     if (!host) return;
-    host.innerHTML = `<svg viewBox="-10 -10 260 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;overflow:visible">${def.svg}</svg>`;
+    host.innerHTML = `<svg class="hv-scope" viewBox="-10 -10 260 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;overflow:visible">${scopeFragment(def.svg)}</svg>`;
     fit(host.firstElementChild as SVGSVGElement);
     applied.clear();
     renderToken = {};
@@ -202,7 +203,7 @@
       <div class="grid">
         {#each shown as s (s.id)}
           <button class="tile" class:on={s.id === selected} onclick={() => select(s.id)} title={s.hint}>
-            <svg viewBox="-5 -5 250 250" width="56" height="56" use:fitting>{@html s.svg}</svg>
+            <svg class="hv-scope" viewBox="-5 -5 250 250" width="56" height="56" use:fitting>{@html scopeFragment(s.svg)}</svg>
             <span>{s.label}</span>
           </button>
         {/each}
@@ -222,7 +223,7 @@
       <div class="stage bg-{background}" style="width:{zoom * 80}px;height:{zoom * 80}px" bind:this={host}></div>
       <div class="row status" role="status" aria-live="polite">
         {#if missing.length}
-          <span class="error">Delen "{missing[0]}" findes ikke i symbolet.</span>
+          <span class="error" role="alert">Delen "{missing[0]}" findes ikke i symbolet.</span>
         {:else if lastApplied}
           <span class="ok">✓ Anvendt {lastApplied.time} — {lastApplied.count} {lastApplied.count === 1 ? 'animation' : 'animationer'}</span>
         {/if}

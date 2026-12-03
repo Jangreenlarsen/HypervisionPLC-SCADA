@@ -3,6 +3,7 @@
 // v0.95.0: grafen tegnes i tegningens egne koordinater (oven på symbolet) — ikke inde i symbolet — så den ikke blot
 // forstørres eller strækkes, når symbolet skaleres: en større ramme giver flere punkter, flere diagramlinjer og mere tekst.
 import { get } from './api';
+import { createLatestOnly } from './latestOnly';
 import { axisNumber, axisTime, chartLayout, chartPoints, legendOf, refreshSeconds, type Box, type ChartCfg, type Point } from './chartGraphic';
 import { contrastColor, movingAverage, SERIES_COLORS } from './trendData';
 
@@ -88,7 +89,8 @@ export function mountChartIn(root: SVGSVGElement, box: Box, cfg: ChartCfg, meta:
       return [i === 0 && cfg.title ? cfg.title : '', name, value].filter(Boolean).join(' ') || label(t);
     });
 
-    const render = (data: DataResp | null, message = '') => {
+    // `stale`: beskeden hører til data fra et tidligere poll, der stadig vises (ét fejlet poll blanker ikke grafen)
+    const render = (data: DataResp | null, message = '', stale = false) => {
       if (stopped) return;
       g.replaceChildren();
       const start = data?.start ?? Date.now() / 1000 - cfg.range_s, end = data?.end ?? Date.now() / 1000;
@@ -142,23 +144,35 @@ export function mountChartIn(root: SVGSVGElement, box: Box, cfg: ChartCfg, meta:
         g.appendChild(t);
       }
       const empty = !series.some((s2) => s2.some((pt) => pt[1] !== null));
-      if (message || empty) {
+      if (message && stale) {
+        // forældede data: beskeden øverst i diagrammet, så kurverne stadig kan ses nedenunder
+        g.appendChild(el('text', { x: p.x + p.w / 2, y: p.y + f, 'text-anchor': 'middle', 'font-size': f * 0.85, 'font-weight': 600, fill: '#c62828' }, message));
+      } else if (message || empty) {
         g.appendChild(el('text', { x: p.x + p.w / 2, y: p.y + p.h / 2, 'text-anchor': 'middle', 'font-size': f * 0.9, fill: message ? '#c62828' : '#777' },
           message || 'Ingen historik i perioden'));
       }
     };
     const plotW = chartLayout(box, [], 0, 1, cfg, legendText([])).plot.w;
+    // F-14/F-23: svar fra et ældre poll overskriver ikke et nyere, og ét fejlet poll blanker ikke grafen (de seneste data vises som forældede)
+    const polls = createLatestOnly();
+    let lastData: DataResp | null = null;
     const load = async () => {
+      const token = polls.next();
       const end = Date.now() / 1000, start = end - cfg.range_s;
       try {
         // middelkurve: hent forløbet før perioden med (til første punkt), og skær det af igen ved tegning
         const pts = Math.min(2000, Math.round(chartPoints(cfg, plotW) * (cfg.range_s + avgWin) / cfg.range_s));
         const data = await get<DataResp>(`/api/trends/data?tags=${cfg.tags.map(encodeURIComponent).join(',')}` +
           `&start=${start - avgWin}&end=${end}&points=${pts}`);
+        if (!polls.isLatest(token)) return;
         data.start = start;
+        lastData = data;
         render(data);
       } catch (e) {
-        render(null, (e as Error).message);   // fx ingen adgang til tagget, eller serveren svarer ikke
+        if (!polls.isLatest(token)) return;
+        // fx ingen adgang til tagget, eller serveren svarer ikke
+        if (lastData) render(lastData, `Forældet — ${(e as Error).message}`, true);
+        else render(null, (e as Error).message);
       }
     };
     render(null);

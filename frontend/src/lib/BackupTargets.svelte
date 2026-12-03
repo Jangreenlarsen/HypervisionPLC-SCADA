@@ -87,7 +87,7 @@
   };
 </script>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 {#if msg}<div class="notice ok-box">{msg}</div>{/if}
 
 <section class="panel">

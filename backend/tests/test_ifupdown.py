@@ -75,7 +75,7 @@ def box(tmp_path):
            "IFDOWN": str(tmp_path / "fake-ifdown"), "HOSTNAMECTL": str(tmp_path / "fake-hostnamectl"),
            "IFFILE": str(tmp_path / "interfaces"), "RESOLV": str(tmp_path / "resolv.conf"), "HOSTS": str(tmp_path / "hosts"),
            "IFRUN": "", "IPCMD": str(tmp_path / "fake-ip"), "SYSNET": str(tmp_path / "sysnet"), "FAKE_LOG": str(tmp_path / "calls.log"),
-           "FAKE_LEASE": str(tmp_path / "lease"), "FAKE_ADDR": str(tmp_path / "addr"), "FAKE_DEFROUTE": str(tmp_path / "defroute")}
+           "NETCHECK_WAIT": "0", "ROUTE_WAIT": "0", "FAKE_LEASE": str(tmp_path / "lease"), "FAKE_ADDR": str(tmp_path / "addr"), "FAKE_DEFROUTE": str(tmp_path / "defroute")}
     return tmp_path, env
 
 

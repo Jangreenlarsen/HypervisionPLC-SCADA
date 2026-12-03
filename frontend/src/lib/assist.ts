@@ -3,6 +3,7 @@
 import DOMPurify from 'dompurify';
 import { Marked } from 'marked';
 import { errorText, notifyUnauthorized } from './api';
+import { STORE, clearTurns } from './assistTurns';
 
 const md = new Marked({ gfm: true, breaks: true });
 /** Modellens svar (markdown) → ren HTML: kun tekstformatering — ingen links, billeder eller HTML fra modellen. */
@@ -57,7 +58,6 @@ export function timingText(ev: { ms: number; tokens_per_s: number }): string {
   return `${(ev.ms / 1000).toFixed(1).replace('.', ',')} s${ev.tokens_per_s ? ` · ${String(ev.tokens_per_s).replace('.', ',')} tokens/s` : ''}`;
 }
 
-const STORE = 'hv-assist-turns';
 export function loadTurns(): Turn[] {
   try {
     const raw = JSON.parse(sessionStorage.getItem(STORE) ?? '[]');
@@ -74,14 +74,7 @@ export function saveTurns(turns: Turn[]): void {
   }
 }
 
-/** Ryd den gemte samtale (SIK-11): kaldes ved logout og brugerskift, så næste bruger af samme browserfane ikke ser den. */
-export function clearTurns(): void {
-  try {
-    sessionStorage.removeItem(STORE);
-  } catch {
-    // sessionStorage utilgængelig: der er heller intet gemt at rydde
-  }
-}
+export { clearTurns };
 
 /** Stil et spørgsmål; `onEvent` kaldes for hver hændelse. Kaster ved HTTP-fejl (serverens tekst). */
 export function ask(body: { question: string; context: AskContext; history: { role: string; content: string }[] },

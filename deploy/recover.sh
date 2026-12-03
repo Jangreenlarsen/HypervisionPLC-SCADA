@@ -61,14 +61,19 @@ uniq_base() {
 }
 switch_app() { ln -sfn "$REL/$1" "$APP.lnk" && mv -T "$APP.lnk" "$APP"; }
 set_previous() { ln -sfn "$1" "$REL/.previous.lnk" && mv -T "$REL/.previous.lnk" "$REL/previous"; }
+# Død venv (OS-opgradering): værktøjet bruger kun standardbiblioteket, så systemets python3 kan køre det (DRI-9)
+py_for() {
+    if "$1/venv/bin/python" -E -c 'import sys' >/dev/null 2>&1; then printf '%s' "$1/venv/bin/python"; else command -v python3 || true; fi
+}
 tool_at() {
     td=$1; shift
+    tpy=$(py_for "$td")
     (
         set -a
         # shellcheck disable=SC1090
         [ -r "$ENVFILE" ] && . "$ENVFILE"
         set +a
-        cd "$td/backend" && exec "$td/venv/bin/python" -E -m app.tool "$@"
+        cd "$td/backend" && exec "${tpy:-python3}" -E -m app.tool "$@"
     )
 }
 # Felt fra en root-ejet tilstandsfil, valideret med et fast mønster (ellers tomt)

@@ -372,7 +372,14 @@ sql "INSERT OR REPLACE INTO meta(key, value) VALUES ('ci_r', 'ja')" >/dev/null
 ls "$W"/failed-restore-*.db >/dev/null 2>&1 || die "den ubrugelige kopi er ikke bevaret"
 grep -q 'kunne ikke gendannes' "$W/status.json" && grep -q 'failed-restore-' "$W/status.json" || die "status nævner ikke den bevarede kopi"
 [ "$(marker ci_r)" = ja ] || die "databasen er ændret, selv om gendannelsen fejlede"
-health_is "$NV" "$CB" || die "$C svarer ikke"
+# Nedgraderingsværnet (DRI-9): $C må IKKE starte på en database med et nyere skema (998) — den stopper med en klar besked og rører den ikke
+health_is "$NV" "$CB" 8 && die "$C startede på en database fra en nyere version (schema_version 998)"
+grep -q 'NYERE version' /var/log/scada-stub.log || die "ingen tydelig besked om den for nye database"
+[ "$(schema)" = 998 ] && [ "$(marker ci_r)" = ja ] || die "nedgraderingsværnet ændrede databasen"
+# Administratoren gendanner databasen (her: skemaet tilbage) → $C starter igen
+sql "UPDATE meta SET value = '$SCHEMA0' WHERE key = 'schema_version'" >/dev/null
+systemctl restart hypervisionplc-scada
+health_is "$NV" "$CB" || die "$C svarer ikke efter gendannelsen"
 
 step "11b. Afbrudt opdatering over 1 time gammel, hel version → ingen automatisk tilbagerulning (kode eller database)"
 systemctl stop hypervisionplc-scada

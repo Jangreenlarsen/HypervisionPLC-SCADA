@@ -171,15 +171,23 @@ prune_releases() {
         rm -rf "${REL:?}/$d"
     done
 }
+# Python til hjælperens egne kald: programmappens venv — er det dødt (typisk efter en OS-opgradering, hvor venv'ens python peger på en
+# fortolker, der er væk), systemets python3: værktøjet og sundhedstjekket bruger kun standardbiblioteket. Uden dette kunne en
+# opdatering — den naturlige kur mod et dødt venv, fordi install.sh bygger et nyt — aldrig begynde (DRI-9).
+py_for() {
+    if "$1/venv/bin/python" -E -c 'import sys' >/dev/null 2>&1; then printf '%s' "$1/venv/bin/python"; else command -v python3 || true; fi
+}
 # scada-tool fra en bestemt programmappe (ikke nødvendigvis den aktuelle) — samme miljø som deploy/scada-tool.sh
 tool_at() {
     td=$1; shift
+    tpy=$(py_for "$td")
+    [ "$tpy" = "$td/venv/bin/python" ] || log "BEMÆRK: Python-miljøet i $td/venv virker ikke — værktøjet køres med systemets python3"
     (
         set -a
         # shellcheck disable=SC1090
         [ -r "$ENVFILE" ] && . "$ENVFILE"
         set +a
-        cd "$td/backend" && exec "$td/venv/bin/python" -E -m app.tool "$@"
+        cd "$td/backend" && exec "${tpy:-python3}" -E -m app.tool "$@"
     )
 }
 # Skriv opdateringens tilstand atomisk (root-ejet, 0640) — kun validerede værdier
@@ -193,7 +201,7 @@ write_state() {
 # 0 hvis tjenesten svarer sundt på /api/health?deep=1 (503 = ikke sund; en gammel version ignorerer parameteren) og melder den forventede version og build
 health() {
     PORT=$(sed -n 's/^SCADA_PORT=//p' "$ENVFILE" 2>/dev/null | head -n 1)
-    "$APP/venv/bin/python" -E - "${PORT:-8000}" "$1" "$2" <<'PY'
+    "$(py_for "$APP")" -E - "${PORT:-8000}" "$1" "$2" <<'PY'
 import json, sys, urllib.request
 try:
     with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/health?deep=1", timeout=3) as r:

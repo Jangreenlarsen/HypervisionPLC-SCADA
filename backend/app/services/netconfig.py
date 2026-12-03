@@ -18,8 +18,9 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from .endpoint import url_endpoint
 from .errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -109,18 +110,48 @@ def _clean(value: Any) -> str:
     return _SAFE.sub("", str(value))
 
 
-def build_request(cfg: dict[str, Any], actor: str, req_id: str) -> str:
+PROBE_MAX = 10   # højst så mange PLC-adresser kontrolleres før bekræftelsen (hjælperen kontrollerer det samme tal)
+_PROBE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}\Z")
+
+
+def plc_probe_endpoints(plcs: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """vært:port → navnene på de aktiverede PLC'er, der bruger den adresse (til kontrollen før bekræftelse). Adresser, der ikke
+    kan kontrolleres (ingen vært eller port, tegn uden for en sikker mængde), udelades — hjælperen validerer dem også."""
+    out: dict[str, list[str]] = {}
+    for p in plcs:
+        if not p.get("enabled"):
+            continue
+        _, host, port = url_endpoint(p.get("base_url"))
+        ep = f"{host}:{port}" if host and port else ""
+        if ep and _PROBE.fullmatch(ep) and 1 <= port <= 65535:
+            out.setdefault(ep, []).append(str(p.get("name") or p.get("key") or ep))
+    return out
+
+
+def plc_unchecked(plcs: list[dict[str, Any]]) -> list[str]:
+    """Navnene på aktiverede PLC'er, hvis adresse ikke kan kontrolleres (fx IPv6-adresse, ugyldig adresse) — vises i kontrollen, så
+    en tavs manglende kontrol ikke ligner "i orden"."""
+    ok = {n for names in plc_probe_endpoints(plcs).values() for n in names}
+    return [str(p.get("name") or p.get("key")) for p in plcs if p.get("enabled") and str(p.get("name") or p.get("key")) not in ok]
+
+
+def build_request(cfg: dict[str, Any], actor: str, req_id: str, probes: list[str] | None = None) -> str:
     """`NØGLE=værdi`-linjer til hjælperen. Alle værdier er allerede valideret; tegn uden for en sikker mængde fjernes dog også her."""
     lines = {
         "ID": _clean(req_id), "BY": _clean(actor)[:64] or "ukendt", "CONFIRM_S": str(CONFIRM_S),
         "IFACE": _clean(cfg["interface"]), "MODE": cfg["mode"], "IP": _clean(cfg["ip"]), "PREFIX": str(int(cfg["prefix"])),
         "GATEWAY": _clean(cfg["gateway"]), "FALLBACK_AFTER": str(int(cfg.get("fallback_after", FALLBACK_DEFAULT))), "DNS": ",".join(_clean(d) for d in cfg["dns"]), "HOSTNAME": _clean(cfg["hostname"]),
+        "PLCS": ",".join(e for e in (probes or [])[:PROBE_MAX] if _PROBE.fullmatch(e)),
     }
     return "".join(f"{k}={v}\n" for k, v in lines.items())
 
 
 class NetworkService:
-    def __init__(self, data_dir: Path, state_dir: Path | None = None):
+    def __init__(self, data_dir: Path, state_dir: Path | None = None,
+                 plc_endpoints: Callable[[], dict[str, list[str]]] | None = None,
+                 plc_unchecked_names: Callable[[], list[str]] | None = None):
+        self.plc_unchecked_names = plc_unchecked_names                 # PLC'er uden en adresse, der kan kontrolleres
+        self.plc_endpoints = plc_endpoints                             # vært:port → PLC-navne, til kontrollen før bekræftelse
         self.dir = data_dir / "config"                                 # ejes af tjenesten: request/confirm/revert, gemte valg
         self.state = state_dir or Path("/var/lib/hypervisionplc-scada-net")   # ejes af root: status, log
         self.enabled_file = self.state / "enabled"
@@ -186,7 +217,42 @@ class NetworkService:
         return {"enabled": self.enabled, "disabled_reason": self.disabled_reason(), **self.capabilities(), "state": state, "message": (last or {}).get("message", ""),
                 "deadline": deadline or None, "confirm_s": CONFIRM_S, "target": self._read("network.pending.json"),
                 "busy": state in ("queued", "applying", "waiting_confirm"), "saved": self.saved(),
-                "watchdog": self.watchdog()}
+                "watchdog": self.watchdog(), "checks": self.checks() if state == "waiting_confirm" else None}
+
+    def checks(self) -> dict[str, Any] | None:
+        """Kontrollen før bekræftelse (DRI-10), som root-hjælperen lavede på det nye netværk: gateway i subnettet, ARP-svar fra
+        gatewayen og PLC'ernes nåbarhed. `problems`: danske tekster for det, der fejlede; `ok` er kun sand, når intet fejlede.
+        None = ingen kontrol (en ældre hjælper) — så kræves intet aktivt valg."""
+        raw = self._read("netcheck.json", self.state)
+        if not raw:
+            return None
+        names: dict[str, list[str]] = {}
+        unchecked: list[str] = []
+        try:
+            names = self.plc_endpoints() if self.plc_endpoints else {}
+            unchecked = list(self.plc_unchecked_names()) if self.plc_unchecked_names else []
+        except Exception:    # navnene er pynt; en fejl her må ikke skjule selve kontrollen
+            log.warning("PLC-navne til netværkskontrollen kunne ikke hentes", exc_info=True)
+        gw = str(raw.get("gateway") or "")
+        problems: list[str] = []
+        if raw.get("in_subnet") == "fail":
+            problems.append(f"Gatewayen {gw} ligger ikke i subnettet — maskinen kan ikke nå den")
+        if raw.get("arp") == "fail":
+            problems.append(f"Gatewayen {gw} svarer ikke på ARP (slukket, forkert adresse eller forkert netkort/VLAN) — trafik ud af subnettet vil ikke virke")
+        plcs = []
+        for p in raw.get("plcs") or []:
+            ep = str(p.get("endpoint") or "")
+            ok = p.get("ok") is True
+            plcs.append({"endpoint": ep, "ok": ok, "names": names.get(ep, [])})
+            if not ok:
+                who = ", ".join(names.get(ep, [])) or "PLC"
+                problems.append(f"{who} ({ep}) kan ikke nås fra den nye opsætning")
+        probed = {p["endpoint"] for p in plcs}
+        for ep, who in names.items():          # adresser, der ikke nåede med (over loftet på PROBE_MAX), er heller ikke kontrolleret
+            if ep not in probed:
+                unchecked += [n for n in who if n not in unchecked]
+        return {"ts": raw.get("ts"), "unchecked": unchecked, "gateway": gw, "gateway_source": raw.get("gateway_source", ""), "in_subnet": raw.get("in_subnet", "skipped"),
+                "arp": raw.get("arp", "skipped"), "plcs": plcs, "problems": problems, "ok": not problems}
 
     def watchdog(self) -> dict[str, Any] | None:
         """DHCP-vagtens seneste tilstand (skrives af deploy/net-watchdog.sh); forældet efter 3 minutter → None."""
@@ -206,6 +272,11 @@ class NetworkService:
             raise ServiceError(400, "Maskinen har ingen (understøttet) DHCP-klient — på ifupdown kræves dhcpcd (apt install dhcpcd-base). Vælg Fast IP, eller installér klienten (siden opdateres selv inden for et halvt minut)")
         if self.status()["busy"]:
             raise ServiceError(409, "En netværksændring er allerede i gang")
+        probes: list[str] = []
+        try:
+            probes = list(self.plc_endpoints()) if self.plc_endpoints else []
+        except Exception:     # uden PLC-adresser kontrolleres gatewayen stadig
+            log.warning("PLC-adresser til netværkskontrollen kunne ikke hentes", exc_info=True)
         req_id = str(int(time.time()))
         self.dir.mkdir(parents=True, exist_ok=True)
         for stale in ("network.confirm", "network.revert"):
@@ -213,17 +284,26 @@ class NetworkService:
         target = {k: cfg[k] for k in ("interface", "mode", "ip", "prefix", "gateway", "dns", "hostname", "fallback_after")}
         (self.dir / "network.pending.json").write_text(json.dumps(target), encoding="utf-8")
         tmp = self.dir / "network.request.tmp"
-        tmp.write_text(build_request(cfg, actor, req_id), encoding="utf-8")
+        tmp.write_text(build_request(cfg, actor, req_id, probes), encoding="utf-8")
         tmp.replace(self.dir / "network.request")   # først nu ser hjælperen den
         log.warning("Netværksændring anmodet af %s: %s %s/%s", actor, cfg["mode"], cfg["ip"], cfg["prefix"])
         return self.status()
 
-    def confirm(self) -> dict[str, Any]:
+    def confirm(self, override: bool = False) -> dict[str, Any]:
+        """Bekræft den ventende ændring. Fandt kontrollen før bekræftelse problemer (DRI-10), kræves `override` — et aktivt valg
+        ("bekræft alligevel"); uden det afvises med en specifik besked (409), og den gamle opsætning gendannes ved fristen."""
         st = self.status()
         if st["state"] != "waiting_confirm":
             raise ServiceError(409, "Der er ingen netværksændring, der venter på bekræftelse (tiden kan være gået — så er den gamle opsætning gendannet)")
+        checks = st.get("checks")
+        if checks and not checks["ok"] and not override:
+            raise ServiceError(409, "Kontrollen fandt problemer: " + "; ".join(checks["problems"]) +
+                               ". Bekræft kun alligevel, hvis du ved, at det er i orden — ellers tryk Fortryd (ellers gendannes den gamle opsætning ved fristen).")
         self._atomic("network.confirm", "ok\n")
-        log.warning("Netværksændring bekræftet")
+        if checks and not checks["ok"]:
+            log.warning("Netværksændring bekræftet ALLIGEVEL trods kontrollen: %s", "; ".join(checks["problems"]))
+        else:
+            log.warning("Netværksændring bekræftet")
         return self.status()
 
     def revert(self) -> dict[str, Any]:

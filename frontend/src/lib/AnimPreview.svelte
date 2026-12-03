@@ -5,8 +5,10 @@
   import type { TagMeta } from './api';
   import { buildPreview, playState, previewValues } from './animPreview';
   import { renderAll } from './canvas';
+  import { newScopeClass, scopeCss } from './svgScope';
   import type { SymbolConfig } from './symbolConfig';
 
+  const scope = newScopeClass();   // eget scope: tegningens stylesheet må ikke ramme andre forhåndsvisninger
   let { cfg, element, svg, kindOf, metaOf, rangeOf }: {
     cfg: SymbolConfig; element: string;
     /** Hele tegningens SVG (symbolet findes i den via element-id'et) */
@@ -41,6 +43,7 @@
       const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
       const src = doc.querySelector(`[id="${CSS.escape(id)}"]`);
       if (!src) { found = false; return; }
+      for (const st of doc.querySelectorAll('style')) st.textContent = scopeCss(st.textContent ?? '', `.${scope}`);   // SIK-10: scopes FØR det sættes ind i siden
       for (const x of doc.querySelectorAll('svg > defs, svg > style')) h.appendChild(document.importNode(x, true));
       // Symbolets egen transform (placeringen i tegningen) medregnes ikke af getBBox på selve elementet — mål på en indpakning
       const wrap = document.createElementNS('http://www.w3.org/2000/svg', 'g') as SVGGraphicsElement;
@@ -96,7 +99,7 @@
   {#if !found}
     <p class="small muted">Symbolet kunne ikke vises (findes ikke i tegningen endnu).</p>
   {:else}
-    <div class="stage"><svg bind:this={host} xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Symbolet med animationerne"></svg></div>
+    <div class="stage"><svg bind:this={host} class={scope} xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Symbolet med animationerne"></svg></div>
   {/if}
   {#if !preview.bindings.length}
     <p class="small muted">Tilføj en animation og vælg dens kilde for at se den her.</p>

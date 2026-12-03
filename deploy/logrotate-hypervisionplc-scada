@@ -1,0 +1,12 @@
+# Logrotation for HypervisionPLC SCADA's root-hjælpere (DRI-9): opdatering, netværk, certifikater, backup-mounts, LLM, strøm.
+# Hjælperne tilføjer med >> og holder filen åben kort, så copytruncate er sikkert; mapperne ejes af root (ingen "su" nødvendig).
+# Selve tjenesten logger til journald (se journald-hypervisionplc-scada.conf).
+/var/lib/hypervisionplc-scada-net/*.log /var/lib/hypervisionplc-scada-update/*.log /var/lib/hypervisionplc-scada-tls/*.log {
+    size 1M
+    rotate 3
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}

@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { ask as askUser } from '../lib/ask';
   import { get, patch, post, type LiveValue } from '../lib/api';
   import { formatValue } from '../lib/animate';
   import { SOURCE_LABEL, sourceKind } from '../lib/tagSource';
   import { usageText, type TagUsage } from '../lib/tagUsage';
   import { pickInList } from '../lib/multiPick';
-  import { LiveClient } from '../lib/live';
+  import { LiveHandle } from '../lib/liveHub';
+  import { VIRTUAL_MIN, virtualWindow } from '../lib/virtualList';
   import { charCount, rationale, RATIONALE_MAX } from '../lib/tagAlarm';
   import { postStream } from '../lib/assist';
   import { assist } from '../lib/assistStore.svelte';
@@ -89,7 +90,39 @@
     }
   }
 
-  const live = new LiveClient((changes) => (values = { ...values, ...changes }));
+  // UI-4: serverens egen fejltekst vises (fx at abonnementet afvises ved over 2000 tags) i stedet for at værdierne bare forbliver 'unknown'
+  let liveError = $state<string | null>(null);
+  const live = new LiveHandle((changes) => (values = { ...values, ...changes }), (_p, _c, err) => { liveError = err ?? null; });
+
+  // UI-4: lange lister tegnes som et vindue (kun rækkerne omkring det synlige), og kun disse tags abonneres på live — så et anlæg med
+  // tusindvis af tags hverken fylder siden eller rammer serverens loft på 2000 tags pr. abonnement. Rækkerne har fast højde (se CSS).
+  const ROW_H = 44;
+  const virtual = $derived(tags.length > VIRTUAL_MIN);
+  let tbodyEl = $state<HTMLElement | null>(null);
+  let win = $state({ start: 0, end: 0, padTop: 0, padBottom: 0 });
+  function measure(): void {
+    if (!virtual) return;
+    const offset = tbodyEl ? -tbodyEl.getBoundingClientRect().top : 0;
+    const w = virtualWindow(tags.length, offset, window.innerHeight, ROW_H);
+    if (w.start !== win.start || w.end !== win.end) win = w;
+  }
+  let frame = 0;
+  const onScroll = (): void => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); }); };
+  // mål igen, når listen eller dens tilstand ændres (nye tags, oprettelse, redigeringspanelet skubber listen ned)
+  $effect(() => { void tags.length; void virtual; void tbodyEl; void edit; void error; untrack(measure); });
+  const shown = $derived(virtual ? tags.slice(win.start, win.end) : tags);
+  const firstIndex = $derived(virtual ? win.start : 0);
+  // abonnér kun på de tegnede rækker (og på det tag, der redigeres)
+  $effect(() => {
+    const names = shown.map((t) => t.name);
+    if (edit && !names.includes(edit.name)) names.push(edit.name);
+    live.subscribe(names);
+    // værdier for tags, der er scrollet ud, droppes (ellers vokser kortet med hver række, man har set — og en gammel værdi kunne vises igen)
+    untrack(() => {
+      const keep = new Set(names);
+      if (Object.keys(values).some((k) => !keep.has(k))) values = Object.fromEntries(Object.entries(values).filter(([k]) => keep.has(k)));
+    });
+  });
 
   async function refresh(): Promise<void> {
     try {
@@ -98,7 +131,6 @@
         plcKeys = (await get<{ key: string }[]>('/api/plcs')).map((p) => p.key);
         discoverPlc ||= plcKeys[0] ?? '';
       }
-      live.subscribe(tags.map((t) => t.name));
     } catch (e) {
       error = (e as Error).message;
     }
@@ -256,11 +288,21 @@
     }
   }
 
-  onMount(refresh);
-  onDestroy(() => live.close());
+  onMount(() => {
+    void refresh();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+  });
+  onDestroy(() => {
+    window.removeEventListener('scroll', onScroll);
+    window.removeEventListener('resize', onScroll);
+    if (frame) cancelAnimationFrame(frame);
+    live.close();
+  });
 </script>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
+{#if liveError}<div class="error" role="alert"><strong>Live-værdier:</strong> {liveError}</div>{/if}
 
 {#if canEdit}
 <section class="panel">
@@ -394,7 +436,7 @@
       <b>Forsinkelse</b>: hvor mange sekunder tilstanden skal vare, før alarmen udløses.
     </p>
     {#if [edit.alarm_hh, edit.alarm_h, edit.alarm_l, edit.alarm_ll].some((v) => v.trim() !== '') && edit.alarm_on}
-      <p class="error small">Både grænser og til/fra-alarm er udfyldt. Vælg én type: ryd grænserne (til/fra-tag) eller sæt "Til/fra-alarm" til "Ingen" (tal-tag).</p>
+      <p class="error small" role="alert">Både grænser og til/fra-alarm er udfyldt. Vælg én type: ryd grænserne (til/fra-tag) eller sæt "Til/fra-alarm" til "Ingen" (tal-tag).</p>
     {/if}
     <div class="grid-form" oninput={() => (editError = '')} onchange={() => (editError = '')}>
       <label>HH (høj-høj)<input bind:value={edit.alarm_hh} inputmode="decimal" placeholder="ingen" /></label>
@@ -425,7 +467,7 @@
     <div class="row edit-actions">
       <button class="primary" onclick={saveEdit}>Gem</button>
       <button onclick={() => (edit = null)}>Annullér</button>
-      {#if editError}<span class="error edit-error">{editError}</span>{/if}
+      {#if editError}<span class="error edit-error" role="alert">{editError}</span>{/if}
     </div>
   </section>
 {/if}
@@ -446,11 +488,22 @@
     </div>
     {#if bulkError}<p class="error" role="alert">{bulkError}</p>{/if}
   {/if}
+  {#if virtual}
+    <!-- fast plads (én linje, tabulartal): teksten skifter ved scroll, men intet flytter sig -->
+    <p class="small muted vcount" title="Listen er lang og vises i udsnit: kun de tegnede rækker får live-værdier">Udsnit: række {win.start + 1}–{win.end} af {tags.length} (kun disse får live-værdier)</p>
+    <!-- fejl ved sletning vises her i den lange liste (en ekstra række ville ændre rækkehøjden, som udsnittet regner med) -->
+    {#each Object.entries(deleteErrors) as [name, msg] (name)}
+      <div class="error row" style="justify-content: space-between" role="alert"><span><strong>{name} kan ikke slettes:</strong> {msg}</span>
+        <button class="small" onclick={() => { const { [name]: _g, ...r } = deleteErrors; deleteErrors = r; }}>OK</button></div>
+    {/each}
+  {/if}
   <div class="table-wrap">
-    <table>
-      <thead><tr>{#if canEdit}<th class="pickcol"></th>{/if}<th>Navn</th><th>Kilde</th><th>Værdi</th><th>Kvalitet</th><th>Beskrivelse</th><th></th></tr></thead>
-      <tbody>
-        {#each tags as t, i (t.name)}
+    <table class:virt={virtual}>
+      <thead><tr>{#if canEdit}<th class="pickcol"></th>{/if}<th class="c-name">Navn</th><th class="c-src">Kilde</th><th class="c-val">Værdi</th><th class="c-q">Kvalitet</th><th>Beskrivelse</th><th class="c-act"></th></tr></thead>
+      <tbody bind:this={tbodyEl}>
+        {#if virtual && win.padTop > 0}<tr class="spacer" aria-hidden="true"><td colspan={canEdit ? 7 : 6} style="height: {win.padTop}px"></td></tr>{/if}
+        {#each shown as t, k (t.name)}
+          {@const i = firstIndex + k}
           {@const v = values[t.name]}
           <tr class:editing={edit?.name === t.name} class:picked={sel.includes(t.name)}>
             {#if canEdit}<td class="pickcol"><input type="checkbox" checked={sel.includes(t.name)} aria-label="Vælg {t.name}"
@@ -459,22 +512,34 @@
             <td class="mono">{t.source}{#if sourceKind(t.source) !== 'intern'} <span class="badge" title="Hentes via PLC'ens /api/ext">{SOURCE_LABEL[sourceKind(t.source)]}</span>{/if}{#if t.priority === 'high'} <span class="badge" title="Læses med høj prioritet i PLC'ens Modbus-kø">høj prioritet</span>{/if}</td>
             <td>{formatValue(v?.value, { unit: t.unit, decimals: t.decimals, description: '', plc: t.plc })}</td>
             <td><span class="badge {v?.quality ?? 'unknown'}" title={v?.error ?? ''}>{v?.quality ?? 'unknown'}</span></td>
-            <td class="small">{t.description}{v?.error ? ` — ${v.error}` : ''}</td>
+            <td class="small" title={virtual ? `${t.description}${v?.error ? ` — ${v.error}` : ''}` : undefined}>{t.description}{v?.error ? ` — ${v.error}` : ''}</td>
             <td>{#if canEdit}<div class="row"><button onclick={() => startEdit(t)}>Redigér</button><button class="danger" onclick={() => remove(t)}>Slet</button></div>{/if}</td>
           </tr>
-          {#if deleteErrors[t.name]}
+          {#if !virtual && deleteErrors[t.name]}
             <tr class="del-error"><td colspan={canEdit ? 7 : 6}>
               <div class="error row" style="justify-content: space-between" role="alert"><span><strong>{t.name} kan ikke slettes:</strong> {deleteErrors[t.name]}</span>
                 <button class="small" onclick={() => { const { [t.name]: _g, ...r } = deleteErrors; deleteErrors = r; }}>OK</button></div>
             </td></tr>
           {/if}
         {/each}
+        {#if virtual && win.padBottom > 0}<tr class="spacer" aria-hidden="true"><td colspan={canEdit ? 7 : 6} style="height: {win.padBottom}px"></td></tr>{/if}
       </tbody>
     </table>
   </div>
 </section>
 
 <style>
+  /* Lange lister (vindues-rendering): fast rækkehøjde (ROW_H = 44 px), så afstandsrækkerne passer — lange tekster afkortes med … (titel viser alt) */
+  /* fast kolonnelayout: bredden afhænger ikke af, hvilke rækker der er tegnet (ellers hopper kolonnerne ved scroll); smalle skærme ruller sidelæns */
+  table.virt { table-layout: fixed; width: 100%; min-width: 50rem; }
+  table.virt .pickcol { width: 2.2rem; }
+  table.virt .c-name { width: 13rem; } table.virt .c-src { width: 12rem; } table.virt .c-val { width: 6.5rem; }
+  table.virt .c-q { width: 6rem; } table.virt .c-act { width: 11rem; }
+  .vcount { margin: .2rem 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; min-height: 1.3rem; }
+  table.virt tr:not(.spacer) { height: 44px; }
+  table.virt tr:not(.spacer) td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-top: 0; padding-bottom: 0; }
+  table.virt tr.spacer td { padding: 0; border: 0; }
+  table.virt tr:not(.spacer) td .row { flex-wrap: nowrap; }
   input.desc { width: 100%; min-width: 14rem; }
   input.unit { width: 5rem; }
   .ai { color: var(--accent); margin-left: .25rem; }

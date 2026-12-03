@@ -172,7 +172,7 @@
 </section>
 {/if}
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 
 {#if report}
   <div class="notice">

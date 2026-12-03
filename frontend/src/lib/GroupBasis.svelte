@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // "Opsæt de valgte samlet" (v0.63.0): de valgte symboler har forskellige opsætninger — vælg den, der er udgangspunktet.
   import { memberNames, type ConfigGroup, type Member } from './symbolCopy';
 
@@ -14,7 +15,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={onclose}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel dlg" role="dialog" aria-modal="true" aria-label="Vælg udgangspunkt" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div class="panel dlg" role="dialog" aria-modal="true" use:trapFocus aria-label="Vælg udgangspunkt" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <header class="row head">
       <h2>Vælg udgangspunkt</h2>
       <span class="muted small">{total} symboler valgt</span>

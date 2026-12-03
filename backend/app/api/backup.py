@@ -29,11 +29,13 @@ def _svc(request: Request) -> BackupService:
 
 @router.get("")
 async def download(request: Request, user: CurrentUser = Depends(require("admin"))) -> Response:
-    data = _svc(request).export(user.username)
+    # export (database + alle tegningsfiler) og serialisering er blokerende arbejde: i en tråd, ikke på event-loopet (DRI-9)
+    data = await asyncio.to_thread(_svc(request).export, user.username)
+    body = await asyncio.to_thread(json.dumps, data, ensure_ascii=False, indent=1)
     audit(request, "backup.download", "", {"plcs": len(data["plcs"]), "tags": len(data["tags"]),
                                             "drawings": len(data["drawings"])})
     name = f"scada-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
-    return Response(json.dumps(data, ensure_ascii=False, indent=1), media_type="application/json",
+    return Response(body, media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
@@ -79,7 +81,7 @@ async def restore(request: Request, user: CurrentUser = Depends(require("admin")
 
 @router.get("/files", dependencies=[ADMIN])
 async def list_files(request: Request) -> list[dict[str, Any]]:
-    return _svc(request).list_server_backups()
+    return await asyncio.to_thread(_svc(request).list_server_backups)
 
 
 @router.get("/files/{name}", dependencies=[ADMIN])

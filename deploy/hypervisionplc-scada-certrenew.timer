@@ -1,0 +1,10 @@
+[Unit]
+Description=Tjek dagligt, om det selvsignerede certifikat skal fornyes
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=3h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

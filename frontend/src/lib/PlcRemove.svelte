@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // Fjern en PLC (v3.34.0): oversigt over hvad der rammes, og valget mellem at flytte tagsene til en anden PLC eller at
   // fjerne alt (backup først, bekræft med PLC'ens nøgle). Selve arbejdet sker på serveren (services/plc_removal.py).
   import { onMount } from 'svelte';
@@ -65,7 +66,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={() => !busy && onclose()}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel dlg" role="dialog" aria-modal="true" aria-label="Fjern PLC" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div class="panel dlg" role="dialog" aria-modal="true" use:trapFocus aria-label="Fjern PLC" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <header class="row head">
       <h2>Fjern PLC'en {plc.name}</h2>
       <button class="close" onclick={onclose} disabled={busy} aria-label="Luk">✕</button>

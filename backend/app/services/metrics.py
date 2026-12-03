@@ -129,6 +129,29 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.counter("scada_log_suppressed_total", "Gentagne fejl, der ikke blev skrevet til loggen (begrænset til én pr. 10 min)", lt.get("suppressed"))
     x.gauge("scada_repeated_errors_active", "Fejl der gentager sig lige nu (nøgler i fejl)", lt.get("failing"))
 
+    un = d.get("units") or {}
+    sc = un.get("scada") or {}
+    x.gauge("scada_service_restarts", "Automatiske genstarter af SCADA-tjenesten siden sidste manuelle start (systemd NRestarts) — et OOM-drab efterfulgt af en automatisk genstart ses her, for systemd nulstiller Result=oom-kill ved næste start", sc.get("restarts"))
+    llm = un.get("llm") or {}
+    x.gauge("scada_llm_unit_restarts", "Automatiske genstarter af LLM-tjenesten siden sidste manuelle start", llm.get("restarts"))
+    x.gauge("scada_llm_memory_bytes", "LLM-tjenestens hukommelse (cgroup)", llm.get("mem_current"))
+    x.gauge("scada_llm_memory_peak_bytes", "LLM-tjenestens højeste hukommelsesforbrug (cgroup)", llm.get("mem_peak"))
+    x.gauge("scada_llm_memory_max_bytes", "LLM-tjenestens hukommelsesloft (MemoryMax)", llm.get("mem_max"))
+    x.gauge("scada_llm_oom_kills", "Processer i LLM-tjenesten dræbt af hukommelsesloftet, siden den startede (nulstilles, når tjenesten starter igen; se scada_llm_unit_restarts)", llm.get("oom_kills"))
+    x.gauge("scada_systemd_failed_units", "Fejlede systemd-enheder blandt SCADA's egne (undtagen LLM-tjenesten)",
+            None if "failed" not in un else len(un["failed"]))
+    pr = d.get("process") or {}
+    x.gauge("scada_process_oom_kills", "Processer i SCADA-tjenestens cgroup dræbt af hukommelsesloftet, siden den startede", pr.get("oom_kills"))
+    x.metric("scada_mount_free_bytes", "gauge", "Ledig plads pr. disk SCADA skriver til (data undtaget, se scada_disk_free_bytes)",
+             [({"mount": m["label"]}, m["free"]) for m in d.get("mounts") or []])
+    x.metric("scada_mount_total_bytes", "gauge", "Størrelse pr. disk SCADA skriver til",
+             [({"mount": m["label"]}, m["total"]) for m in d.get("mounts") or []])
+    dbf = d.get("db_files") or {}
+    x.metric("scada_db_file_bytes", "gauge", "Databasefilens størrelse (config = scada.db, trends = trends.db)",
+             [({"db": k}, v.get("bytes")) for k, v in dbf.items()])
+    x.metric("scada_db_wal_bytes", "gauge", "Størrelsen af databasens skrivelog (WAL); vokser den uden grænse, kan SQLite ikke tømme den",
+             [({"db": k}, v.get("wal_bytes")) for k, v in dbf.items()])
+
     disk = d.get("disk") or {}
     x.gauge("scada_disk_free_bytes", "Ledig plads på datadisken", disk.get("free"))
     x.gauge("scada_disk_total_bytes", "Datadiskens størrelse", disk.get("total"))

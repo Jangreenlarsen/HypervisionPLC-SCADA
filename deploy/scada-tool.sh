@@ -24,4 +24,16 @@ if [ -r "$ENVFILE" ]; then
     set +a
 fi
 cd "$APP/backend"
-exec "$APP/venv/bin/python" -E -m app.tool "$@"
+# Død venv (typisk efter en OS-opgradering: venv'ens python peger på en fortolker, der er væk): værktøjet bruger kun standardbiblioteket,
+# så diagnosen (check) og genskabelsen (repair-venv) kan køre med systemets python3 (DRI-9)
+if "$APP/venv/bin/python" -E -c 'import sys' >/dev/null 2>&1; then
+    PY="$APP/venv/bin/python"
+else
+    PY=$(command -v python3 || true)
+    if [ -z "$PY" ]; then
+        echo "Python-miljøet i $APP/venv virker ikke, og python3 findes ikke — installér Python 3.13 (apt install python3 python3-venv)." >&2
+        exit 1
+    fi
+    echo "BEMÆRK: Python-miljøet i $APP/venv virker ikke (OS-opgradering?) — scada-tool kører med systemets python3. Genskab: scada-tool repair-venv" >&2
+fi
+exec "$PY" -E -m app.tool "$@"

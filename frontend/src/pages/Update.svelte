@@ -137,7 +137,7 @@
   const sigText = $derived(staged ? signatureText(staged) : null);
 </script>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 
 <section class="panel">
   <h2>Opdatering</h2>
@@ -202,7 +202,7 @@
         {#if sigText}<br /><span class="small" class:sig-warn={!sigText.ok}>{sigText.text}</span>{/if}
       </div>
       {#if staged.relation === 'older'}
-        <div class="error">Pakken er ældre end den installerede version. Nedgradering understøttes ikke, fordi databasen kan være opgraderet.</div>
+        <div class="error" role="alert">Pakken er ældre end den installerede version. Nedgradering understøttes ikke, fordi databasen kan være opgraderet.</div>
       {/if}
       {#if staged.relation === 'same'}
         <label class="row"><input type="checkbox" bind:checked={reinstall} /> Samme version — geninstallér alligevel</label>

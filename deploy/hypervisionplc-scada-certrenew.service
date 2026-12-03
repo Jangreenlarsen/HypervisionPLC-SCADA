@@ -1,0 +1,13 @@
+[Unit]
+Description=Forny det selvsignerede certifikat til HypervisionPLC SCADA, når det snart udløber (root)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/hypervisionplc-scada/tls-renew.sh
+TimeoutStartSec=120
+# Hærdning (som de andre root-hjælpere): kun certifikatmappen, egne arbejds-/statusmapper og det nginx -t/reload skal bruge, kan skrives
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=-/etc/hypervisionplc-scada /var/lib/hypervisionplc-scada-net /var/lib/hypervisionplc-scada-tls -/var/log/nginx -/run

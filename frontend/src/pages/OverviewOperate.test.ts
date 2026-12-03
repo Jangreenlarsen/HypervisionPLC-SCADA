@@ -176,3 +176,35 @@ describe('spærre mod dobbeltklik (F-03)', () => {
     expect(posts).toEqual([]);
   });
 });
+
+describe('betjening med tastaturet (UI-6)', () => {
+  const key = (el: Element, type: 'keydown' | 'keyup', repeat = false) =>
+    el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', repeat, bubbles: true, cancelable: true }));
+
+  it('klikbare elementer kan nås med Tab (tabindex, rolle, navn)', () => {
+    const el = target.querySelector('#Knap')!;
+    expect(el.getAttribute('tabindex')).toBe('0');
+    expect(el.getAttribute('role')).toBe('button');
+    expect(el.getAttribute('aria-label')).toBeTruthy();
+  });
+
+  it('Enter betjener først, når tasten slippes — auto-repeat (tasten holdes nede) åbner eller sender intet', async () => {
+    const el = target.querySelector('#Knap')!;
+    key(el, 'keydown');
+    key(el, 'keydown', true);
+    key(el, 'keydown', true);
+    await settle();
+    expect(document.querySelector('.dialog')).toBeNull();
+    key(el, 'keyup');
+    await settle();
+    expect(document.querySelector('.dialog')).not.toBeNull();
+    expect(document.activeElement?.textContent?.trim()).toBe('Annullér');   // bekræftelsen starter på Annullér: et Enter mere sender ikke
+    expect(posts).toEqual([]);
+  });
+
+  it('et keyup uden et keydown på elementet (fx efter en dialog, der netop lukkede) betjener ikke', async () => {
+    key(target.querySelector('#Knap')!, 'keyup');
+    await settle();
+    expect(document.querySelector('.dialog')).toBeNull();
+  });
+});

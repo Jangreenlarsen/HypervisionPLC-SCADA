@@ -2,10 +2,17 @@
 import { applyBinding, bindingActive, parsePortFlows, resetAnim } from './animate';
 import type { Binding, LiveValue, TagMeta } from './api';
 import { sanitizeSvg } from './svg';
+import { newScopeClass } from './svgScope';
 
 /** Indsæt (saneret) SVG i containeren og gør den skalerbar. */
+const containerScopes = new WeakMap<HTMLElement, string>();
+
 export function mountSvg(container: HTMLElement, svg: string, descriptions: Record<string, string> = {}): SVGSVGElement | null {
-  container.innerHTML = sanitizeSvg(svg);
+  // SIK-10: tegningens <style> er scopet til containerens EGEN klasse (unik pr. container), og containeren er afgrænset (se app.css .hv-drawing)
+  let scope = containerScopes.get(container);
+  if (!scope) { scope = newScopeClass(); containerScopes.set(container, scope); }
+  container.classList.add('hv-drawing', scope);
+  container.innerHTML = sanitizeSvg(svg, `.${scope}`);
   const root = container.querySelector('svg');
   root?.removeAttribute('width');
   root?.removeAttribute('height');

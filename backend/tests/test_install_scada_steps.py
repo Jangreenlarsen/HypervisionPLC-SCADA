@@ -96,7 +96,7 @@ def test_install_uses_the_idempotent_steps_and_never_writes_under_data_as_root()
         if "$DATA" in stripped and not stripped.startswith("#"):
             # hver linje, der rører $DATA, er enten en as_scada-/scada_*-linje, en variabeldefinition, en opret af selve $DATA
             # (navnet ligger i /var/lib) eller en udskrift/ADVARSEL
-            assert any(k in stripped for k in ("as_scada", "scada_dir", "scada_marker", "scada_write", "DATA=", 'install -d -o scada -g scada -m 0750 "$DATA"',
+            assert any(k in stripped for k in ("as_scada", "scada_dir", "scada_marker", "scada_write", "hw_is_admin_choice", "DATA=", 'install -d -o scada -g scada -m 0750 "$DATA"',
                                               "useradd", "SCADA_DATA_DIR", "ADVARSEL", "echo", "ELSEIF")), stripped
 
 

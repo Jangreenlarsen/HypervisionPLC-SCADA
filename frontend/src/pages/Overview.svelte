@@ -1,11 +1,13 @@
 <script lang="ts">
+  import { trapFocus } from '../lib/focusTrap';
+  import { modalAbove } from '../lib/modalGuard';
   import { lastDrawing, rememberDrawing } from '../lib/nav';
   import { flashPressed } from '../lib/pulseFlash';
   import { onDestroy, onMount, tick } from 'svelte';
   import { alarmMarks } from '../lib/alarmMark';
   import { mountCharts } from '../lib/chartRender';
   import { applyAlarmBadges, markNavClickable, navTarget, NAV_TARGETS } from '../lib/navSymbols';
-  import { loadAcked, pruneAcked, saveAcked, splitProblems } from '../lib/plcAck';
+  import { loadAcked, pruneAckedWhenKnown, saveAcked, splitProblems } from '../lib/plcAck';
   import MessageSlot from '../lib/MessageSlot.svelte';
   import ChartBig from '../lib/ChartBig.svelte';
   import type { Msg } from '../lib/messages';
@@ -13,12 +15,13 @@
   import { clickFor, parseSetpoint, positionLabel, positions, rangeText, toggleQuestion } from '../lib/actions';
   import { formatValue } from '../lib/animate';
   import { byTag as indexByTag, fitSvg, mountSvg, onLayoutChange, renderAll, renderBinding } from '../lib/canvas';
-  import { LiveClient } from '../lib/live';
+  import { LiveHandle } from '../lib/liveHub';
   import { clearOverlays, drawOverlay, markPassive } from '../lib/symbolOverlay';
   import { clickAction, clickSide, isOperable, showsBadge, lockedPosition, needsPin, operateLabel, pickAction, STATE_TXT, stepTarget, type SymbolState, type SymbolView } from '../lib/symbolUi';
   import { panBy, pickDrawing, zoomAt, zoomLevel, type View } from '../lib/viewport';
   import { breadcrumb, childrenOf, flatOrder, indentedName } from '../lib/drawingTree';
-  import { createLoadGuard, shouldLoadFromHash } from '../lib/loadGuard';
+  import { plcChip } from '../lib/topbar';
+  import { createLoadGuard, drawingPrint, shouldLoadFromHash } from '../lib/loadGuard';
   import { SEND_TIMEOUT_MS, bindingBlock, connectionBlock, createSendGuard, enterSubmits, expectedOf, operateBlock, recentStep, type LastStep } from '../lib/safeOperate';
 
   // Betjening afbrydes efter samme tid som spærren mod dobbeltklik varer. Serveren kan have udført et afbrudt kald; toggle og
@@ -39,7 +42,10 @@
     writes: { tag: string; value: number; pulse: boolean }[] | null; error: string; busy: boolean;
   }
 
-  let drawings = $state<{ id: string; name: string; start?: boolean; disabled?: boolean; parent_id?: string | null }[]>([]);
+  interface DrawingRow { id: string; name: string; start?: boolean; disabled?: boolean; parent_id?: string | null; active_version?: number; updated_at?: unknown }
+  let drawings = $state<DrawingRow[]>([]);
+  // UI-3: aftryk af den tegning, der vises (udgivet version, ændringstidspunkt, deaktiveret) — ændres det på serveren, genindlæses tegningen
+  let shownPrint = '';
   let selected = $state('');
   // Tegningshierarki (v6.22.0, ISA-101): vælgeren indrykket, brødkrumme og undertegninger. Listen er allerede filtreret efter
   // brugerens adgang (en skjult forælder kommer som parent_id = null), så en begrænset bruger kun ser sine egne led.
@@ -57,6 +63,7 @@
   function ackPlc(key: string): void { acked = new Set([...acked, key]); saveAcked(acked); }
   function unackAll(): void { acked = new Set(); saveAcked(acked); }
   let connected = $state(false);
+  let liveError = $state<string | null>(null);   // serverens afvisning af live-abonnementet (fx over 2000 tags) — vises i stedet for tavse 'unknown'-værdier
   let staleSince = $state<number | null>(null);   // UI-1: tidspunkt for de sidste data, før forbindelsen blev tabt
   let dialog = $state<Dialog | null>(null);
   let symDialog = $state<SymDialog | null>(null);
@@ -144,6 +151,9 @@
     if (!pointers.size) dragStart = null;
   }
   let toastTimer: ReturnType<typeof setTimeout>;
+  // UI-6: et bekræftelsestrin (skriv, skift, puls) starter med fokus på Annullér — et enkelt Enter udfører aldrig en skrivning til PLC'en
+  let dlgCancel = $state<HTMLButtonElement | null>(null);
+  $effect(() => { if (dialog?.step === 'confirm' && dlgCancel) queueMicrotask(() => dlgCancel?.focus()); });
 
   const values: Record<string, LiveValue> = {};
   // `values` er et almindeligt objekt (tegningens render-funktioner læser det direkte). Dialogerne skal alligevel vise den levende
@@ -197,7 +207,7 @@
     });
   }
 
-  const live = new LiveClient(
+  const live = new LiveHandle(
     (changes) => {
       Object.assign(values, changes);
       liveRev++;
@@ -207,12 +217,13 @@
         if (el) overlay(el);
       }
     },
-    (p, c) => {
+    (p, c, err, known) => {
       plcs = p;
       connected = c;
+      liveError = err ?? null;
       staleSince = live.staleSince;
-      const kept = pruneAcked(acked, p);   // en PLC der er i orden igen: ny fejl vises igen
-      if (kept.size !== acked.size) { acked = kept; saveAcked(acked); }
+      const kept = pruneAckedWhenKnown(acked, p, known);   // en PLC der er i orden igen: ny fejl vises igen (først når PLC-status er kendt: F-21)
+      if (kept.size !== acked.size) { acked = new Set(kept); saveAcked(acked); }
     },
   );
 
@@ -258,14 +269,22 @@
 
   /** Indlæs en tegning. Hurtige skift: kun den NYESTE indlæsning må sætte visning, valg og adresse (efter hver await tjekkes det). */
   const loads = createLoadGuard();
-  async function load(id: string): Promise<void> {
-    error = '';
+  async function load(id: string, background = false): Promise<void> {
+    if (!background) error = '';
     if (!id) return;
     const token = loads.begin(id);
+    const print = drawingPrint(drawings.find((d) => d.id === id));   // aftrykket FØR hentningen: er tegningen nyere, ses det ved næste tjek
+    let committed = false;                                       // den nye tegning er sat (fejl efter dette rører ikke den viste tegning)
     try {
       const fetched = await get<DrawingView>(`/api/drawings/${encodeURIComponent(id)}/view`);
       if (!loads.isLatest(token)) return;
+      // Baggrundsopdatering (ny udgivet version): en dialog, en stor graf eller et træk kan være åbnet, mens svaret var undervejs — så venter vi
+      // til næste tjek (aftrykket er uændret, så den hentes igen); intet må forsvinde under en betjening
+      if (background && (dialog || symDialog || bigChart || pointers.size > 0)) return;
+      if (background) error = '';
       view = fetched;
+      committed = true;
+      shownPrint = print;
       selected = id;
       if (location.hash !== `#overview/${id}`) history.replaceState(null, '', `#overview/${id}`);
       await tick();
@@ -306,15 +325,56 @@
         if (s.chart?.tags?.length) svgRoot?.querySelector(`#${CSS.escape(element)}`)?.classList.add('hv-chart-sym');
         overlay(element);
       }
+      markKeyboard();
       live.subscribe([...new Set([...byTag.keys(), ...pseudoOf.keys(), ...Object.values(symbolsOf()).map((s) => s.tag ?? '').filter(Boolean)])]);
       stopCharts();
       stopCharts = mountCharts(svgRoot, symbolsOf(), view.tags);   // trendgrafer (v0.91.0)
     } catch (e) {
-      if (!loads.isLatest(token)) return;       // en forældet indlæsning må hverken tømme visningen eller vise sin fejl
-      view = null;
+      if (!loads.isLatest(token)) return;       // en forældet indlæsning må hverken ændre visningen eller vise sin fejl
+      // F-07: en fejl ved indlæsning efterlader den tegning, der allerede vises (med dens live-værdier), og viser fejlen; valg og adresse
+      // sættes tilbage til den viste tegning, så vælgeren ikke siger noget andet end tegningen
       error = `Kunne ikke vise tegningen: ${(e as Error).message}`;
+      if (!committed && view) {
+        selected = view.id;
+        if (/^#overview/.test(location.hash) && location.hash !== `#overview/${view.id}`) history.replaceState(null, '', `#overview/${view.id}`);
+      }
     } finally {
       loads.finish(token);
+    }
+  }
+
+  // UI-3 (F-06): en ny udgivet version af tegningen (eller deaktivering, omdøbning, nyt hierarki) vises uden at man genindlæser siden. Tegningslisten
+  // hentes jævnligt og når fanen vises igen; ændres aftrykket for den viste tegning, hentes den igen. Live-forbindelsen røres ikke (samme klient,
+  // nyt tag-sæt). Står en dialog eller en stor graf åben, venter genindlæsningen til næste tjek (intet må forsvinde under en betjening).
+  const REFRESH_MS = 30_000;
+  let refreshing = false;
+  async function checkPublished(): Promise<void> {
+    if (destroyed || refreshing || document.hidden || !view || !selected || loads.inFlight !== null) return;
+    refreshing = true;
+    try {
+      const list = await get<DrawingRow[]>('/api/drawings');
+      if (destroyed) return;
+      drawings = list;
+      const cur = list.find((d) => d.id === selected);
+      if (cur && drawingPrint(cur) !== shownPrint && !dialog && !symDialog && !bigChart && loads.inFlight === null) await load(selected, true);
+    } catch (e) {
+      // Næste tjek prøver igen; mistet forbindelse vises allerede ("Ingen forbindelse") og et 401 viser login — ingen ekstra fejl her
+      console.warn('Tjek af tegningslisten fejlede:', (e as Error).message);
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  /** UI-6: alt der kan betjenes eller åbner noget i tegningen (klik-bindinger, symboler, genveje, trendgrafer) kan nås med Tab og betjenes med Enter/Mellemrum. */
+  function markKeyboard(): void {
+    if (!svgRoot) return;
+    for (const el of svgRoot.querySelectorAll('.hv-clickable, .hv-chart-sym')) {
+      if (el.hasAttribute('data-hv-kbd')) continue;
+      const name = symName(el.id) || el.getAttribute('data-hv-name') || el.id;
+      el.setAttribute('data-hv-kbd', '');
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', name);
     }
   }
 
@@ -360,14 +420,45 @@
     return null;
   }
 
-  async function onCanvasClick(e: MouseEvent): Promise<void> {
+  function onCanvasClick(e: MouseEvent): Promise<void> | void {
     if (view?.disabled) return;   // offline: ingen betjening, ingen genveje
     if (dragged) {
       dragged = false; // afslutningen på et træk/knib er ikke et klik
       return;
     }
+    return activate(e.target as Element, e);
+  }
+
+  /** Tastatur (UI-6): Enter/Mellemrum på et fokuseret tegningselement gør det samme som et klik på det — men først, når tasten SLIPPES (keyup).
+   *  Auto-repeat (tasten holdes nede) sender kun keydown; ellers ville en gentaget Enter ramme knappen i den dialog, der netop er åbnet
+   *  (fx *Send puls*), og sende uden at operatøren har valgt det. */
+  let keyDownOn: Element | null = null;
+  const kbdTarget = (e: KeyboardEvent): Element | null => {
+    const el = (e.target as Element | null)?.closest?.('[data-hv-kbd]') ?? null;
+    return el && container.contains(el) ? el : null;
+  };
+  function onCanvasKeyDown(e: KeyboardEvent): void {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = kbdTarget(e);
+    if (!el) return;
+    e.preventDefault();                    // Mellemrum må ikke scrolle siden; selve betjeningen sker ved keyup
+    if (!e.repeat) keyDownOn = el;
+  }
+  function onCanvasKeyUp(e: KeyboardEvent): Promise<void> | void {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = kbdTarget(e);
+    const started = keyDownOn;
+    keyDownOn = null;
+    if (!el || el !== started || view?.disabled) return;   // tasten blev trykket ned et andet sted (fx i en dialog, der lukkede)
+    e.preventDefault();
+    return activate(el);
+  }
+
+  /** Betjen et tegningselement — fra klik (`e` = musen; venstre/højre-betjening bruger musens position) eller fra tastaturet (uden `e`). */
+  async function activate(target: Element, e?: MouseEvent): Promise<void> {
+    if (view?.disabled) return;
     // Genvej (data-hv-nav): åbn Alarmer, Trends eller Energi
-    const nav = navTarget(e.target as Element);
+    const nav = navTarget(target);
     if (nav) {
       // Driftpanelet må åbne Alarmer og Trends (v0.105.0); Energi hører ikke til driftbilledet
       if (panel && nav === 'energy') showToast('error', `${NAV_TARGETS[nav]} kan ikke åbnes på driftpanelet`);
@@ -375,18 +466,18 @@
       return;
     }
     // Trendgraf: vis den i stor udgave (v1.15.0) — også for operatører og viewere, det er kun visning
-    const chartEl = chartTarget(e.target as Element);
+    const chartEl = chartTarget(target);
     if (chartEl) {
       const s = symbolsOf()[chartEl];
       if (s?.chart) bigChart = { cfg: s.chart, title: s.chart.title || symName(chartEl) };
       return;
     }
-    const element = symbolTarget(e.target as Element);
+    const element = symbolTarget(target);
     if (element) {
       await clickSymbol(element, e);
       return;
     }
-    const b = clickTarget(e.target as Element);
+    const b = clickTarget(target);
     if (!b || !view) return;
     if (b.anim === 'click:goto') {
       if (drawings.some((d) => d.id === b.params.drawing)) await gotoDrawing(b.params.drawing);
@@ -661,6 +752,7 @@
   }
 
   function onKey(e: KeyboardEvent): void {
+    if (modalAbove(document.querySelector('.dialog[aria-modal="true"]'))) return;   // et spørgsmål eller login-overlay ligger oven på: Escape/Enter er ikke vores
     if (symDialog && !symDialog.busy) {
       if (e.key === 'Escape') symDialog = null;
       return;
@@ -672,11 +764,12 @@
   }
 
   let destroyed = false;
+  let refreshTimer: ReturnType<typeof setInterval> | undefined;
   onMount(async () => {
     stopLayout = onLayoutChange(fit, container);
     container.addEventListener('wheel', onWheel, { passive: false }); // passive:false — ellers kan siden ikke forhindres i at scrolle
     try {
-      drawings = await get<{ id: string; name: string; disabled?: boolean; parent_id?: string | null }[]>('/api/drawings');
+      drawings = await get<DrawingRow[]>('/api/drawings');
     } catch (e) {
       error = (e as Error).message;
       return;
@@ -691,6 +784,8 @@
       // Ingen adgang til sessionStorage — start-tegningen bruges
     }
     selected = pickDrawing(drawings, route.split('/')[1], last);
+    refreshTimer = setInterval(() => void checkPublished(), REFRESH_MS);
+    document.addEventListener('visibilitychange', checkPublished);
     await load(selected);
   });
 
@@ -700,11 +795,14 @@
     stopLayout?.();
     container?.removeEventListener('wheel', onWheel);
     window.removeEventListener('hashchange', onHash);
+    document.removeEventListener('visibilitychange', checkPublished);
+    clearInterval(refreshTimer);
     live.close();
     clearTimeout(toastTimer);
   });
 
   const problems = $derived(splitProblems(plcs, acked));
+  const plcSummary = $derived(plcChip(plcs, connected, null, true));
   // Alle beskeder samles ét sted og vises i MessageSlot (fast plads i værktøjslinjen) — aldrig som bannere, der skubber tegningen
   const messages = $derived.by((): Msg[] => {
     const out: Msg[] = [];
@@ -717,6 +815,7 @@
       out.push({ id: `plc:${key}`, kind: 'error', text: `PLC ${p.name || key}: ${p.message || 'ingen forbindelse — kontakt en tekniker'}`,   // (fejlteksten sendes kun til tekniker/admin, SIK-7)
         action: { label: 'Kvittér', run: () => ackPlc(key), title: "Skjul fejlen her, til PLC'en har været i orden igen (gælder kun denne browser)" } });
     }
+    if (liveError && connected) out.push({ id: 'live-error', kind: 'warn', text: `Live-værdier: ${liveError}` });
     if (!connected) out.push({ id: 'offline', kind: 'warn', text: `Forbindelsen til SCADA-serveren er afbrudt — værdierne er ikke opdaterede${staleSince ? ` (data fra ${staleTime(staleSince)})` : ''}. Forsøger igen …` });
     if (view?.disabled) {
       out.push({ id: 'disabled', kind: 'warn', text: 'Tegningen er deaktiveret — den er offline: ingen live-værdier og ingen betjening. En tekniker kan aktivere den igen under Tegninger.' });
@@ -782,9 +881,14 @@
     </span>
   {/if}
   <span class="badge conn {connected ? 'connected' : 'error'}">{connected ? 'Live' : 'Ingen forbindelse'}</span>
-  {#each Object.entries(plcs) as [key, p]}
-    <span class="badge {p.state}" title={p.message || p.state}>{p.name || key}: {p.state}{p.sse === 'connected' ? ' · SSE' : ''}</span>
-  {/each}
+  <!-- Fast plads til PLC-badges (F-22): rækken har sin højde, før PLC-status er kommet — tegningen flytter sig ikke, når badgene dukker op -->
+  <!-- Smal skærm og mange PLC'er: ét samlet mærke (antal i orden af alle, værste tilstand) i stedet for badges, der skjules uden varsel -->
+  <span class="plcs" class:many={Object.keys(plcs).length > 3}>
+    {#each Object.entries(plcs) as [key, p]}
+      <span class="badge plcs-full {p.state}" title={p.message || p.state}>{p.name || key}: {p.state}{p.sse === 'connected' ? ' · SSE' : ''}</span>
+    {/each}
+    {#if Object.keys(plcs).length}<span class="badge plcs-sum {plcSummary.level === 'pending' ? 'connecting' : plcSummary.level}" title={plcSummary.title}>{plcSummary.label}</span>{/if}
+  </span>
   <MessageSlot {messages} />
 </div>
 {#if hasHierarchy}
@@ -820,7 +924,7 @@
 
 <div class="canvas-wrap">
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="canvas" class:zoomed={zoom > 1.0001} class:off={view?.disabled} class:stale={stale} bind:this={container} onclick={onCanvasClick}
+<div class="canvas" class:zoomed={zoom > 1.0001} class:off={view?.disabled} class:stale={stale} bind:this={container} onclick={onCanvasClick} onkeydown={onCanvasKeyDown} onkeyup={onCanvasKeyUp}
   onpointerdown={onPointerDown} onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={onPointerUp}
   onpointerleave={onPointerUp}></div>
 {#if stale}
@@ -845,7 +949,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={() => !d.busy && (symDialog = null)}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="panel dialog" role="dialog" aria-modal="true" aria-label={d.name} tabindex="-1" onclick={(e) => e.stopPropagation()}>
+    <div class="panel dialog" role="dialog" aria-modal="true" use:trapFocus aria-label={d.name} tabindex="-1" onclick={(e) => e.stopPropagation()}>
       <h2>{d.name}</h2>
       {#if d.sym.op === 'positions'}
         <p class="muted small">
@@ -888,8 +992,8 @@
       {:else}
         <p>Send en puls på {d.sym.pulse_ms ?? 500} ms?</p>
       {/if}
-      {#if symBlock}<div class="error">{symBlock}</div>{/if}
-      {#if d.error}<div class="error">{d.error}</div>{/if}
+      {#if symBlock}<div class="error" role="alert">{symBlock}</div>{/if}
+      {#if d.error}<div class="error" role="alert">{d.error}</div>{/if}
       <div class="row">
         {#if d.sym.op === 'positions'}
           {#if d.pick !== null}
@@ -898,7 +1002,7 @@
         {:else}
           <button class="primary" onclick={() => submitSymbol()} disabled={d.busy || !!symBlock}>{d.sym.op === 'entry' ? 'OK' : 'Send puls'}</button>
         {/if}
-        <button onclick={() => (symDialog = null)} disabled={d.busy}>Annullér</button>
+        <button data-autofocus onclick={() => (symDialog = null)} disabled={d.busy}>Annullér</button>
       </div>
     </div>
   </div>
@@ -908,7 +1012,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={() => !dialog?.busy && (dialog = null)}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="panel dialog" role="dialog" aria-modal="true" aria-label={dName} tabindex="-1" onclick={(e) => e.stopPropagation()}>
+    <div class="panel dialog" role="dialog" aria-modal="true" use:trapFocus aria-label={dName} tabindex="-1" onclick={(e) => e.stopPropagation()}>
       <h2>{dName}</h2>
       <p class="muted small">
         Nu: <strong>{dialog.binding.anim === 'click:select' ? (positionLabel(dialog.binding.params, dLive?.value) ?? formatValue(dLive?.value, dMeta)) : formatValue(dLive?.value, dMeta)}</strong>
@@ -936,8 +1040,8 @@
       {:else}
         <p>Send en puls på {dialog.binding.params.ms ?? 500} ms til <strong>{dName}</strong>?</p>
       {/if}
-      {#if dBlock}<div class="error">{dBlock}</div>{/if}
-      {#if dialog.error}<div class="error">{dialog.error}</div>{/if}
+      {#if dBlock}<div class="error" role="alert">{dBlock}</div>{/if}
+      {#if dialog.error}<div class="error" role="alert">{dialog.error}</div>{/if}
       <div class="row">
         {#if !(dialog.binding.anim === 'click:select' && dialog.step === 'input')}
           <button class="primary" onclick={submitDialog} disabled={dialog.busy || !!dBlock}>
@@ -947,7 +1051,7 @@
         {#if (dialog.binding.anim === 'click:write' || dialog.binding.anim === 'click:select') && dialog.step === 'confirm'}
           <button onclick={() => dialog && (dialog.step = 'input')} disabled={dialog.busy}>Tilbage</button>
         {/if}
-        <button onclick={() => (dialog = null)} disabled={dialog.busy}>Annullér</button>
+        <button data-autofocus bind:this={dlgCancel} onclick={() => (dialog = null)} disabled={dialog.busy}>Annullér</button>
       </div>
     </div>
   </div>
@@ -998,6 +1102,12 @@
   .canvas { touch-action: none; } /* knib/træk styres af os, ikke browserens side-zoom */
   .canvas.off, .canvas.stale { filter: grayscale(1); opacity: .55; }
   .canvas-wrap { position: relative; }
+  .plcs { display: flex; flex: 1 1 14rem; flex-wrap: nowrap; align-items: center; gap: .5rem; min-width: 0; min-height: 1.7rem; overflow-x: auto; scrollbar-width: none; }
+  .plcs .badge { flex: none; white-space: nowrap; }
+  .plcs-sum { display: none; }
+  .plcs.many .plcs-full { display: none; }
+  .plcs.many .plcs-sum { display: inline-block; }
+  @media (max-width: 640px) { .plcs .plcs-full { display: none; } .plcs .plcs-sum { display: inline-block; } }
   .toolbar .conn { display: inline-block; width: 8.5rem; text-align: center; }   /* Live ↔ Ingen forbindelse flytter intet */
   .stale-note {
     position: absolute; top: .75rem; left: 50%; transform: translateX(-50%); z-index: 5; pointer-events: none;
@@ -1008,6 +1118,7 @@
   .canvas.zoomed:active { cursor: grabbing; }
   .zoom { gap: .25rem; align-items: center; }
   .zoom button { min-width: 2rem; }
+  .canvas :global([data-hv-kbd]:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
   .canvas :global(svg) {
     display: block;
     width: 100%; /* overskrives af fit() med tegningens præcise størrelse */

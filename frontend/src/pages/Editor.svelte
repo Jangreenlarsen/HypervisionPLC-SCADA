@@ -9,7 +9,7 @@
   import { expressionError } from '../lib/expression';
   import { ancestorsOf, buildElements, defaultExpanded, descendantCount, displayName, relevantElements, showsId, visibleRows, type ElementInfo } from '../lib/elementTree';
   import { bindingTags, findElement, fitSvg, mountSvg, onLayoutChange, renderAll, renderBinding } from '../lib/canvas';
-  import { LiveClient } from '../lib/live';
+  import { LiveHandle } from '../lib/liveHub';
   import { ChangeTracker } from '../lib/changeTracker.svelte';
   import { setLeaveGuard } from '../lib/leaveGuard';
   import { RELOGIN_EVENT, RELOGIN_INFO, isSessionError } from '../lib/sessionGuard';
@@ -63,7 +63,7 @@
   let svgRoot: SVGSVGElement | null = null;
 
   const values: Record<string, LiveValue> = {};
-  const live = new LiveClient((changes) => {
+  const live = new LiveHandle((changes) => {
     Object.assign(values, changes);
     if (!container || !view) return;
     for (const b of effective()) if (bindingTags(b).some((t) => t in changes)) renderBinding(container, b, values, view.tags);
@@ -510,7 +510,7 @@
   <span class="muted small">Klik på et element i tegningen for at binde det til et tag.</span>
 </div>
 
-{#if error}<div class="error">{error}</div>{/if}
+{#if error}<div class="error" role="alert">{error}</div>{/if}
 {#if !drawings.length && !error}<div class="panel">Ingen tegninger endnu — <a href="#drawings">upload en</a>.</div>{/if}
 
 <div class="editor">
@@ -780,7 +780,7 @@
           </div>
         {/each}
 
-        {#if draftError}<div class="error">{draftError}</div>{/if}
+        {#if draftError}<div class="error" role="alert">{draftError}</div>{/if}
         <div class="row" style="margin-top:.6rem">
           {#if canAddBinding}<button onclick={addBinding}>+ Tilføj binding</button>{/if}
           {#if explicitMode}

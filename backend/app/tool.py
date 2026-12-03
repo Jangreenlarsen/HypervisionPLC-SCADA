@@ -3,7 +3,8 @@
 Køres på maskinen som root via `scada-tool` (deploy/scada-tool.sh) — virker også, når web-siden ikke kører:
 
     scada-tool status                          version, tjeneste, health, opdatering, disk, hukommelse, seneste fejl
-    scada-tool check                           diagnose: hvorfor starter serveren ikke?
+    scada-tool check                           diagnose: hvorfor starter serveren ikke? (også miljøfil, Python-miljø, databasens skema)
+    scada-tool repair-venv [--wheels MAPPE]    genskab Python-miljøet efter en OS-opgradering (DRI-9)
     scada-tool logs [-n N] [-f] [--fejl] [--tjeneste scada|update|nginx|llm]
     scada-tool start | stop | restart
     scada-tool update status | reset | apply FIL.tar | rollback     (rollback: symlinket tilbage til den forrige version, DRI-1)
@@ -37,6 +38,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Sequence
 
+from . import envcheck
 from .safeio import SafeDir, UnsafePath, drop_privileges, read_nofollow, refuse_symlinks
 
 APP = Path(os.environ.get("SCADA_APP_DIR") or "/opt/hypervisionplc-scada")      # (ikke det generiske "APP": det kan arves fra miljøet)
@@ -248,12 +250,32 @@ def cmd_check(_: argparse.Namespace) -> int:
 
     line(version_of() != "ukendt", "version.json kan læses", version_of())
     line(ENVFILE.is_file(), f"miljøfilen {ENVFILE} findes")
+    if ENVFILE.is_file():        # DRI-9: tastefejl i miljøfilen ignoreres tavst af systemd; ugyldige værdier giver nedbrud ved start
+        env_errors, env_warnings = envcheck.check_envfile(ENVFILE)
+        line(not env_errors, "miljøfilens værdier er gyldige", "; ".join(env_errors))
+        for w in env_warnings:
+            say(f"BEMÆRK {w}")
+    # Python-miljøet (DRI-9): efter en OS-opgradering kan venv'ens python pege på en fortolker, der ikke findes mere
+    venv_ok, venv_detail = venv_state()
+    if venv_ok is not None:
+        line(venv_ok, "Python-miljøet (venv) virker", venv_detail if not venv_ok else f"Python {venv_detail}")
     # appen skal kunne importeres med serverens egen Python (fanger en manglende import, syntaksfejl, manglende pakke)
-    code, out = run([sys.executable, "-c", "import app.main"], 90)
-    if code == 0:
-        line(True, "appen kan importeres (python -c 'import app.main')")
+    if venv_ok is False:
+        say("       (importtjekket springes over: Python-miljøet er dødt)")
     else:
-        line(False, "appen kan IKKE importeres", "sidste linjer:\n    " + "\n    ".join(out.splitlines()[-6:]))
+        code, out = run([str(APP / "venv" / "bin" / "python") if venv_ok else sys.executable, "-c", "import app.main"], 90)
+        if code == 0:
+            line(True, "appen kan importeres (python -c 'import app.main')")
+        else:
+            line(False, "appen kan IKKE importeres", "sidste linjer:\n    " + "\n    ".join(out.splitlines()[-6:]))
+    # nedgraderingsværn: databasen må ikke være fra en nyere version end koden
+    try:
+        newer = db_too_new(s)
+    except (sqlite3.Error, OSError, UnsafePath) as exc:
+        newer = None
+        say(f"BEMÆRK schema_version kunne ikke læses: {exc}")
+    if newer:
+        line(False, "databasens schema_version passer til koden", newer)
     # databaserne
     for path in (s.db_path, s.data_dir / "trends.db"):
         if not path.exists():
@@ -297,6 +319,153 @@ def cmd_check(_: argparse.Namespace) -> int:
         line(not (ua is False and age > 120), "opdateringsstatus", f"står som '{st.get('state')}' i {age / 60:.0f} min, men opdateringstjenesten kører ikke — ryd med: scada-tool update reset")
     say("\n" + ("Alt ser fint ud." if not bad else f"{bad} problem{'er' if bad != 1 else ''} fundet."))
     return 1 if bad else 0
+
+
+VENV_PYTHON_VERSION = "3.13"        # som install.sh: kun Python 3.13 (de låste hjul er bygget til den)
+
+
+def venv_state(app: Path | None = None) -> tuple[bool | None, str]:
+    """Kan programmappens venv køre sin Python? (True, "3.13") | (False, årsag) | (None, "") hvis der slet ikke er et venv (udvikling).
+
+    Efter en OS-opgradering kan `venv/bin/python` pege på en fortolker, der er væk (brudt symlink), eller på en anden Python-version end
+    de installerede biblioteker er bygget til. Så starter tjenesten ikke, og scada-tool.sh falder tilbage til systemets python3."""
+    venv = (app or APP) / "venv"
+    if not os.path.lexists(venv):
+        return None, ""
+    py = venv / "bin" / "python"
+    if not os.path.lexists(py):
+        return False, f"{py} findes ikke"
+    code, out = run([str(py), "-E", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], 15)
+    if code != 0:
+        return False, f"{py} kan ikke køres ({out.splitlines()[-1][:160] if out else 'ingen besked'}) — typisk efter en OS-opgradering. Genskab: scada-tool repair-venv"
+    if out.strip() != VENV_PYTHON_VERSION:
+        return False, f"venv'et bruger Python {out.strip()}, men SCADA kræver {VENV_PYTHON_VERSION}"
+    return True, out.strip()
+
+
+def db_too_new(s: Any) -> str | None:
+    """Teksten til `check`, hvis databasen er fra en nyere version end koden (nedgraderingsværn, DRI-9); ellers None. Læses som
+    tjenestens bruger og uden at følge symlinks (`db_schema`, SIK-2) — aldrig som root direkte i tjenestens mappe."""
+    from .storage.db import SCHEMA_VERSION, schema_too_new_text
+    found = db_schema(s)
+    return schema_too_new_text(s.db_path, found) if found is not None and found > SCHEMA_VERSION else None
+
+
+def cmd_repair_venv(a: argparse.Namespace) -> int:
+    """Genskab programmappens Python-miljø (venv) med systemets Python 3.13 og de låste biblioteker (SIK-8: --require-hashes) — efter en
+    OS-opgradering, hvor venv'ens python er død. Offline: --wheels MAPPE (wheels/ fra en udpakket OTA-pakke); ellers hentes de låste
+    versioner fra PyPI (stadig kontrolleret mod SHA256). Koden og databasen røres ikke. Det gamle miljø flyttes til venv.old, det nye bygges
+    direkte på sin plads (et venv kan ikke flyttes), og fejler noget, sættes det gamle tilbage. Virker det nuværende
+    miljø, kræves --force. Alternativ: installér en ny OTA-pakke (`scada-tool update apply`), som bygger et nyt venv."""
+    if not _is_root():
+        say("repair-venv skal køres som root.")
+        return 1
+    s = settings()
+    target = APP.resolve()
+    lock = target / "backend" / "requirements.lock"
+    if not lock.is_file():
+        say(f"{lock} findes ikke — {target} er ikke en SCADA-programmappe.")
+        return 1
+    if APP.is_symlink() and (target.parent != REL.resolve() or not RELEASE_NAME.match(target.name)):
+        say(f"{APP} peger ikke på en release-mappe i {REL} — afbrudt, intet er ændret.")
+        return 1
+    if target.stat().st_uid != os.geteuid():
+        say(f"{target} ejes ikke af root — afbrudt (tjenestens bruger må ikke kunne ændre programmappen).")
+        return 1
+    if is_running(UNITS["update"]):
+        say("Opdateringstjenesten kører lige nu — vent til den er færdig (den bygger selv et nyt Python-miljø).")
+        return 1
+    venv, old = target / "venv", target / "venv.old"
+    if any(p.is_symlink() for p in (venv, old)):
+        say(f"{venv} eller {old} er et symlink — afbrudt, intet er ændret.")
+        return 1
+    state, detail = venv_state(target)
+    if state is True and not a.force:
+        say(f"Python-miljøet virker ({detail}) — der er intet at genskabe. Brug --force for at bygge det forfra alligevel.")
+        return 1
+    py3 = shutil.which("python3")
+    if py3 is None:
+        say("python3 findes ikke — installér Python 3.13 (sudo apt install python3 python3-venv) og prøv igen.")
+        return 1
+    code, ver = run([py3, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], 15)
+    if code != 0 or ver.strip() != VENV_PYTHON_VERSION:
+        say(f"Systemets python3 er {ver.strip() or 'ukendt'}, men SCADA kræver Python {VENV_PYTHON_VERSION}. Installér en nyere SCADA-pakke "
+            "(den kan have nyere biblioteker), eller Python 3.13 — intet er ændret.")
+        return 1
+    wheels = Path(a.wheels) if a.wheels else None
+    if wheels is not None and not wheels.is_dir():
+        say(f"{wheels} er ikke en mappe (forventer wheels/ fra en udpakket OTA-pakke).")
+        return 1
+    if not confirm(f"Genskab Python-miljøet i {venv} med {py3} (tjenesten stoppes; det nuværende miljø gemmes som venv.old og sættes tilbage ved en fejl)?"):
+        return 1
+    audit(f"repair-venv {target.name}")
+    was_working = state is True
+    shutil.rmtree(old, ignore_errors=True)
+    run(["systemctl", "stop", UNITS["scada"]], 120)
+
+    def restore(why: str) -> int:
+        """Det nye miljø kasseres, og det gamle (hvis der var et) sættes tilbage på sin plads; virkede det, startes tjenesten igen."""
+        shutil.rmtree(venv, ignore_errors=True)
+        if os.path.lexists(old):
+            os.rename(old, venv)
+        say(why)
+        if was_working:
+            run(["systemctl", "start", UNITS["scada"]], 120)
+            say("Det gamle Python-miljø er sat tilbage, og tjenesten er startet igen." if wait_health(s.port, 90)
+                else "Det gamle Python-miljø er sat tilbage, men serveren svarer ikke — se: scada-tool check")
+        else:
+            say("Det gamle Python-miljø var dødt og er sat tilbage uændret; tjenesten er stadig stoppet. Prøv igen, eller installér en ny OTA-pakke.")
+        return 1
+
+    # Et venv kan ikke flyttes (shebangs og pyvenv.cfg har den absolutte sti, jf. install.sh): det nye bygges direkte på sin endelige
+    # plads, og det gamle ligger imens som venv.old
+    try:
+        if os.path.lexists(venv):
+            os.rename(venv, old)
+    except OSError as exc:
+        say(f"Det nuværende venv kunne ikke flyttes ({exc}) — afbrudt, intet er ændret.")
+        if was_working:
+            run(["systemctl", "start", UNITS["scada"]], 120)
+        return 1
+    say("Bygger nyt venv …")
+    code, out = run([py3, "-m", "venv", str(venv)], 300)
+    if code != 0:
+        return restore(f"python3 -m venv fejlede: {out[-400:]}\nInstallér pakken python3-venv (sudo apt install python3-venv) og prøv igen.")
+    vpy = str(venv / "bin" / "python")
+    pip = [vpy, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+    if wheels is not None:
+        pip += ["--no-index", "--find-links", str(wheels)]
+    say("Installerer de låste biblioteker …" + (" (offline fra " + str(wheels) + ")" if wheels else " (fra PyPI, kontrolleret mod SHA256)"))
+    steps = (("installationen af bibliotekerne", pip + ["--require-hashes", "-r", str(lock)], 1800, None),
+             ("pip check", [vpy, "-m", "pip", "check"], 600, None),
+             ("compileall", [vpy, "-m", "compileall", "-q", str(target / "backend")], 600, None),
+             ("importtjekket (import app.main)", [vpy, "-E", "-c", "import app.main"], 120, target / "backend"))
+    for step, cmd, timeout, cwd in steps:
+        code, out = _run_in(cmd, cwd, timeout) if cwd is not None else run(cmd, timeout)
+        if code != 0:
+            hint = ("\nIngen forbindelse til PyPI? Udpak en OTA-pakke (tar -xf scada-*.tar) og kør: scada-tool repair-venv --wheels scada/wheels"
+                    if wheels is None and cmd is steps[0][1] else "")
+            return restore(f"{step} fejlede: {out[-600:]}{hint}")
+    code, out = run(["systemctl", "start", UNITS["scada"]], 120)
+    if code != 0 or not wait_health(s.port, 90):
+        detail = out[-200:] if code != 0 else "ingen svar på /api/health"
+        if was_working:                          # det gamle miljø virkede: tilbage til det, så anlægget ikke står uden tjeneste
+            run(["systemctl", "stop", UNITS["scada"]], 120)
+            return restore(f"Det nye Python-miljø blev bygget, men serveren kom ikke op med det ({detail}).")
+        say(f"Python-miljøet er genskabt, men serveren svarer ikke — se: scada-tool check ({detail})")
+        return 1
+    shutil.rmtree(old, ignore_errors=True)
+    say(f"Python-miljøet er genskabt, og serveren svarer: {version_of()}")
+    return 0
+
+
+def _run_in(cmd: Sequence[str], cwd: Path, timeout: float) -> tuple[int, str]:
+    """Som `run`, men i en bestemt mappe (importtjekket skal køre i backend/)."""
+    try:
+        p = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout, errors="replace", cwd=str(cwd))
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, str(exc)
 
 
 # ------------------------------------------------------------------------------------------------- logs, start/stop
@@ -1148,7 +1317,7 @@ def _read_password() -> str:
 
 
 def cmd_user(a: argparse.Namespace) -> int:
-    from .storage.db import Database
+    from .storage.db import Database, SchemaTooNew
     s = settings()
     if not s.db_path.is_file():
         say(f"Databasen {s.db_path} findes ikke — tjek 'scada-tool config' (forkert data-mappe?).")
@@ -1156,7 +1325,11 @@ def cmd_user(a: argparse.Namespace) -> int:
     try:
         # SQLite åbnes som tjenestens bruger (ikke root): den åbner selv -wal/-shm/-journal og følger symlinks (SIK-2)
         with drop_privileges(s.data_dir):
-            db = Database(s.db_path)
+            try:
+                db = Database(s.db_path)
+            except SchemaTooNew as exc:      # nedgraderingsværn (DRI-9): intet er rørt
+                say(f"FEJL: {exc}")
+                return 1
             try:
                 return _user(a, db, s)
             finally:
@@ -1238,6 +1411,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="overblik over serveren").set_defaults(fn=cmd_status)
     sub.add_parser("check", help="diagnose: hvorfor starter serveren ikke?").set_defaults(fn=cmd_check)
+    rv = sub.add_parser("repair-venv", help="genskab Python-miljøet (efter en OS-opgradering)")
+    rv.add_argument("--wheels", help="mappen wheels/ fra en udpakket OTA-pakke (uden den hentes de låste versioner fra PyPI)")
+    rv.add_argument("--force", action="store_true", help="byg forfra, selv om det nuværende Python-miljø virker")
+    rv.set_defaults(fn=cmd_repair_venv)
     lg = sub.add_parser("logs", help="systemloggen")
     lg.add_argument("-n", type=int, default=50)
     lg.add_argument("-f", action="store_true", help="følg løbende")

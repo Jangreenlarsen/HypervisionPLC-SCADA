@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap';
   // Import til symbolbiblioteket (v3.31.0): SVG-filer (én fil = ét symbol, navnet er filnavnet) eller en bibliotekspakke
   // (.hvlib.json fra "Eksportér pakke"). Rensning og udtræk sker på serveren (services/library.py); her vælges filer,
   // sektion og hvad der sker, hvis et navn findes, og resultatet vises pr. fil.
@@ -66,7 +67,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={() => !busy && onclose()}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="panel dlg" role="dialog" aria-modal="true" aria-label={kind === 'svg' ? 'Importér SVG-symboler' : 'Importér bibliotekspakke'}
+  <div class="panel dlg" role="dialog" aria-modal="true" use:trapFocus aria-label={kind === 'svg' ? 'Importér SVG-symboler' : 'Importér bibliotekspakke'}
        tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <header class="row head">
       <h2>{kind === 'svg' ? 'Importér SVG-symboler' : 'Importér bibliotekspakke'}</h2>

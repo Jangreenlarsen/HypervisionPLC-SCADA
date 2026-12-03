@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeFragment } from './svg';
   // Tilslutningspunkterne for ét bibliotekssymbol (v2.16.0; egen komponent v6.11.0, Symboler med symbolet i centrum): de punkter,
   // rør i Tegn sættes fast i. Ændringen gælder symboler, der indsættes EFTER den; symboler i tegningerne beholder deres punkter.
   // Klik tilføjer et punkt (fanger til rørender og kantmidter), træk flytter, højreklik eller Delete fjerner.
@@ -172,9 +173,9 @@
 </p>
 <!-- klik tilføjer et punkt; træk et punkt for at flytte det; højreklik eller Delete fjerner det -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<svg bind:this={svgEl} class="stage" {viewBox} onmousedown={downOnCanvas} onmousemove={move} oncontextmenu={(e) => e.preventDefault()}>
+<svg bind:this={svgEl} class="stage hv-scope" {viewBox} onmousedown={downOnCanvas} onmousemove={move} oncontextmenu={(e) => e.preventDefault()}>
   {#if box}<rect x={box.x} y={box.y} width={box.w} height={box.h} class="bbox" />{/if}
-  <g bind:this={holder}>{@html def.svg}</g>
+  <g bind:this={holder}>{@html scopeFragment(def.svg)}</g>
   {#each ports as p, i}
     {@const l = toLocal(p)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
