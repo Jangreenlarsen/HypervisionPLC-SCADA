@@ -4,6 +4,22 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.36.1 build 0488] — 2026-12-03 — Intet datatab i editorerne: login-overlay, kladde, konflikt ved samtidig gem (UI-2)
+
+- Login som overlay ved 401 (`App.svelte`, `pages/Login.svelte`, `lib/sessionGuard.ts`): siden afmonteres ikke; anden bruger → advarsel ved ugemt; polling med backoff 5-60 s, pause i skjult fane; uigennemsigtig/sløret baggrund; tastaturgenveje blokeres (`lib/modalGuard.ts`, `draw/engine.ts`, `PortsEditor`). `live.ts`: 4401 → `sessionLost`, genforbindelse ved `RELOGIN_EVENT` (gammel socket lukkes uden handlere).
+- Kladde i Tegn (`lib/draft.ts`, `DrawEditor.svelte`): autosave i localStorage pr. bruger+tegning med basis-versionsnummer, aldrig automatisk sletning, "Behold kladden", eviction kun ved kvotefejl (ældste, > 10 min, loft).
+- Ændringstæller (`lib/changeTracker.svelte.ts`) i DrawEditor, Editor (Bindinger), SymbolEditor, PortsEditor, SymbolFlowEditor, GroupAnims; `leaveGuard`/`beforeunload` i Bindinger.
+- `POST /api/drawings/{id}/versions`: `base_version` og `base_active` → 409 (`conflict`, `latest_version`, `latest_by`, `latest_at`; `kind: active` ved tilbagerulning), atomisk i transaktionen (`storage/db.py`, `services/drawings.py`, `api/drawings.py`). Konfliktdialog (`lib/saveConflict.ts`): "Gem alligevel som kladde".
+- Tests: `test_ui2_base_version.py`, `changeTracker/draft/modalGuard/saveConflict/sessionGuard.test.ts`, `live.test.ts`. Testrace rettet i `test_health_alarms.py` og `test_alarms.py` (to hentninger i en vente-lambda gav KeyError i CI). Manual: 01-kom-i-gang, 07-tegn, 09-bindinger-og-animationer.
+
+## [6.36.0 build 0487] — 2026-12-03 — Katastrofebackup med brugere, ekstern afsendelse og øvelse i CI (DRI-2)
+
+- Planlagt backup laver også `scada-db-YYYYMMDD-HHMMSS.db.gz`: konsistent kopi (`VACUUM INTO` fra en `mode=ro`-forbindelse, i en tråd), `sessions` tømt, pladscheck (`db.auto`), oprydning efter `keep`, 0600. Indeholder brugere (hashes), nøglelås-PIN- og API-nøgle-hashes, audit og alarmhistorik — ikke `secrets.json`/`settings.json`.
+- Backupmål: nyt felt `send_db` (*Katastrofekopi*, standard fra, også for eksisterende mål), `send_db_since`; `last_db_success` gemmes i `settings.json`. Status/health-advarsel `dr_backup` (ikke SYS-alarm) og metrics. Download af backupfiler auditeres (`backup.download`).
+- `scada-tool backup restore` tager `.db.gz` (udpakning med loft, `integrity_check`, skema ≤ nuværende, fremmede triggere/views/virtuelle tabeller afvises — også for `.db`), 0600 + ejer, fjerner -wal/-shm/-journal, fsync; sletter `initial-admin-password.txt`. `SafeDir.fsync`. `scada-maint backups` rydder også katastrofekopier.
+- `docs/KATASTROFEOEVELSE.md` rettet (hvad der er i hvilken backup, settings.json, øvelseslog); `docs/PLATFORM_OG_KRAV.md` diskbudget. CI-job `dr` (`.github/ci/dr-test.sh`): installér A, lav kopi, frisk B, gendan, login + tegning + secrets ikke med.
+- Filer: `backend/app/services/backup.py`, `backup_targets.py`, `health.py`, `health_alarms.py`, `metrics.py`, `api/backup.py`, `tool.py`, `maint.py`, `safeio.py`; frontend `lib/BackupTargets.svelte`, `lib/backupTargets.ts`, `pages/Backup.svelte`; manual 13-system; tests `test_dri2.py`, `test_backup_targets.py`, `test_maint.py`, `backupTargets.test.ts`.
+
 ## [6.35.1 build 0486] — 2026-12-03 — Bølge 5b ydelse: hurtig alarmevaluering og separate læseforbindelser (PERF-1/2)
 
 - **PERF-1**: alarmevalueringen bruger et skrivebeskyttet katalog over tags/PLC'er (ugyldiggøres ved skrivning eller tilbagerulning), et niveau-indeks pr. tag og kun tags med alarmopsætning; hele evalueringen er én transaktion med SAVEPOINT pr. alarm (en fejlende alarm rulles tilbage alene, forsinkelser bevares), lyttere/notifikationer kaldes først efter COMMIT, og en transaktion, SQLite selv har rullet tilbage, afbryder evalueringen (`TransactionLost`) så intet gemmes uden at blive meldt. `PRAGMA synchronous=NORMAL` på hoveddatabasen, højst én evaluering pr. 250 ms, måling i health (`alarm_eval`) og metrics (`scada_alarm_eval_seconds`, `_rollbacks_total` m.fl.). 3000 tags/300 alarmer: 118 → 2,6 ms. Metoder med egen transaktion bruger SAVEPOINT, når de kaldes indlejret (`_begin/_commit/_rollback`).

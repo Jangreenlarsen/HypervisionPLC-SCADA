@@ -9,7 +9,7 @@ export interface Schedule {
 export interface TargetResult { at: number; ok: boolean; error: string; files: string[]; bytes: number; duration_s: number; pruned?: number }
 export interface Target {
   id: string; name: string; method: Method; enabled: boolean; host: string; port: number | null; path: string; username: string;
-  url: string; share: string; export: string; auth: 'password' | 'key'; verify_tls: boolean; send_config: boolean; send_trends: boolean;
+  url: string; share: string; export: string; auth: 'password' | 'key'; verify_tls: boolean; send_config: boolean; send_trends: boolean; send_db: boolean;
   keep: number; http_auth: 'none' | 'basic' | 'bearer'; host_key: string | null; has_password: boolean; public_key: string | null;
   last: TargetResult | null; fails: number; uploads: { ok: number; error: number }; mount: { ok: boolean; error: string } | null;
 }
@@ -31,7 +31,7 @@ export const DAYS = ['man', 'tir', 'ons', 'tor', 'fre', 'lør', 'søn'];
 
 export const emptyTarget = (): TargetForm => ({
   name: '', method: 'sftp', enabled: true, host: '', port: '', path: '', username: '', url: '', share: '', export: '', auth: 'password',
-  verify_tls: true, send_config: true, send_trends: true, keep: 7, http_auth: 'none', password: '',
+  verify_tls: true, send_config: true, send_trends: true, send_db: false, keep: 7, http_auth: 'none', password: '',
 });
 
 export function formFromTarget(t: Target): TargetForm {
@@ -42,7 +42,7 @@ export function formFromTarget(t: Target): TargetForm {
 /** Felter der hører til metoden (resten sendes ikke). Tom port → standardporten. Tom adgangskode → behold den gemte. */
 export function targetBody(f: TargetForm): Record<string, unknown> {
   const b: Record<string, unknown> = {
-    name: f.name.trim(), method: f.method, enabled: f.enabled, path: f.path.trim(), send_config: f.send_config, send_trends: f.send_trends,
+    name: f.name.trim(), method: f.method, enabled: f.enabled, path: f.path.trim(), send_config: f.send_config, send_trends: f.send_trends, send_db: f.send_db,
     keep: f.method === 'https' ? 0 : Number(f.keep),
   };
   if (['sftp', 'scp', 'ftp', 'ftps', 'smb'].includes(f.method)) {
@@ -62,6 +62,10 @@ export function targetBody(f: TargetForm): Record<string, unknown> {
   if (f.password) b.password = f.password;
   return b;
 }
+
+/** Hvad destinationen får: "konfiguration + historik + katastrofekopi". */
+export const sendsText = (t: Pick<Target, 'send_config' | 'send_trends' | 'send_db'>): string =>
+  [t.send_config && 'konfiguration', t.send_trends && 'historik', t.send_db && 'katastrofekopi'].filter(Boolean).join(' + ');
 
 export const needsPassword = (f: TargetForm): boolean =>
   f.method === 'https' ? f.http_auth !== 'none' : f.method !== 'nfs' && !((f.method === 'sftp' || f.method === 'scp') && f.auth === 'key');

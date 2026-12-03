@@ -185,7 +185,7 @@ class Maint:
         d = self.data / "backups"
         total = 0
         if d.is_dir():
-            for patterns in (("scada-*.json", "scada-*.json.gz"), ("trends-auto-*.db.gz",)):   # .json = fra før v6.32.0
+            for patterns in (("scada-*.json", "scada-*.json.gz"), ("trends-auto-*.db.gz",), ("scada-db-*.db.gz",)):   # .json = fra før v6.32.0; scada-db = katastrofekopi (DRI-2)
                 files = sorted((p for pattern in patterns for p in d.glob(pattern) if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
                 for p in files[max(0, keep):]:
                     total += self._remove(p)

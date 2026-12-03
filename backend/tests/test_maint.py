@@ -161,3 +161,15 @@ def test_main_kraever_root_for_at_udfoere(env, monkeypatch, capsys):
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     assert maint.main(["logs", "--yes"]) == 2
     assert "root" in capsys.readouterr().err
+
+
+def test_backups_rydder_katastrofekopier_som_egen_slags(env):
+    s, data, _, _ = env
+    for i in range(4):
+        p = data / "backups" / f"scada-db-2026120{i + 1}-020000.db.gz"
+        p.write_bytes(b"d" * 10)
+        os.utime(p, (1_000_000 + i, 1_000_000 + i))
+    m, _ = make(env, True)
+    m.backups(keep=2)
+    assert sorted(p.name for p in (data / "backups").glob("scada-db-*.db.gz")) == ["scada-db-20261203-020000.db.gz", "scada-db-20261204-020000.db.gz"]
+    assert list((data / "backups").glob("scada-auto-*"))              # de andre slags er stadig der

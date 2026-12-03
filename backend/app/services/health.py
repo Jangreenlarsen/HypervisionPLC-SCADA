@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .backup_targets import expected_interval_h
+from .backup_targets import DR_WARN_FACTOR, expected_interval_h
 from .. import sdnotify
 from ..config import read_version
 from ..logthrottle import log_throttle
@@ -346,6 +346,18 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
         elif age > interval_h * 3600 * BACKUP_WARN_FACTOR:
             problems.append(_problem("warn", "backup", f"Seneste backup er {age / 3600:.0f} timer gammel"))
 
+    dr = d.get("backup_dr")
+    if dr and (dr.get("interval_h") or 0) > 0 and d.get("uptime_s", 0) >= BACKUP_GRACE_S:
+        # DRI-2: uden en katastrofekopi uden for maskinen (brugere, audit) kan en ny maskine ikke overtage, hvis denne går tabt
+        if not dr.get("targets"):
+            problems.append(_problem("warn", "backup", "Der sendes ingen katastrofekopi af databasen (med brugere) til en ekstern destination — "
+                                                       "går maskinen tabt, mister du brugerne. Slå 'Katastrofekopi' til på en destination, du "
+                                                       "stoler på (System › Backup).", "dr_backup"))
+        elif dr["age_s"] is not None and dr["age_s"] > dr["interval_h"] * 3600 * DR_WARN_FACTOR:
+            problems.append(_problem("warn", "backup", f"Den seneste katastrofekopi uden for maskinen blev sendt for {dr['age_s'] / 3600:.0f} timer "
+                                                       "siden (eller er ikke sendt siden opstart) — tjek destinationerne (System › Backup).",
+                                     "dr_backup"))
+
     level = "ok"
     for p in problems:
         if LEVELS.index(p["level"]) > LEVELS.index(level):
@@ -434,6 +446,7 @@ class HealthService:
             "integration": (svc.metrics() if (svc := getattr(state, "integration_service", None)) else None),
             "backup_targets": bs.metrics() if (bs := getattr(state, "backup_scheduler", None)) else None,
             "backup_failing": bs.failing() if bs else {},
+            "backup_dr": bs.dr_status() if bs else None,       # katastrofekopi uden for maskinen (DRI-2)
             "tls_admin": ta.metrics() if (ta := getattr(state, "tls_admin", None)) else None,
             "assist": a.metrics() if (a := getattr(state, "assistant", None)) else None,
             "bindings_cache": dict(ds.cache_stats) if (ds := getattr(state, "drawing_service", None)) else None,
@@ -519,5 +532,7 @@ class HealthService:
         newest = max((b["created"] for b in autos), default=None)
         sched = getattr(state, "backup_scheduler", None)
         interval_h = expected_interval_h(sched.schedule()) if sched else state.settings.backup_hours
+        dr = state.backup_service.dr_copy_status() if hasattr(state.backup_service, "dr_copy_status") else {}
         return {"interval_h": interval_h, "count": len(autos),
-                "last_age_s": round(time.time() - newest) if newest else None}
+                "last_age_s": round(time.time() - newest) if newest else None,
+                "dr_count": dr.get("count"), "dr_age_s": dr.get("age_s"), "dr_bytes": dr.get("bytes")}

@@ -10,6 +10,9 @@
   import { ancestorsOf, buildElements, defaultExpanded, descendantCount, displayName, relevantElements, showsId, visibleRows, type ElementInfo } from '../lib/elementTree';
   import { bindingTags, findElement, fitSvg, mountSvg, onLayoutChange, renderAll, renderBinding } from '../lib/canvas';
   import { LiveClient } from '../lib/live';
+  import { ChangeTracker } from '../lib/changeTracker.svelte';
+  import { setLeaveGuard } from '../lib/leaveGuard';
+  import { RELOGIN_EVENT, RELOGIN_INFO, isSessionError } from '../lib/sessionGuard';
   import { mergeMoved, orphanGroups } from '../lib/orphans';
   import TagSelect from '../lib/TagSelect.svelte';
   import SymbolGuide from '../lib/SymbolGuide.svelte';
@@ -50,7 +53,9 @@
   let selected = $state<string | null>(null);
   let drafts = $state<Draft[]>([]); // én binding = ét tag (gid) med en eller flere animationer
   let explicitMode = $state(false); // true = elementet har (eller får) eksplicitte bindinger
-  let dirty = $state(false);
+  // Ændringstæller i stedet for et flag (UI-2): et gem kvitterer kun for de ændringer, det selv har sendt (F-05)
+  const track = new ChangeTracker();
+  const dirty = $derived(track.dirty);
   let draftError = $state('');
   let selBox = $state<Box | null>(null);
   let hoverBox = $state<Box | null>(null);
@@ -101,7 +106,8 @@
     selBox = boxOf(selected);
   }
 
-  async function load(id: string, keepSelection = false): Promise<void> {
+  /** `keepDrafts`: genindlæs tegning og bindinger, men lad formularen (de ændringer, der er lavet under et gem) stå. */
+  async function load(id: string, keepSelection = false, keepDrafts = false): Promise<void> {
     error = '';
     if (!id) return;
     rememberDrawing(id);
@@ -117,7 +123,8 @@
       redraw();
       elements = svgRoot ? buildElements(svgRoot) : [];
       expanded = defaultExpanded(scope.elements);
-      if (keepSelection && selected) select(selected, true);
+      if (keepDrafts) redraw();            // formularen (og valget) står, som den er
+      else if (keepSelection && selected) select(selected, true);
       else clearSelection();
       await loadOrphans();
       groupId = '';
@@ -132,7 +139,7 @@
     selected = null;
     drafts = [];
     explicitMode = false;
-    dirty = false;
+    track.reset();
     selBox = null;
   }
 
@@ -144,7 +151,7 @@
     const explicit = explicitFor(id);
     explicitMode = explicit.length > 0;
     drafts = toDrafts(explicit.map((b) => toForm(b)));
-    dirty = false;
+    track.reset();
     draftError = '';
     info = '';
     redraw();
@@ -164,7 +171,7 @@
   }
 
   function changed(): void {
-    dirty = true;
+    track.mark();
     draftError = '';
     redraw();
   }
@@ -227,10 +234,17 @@
     }
     try {
       const element = selected;
+      const rev = track.snapshot();   // tælleren tages samtidig med at indholdet læses (items ovenfor), før await
       await put(`/api/drawings/${encodeURIComponent(view.id)}/bindings/${encodeURIComponent(element)}`, { bindings: items });
-      dirty = false;
-      await load(view.id, true); // vælger elementet igen (og nulstiller beskeder) — derfor sættes info bagefter
-      info = items.length ? `Bindinger for "${element}" er gemt.` : `Bindinger for "${element}" er fjernet.`;
+      track.markSaved(rev);
+      if (track.dirty) {
+        // Der er rettet videre, mens gemmet var undervejs: de nye ændringer må ikke overskrives af det gemte
+        await load(view.id, true, true);
+        info = `Bindinger for "${element}" er gemt, men du har rettet videre imens — tryk Gem igen for de nyeste ændringer.`;
+      } else {
+        await load(view.id, true); // vælger elementet igen (og nulstiller beskeder) — derfor sættes info bagefter
+        info = items.length ? `Bindinger for "${element}" er gemt.` : `Bindinger for "${element}" er fjernet.`;
+      }
     } catch (e) {
       draftError = (e as Error).message;
     }
@@ -435,7 +449,36 @@
   };
   let stopLayout: (() => void) | null = null;
 
+  const onBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (dirty) e.preventDefault();
+  };
+  // Efter et nyt login i overlayet (App.svelte): ryd en gammel "sessionen er udløbet"-fejl — gemmet genforsøges ikke automatisk
+  const onRelogin = () => {
+    if (draftError && isSessionError(draftError)) { draftError = ''; info = RELOGIN_INFO; }
+    if (error && isSessionError(error)) { error = ''; info = RELOGIN_INFO; }
+  };
+  let removeLeaveGuard: (() => void) | null = null;
+
+  /** Skift tegning i listen: ugemte bindinger går tabt — spørg først, og gå tilbage til den åbne tegning ved Annullér. */
+  async function switchDrawing(): Promise<void> {
+    if (dirty && view && drawingId !== view.id && !(await askUser('Du har ændringer der ikke er gemt. Kassér dem?'))) {
+      drawingId = view.id;
+      return;
+    }
+    await load(drawingId);
+  }
+
   onMount(async () => {
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener(RELOGIN_EVENT, onRelogin);
+    removeLeaveGuard = setLeaveGuard(async () => {
+      if (!dirty) return true;
+      const leave = await askUser(
+        'Bindingerne har ændringer, der ikke er gemt — de går tabt, hvis du forlader siden. Tryk Gem under bindingerne først, eller fortsæt og kassér dem.',
+        { ok: 'Kassér og forlad', danger: true });
+      if (leave) track.reset();            // bevidst kasseret: ingen ekstra beforeunload-spørgsmål (fx ved genindlæsning efter skift af bruger)
+      return leave;
+    });
     stopLayout = onLayoutChange(onResize, container);
     try {
       drawings = await get<{ id: string; name: string }[]>('/api/drawings');
@@ -451,13 +494,16 @@
   });
 
   onDestroy(() => {
+    window.removeEventListener('beforeunload', onBeforeUnload);
+    window.removeEventListener(RELOGIN_EVENT, onRelogin);
+    removeLeaveGuard?.();
     live.close();
     stopLayout?.();
   });
 </script>
 
 <div class="row toolbar">
-  <select bind:value={drawingId} onchange={() => load(drawingId)} aria-label="Vælg tegning">
+  <select bind:value={drawingId} onchange={switchDrawing} aria-label="Vælg tegning">
     {#each drawings as d}<option value={d.id}>{d.name}</option>{/each}
   </select>
   {#if view}<a href={'#overview/' + view.id}>Vis i Overview</a>{/if}

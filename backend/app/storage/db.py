@@ -356,6 +356,19 @@ class TransactionLost(sqlite3.OperationalError):
     og forbindelsen står i autocommit. Skrivninger må ikke fortsætte som om intet var hændt — kalderen skal afbryde og begynde forfra."""
 
 
+class VersionConflict(Exception):
+    """Tegningen har fået en nyere version end den, redigeringen startede fra (UI-2). `latest`: nyeste version nu,
+    `created_at`: hvornår den blev gemt. `kind`: "version" (en nyere version findes) eller "active" (den udgivne version er skiftet,
+    fx rullet tilbage, siden redigeringen startede; `active` er den nuværende udgivne version)."""
+
+    def __init__(self, latest: int, created_at: float | None, kind: str = "version", active: int | None = None):
+        super().__init__(f"nyeste version er {latest}")
+        self.latest = latest
+        self.created_at = created_at
+        self.kind = kind
+        self.active = active
+
+
 class Catalog(NamedTuple):
     """Skrivebeskyttet øjebliksbillede af PLC'er og tags (PERF-1). Rækkerne er `MappingProxyType`: en kalder kan ikke
     ændre den delte kopi ved en fejl. `gen` er `Database.catalog_gen` da billedet blev læst."""
@@ -1014,8 +1027,12 @@ class Database:
             "SELECT * FROM drawing_versions WHERE drawing_id = ? ORDER BY version DESC", (drawing_id,)
         )
 
-    def add_drawing_version(self, drawing_id: str, name: str | None, meta: dict[str, Any], activate: bool) -> int:
-        """Opret tegning (hvis `name` er givet og den ikke findes) + ny version, atomisk."""
+    def add_drawing_version(self, drawing_id: str, name: str | None, meta: dict[str, Any], activate: bool,
+                            base_version: int | None = None, base_active: int | None = None) -> int:
+        """Opret tegning (hvis `name` er givet og den ikke findes) + ny version, atomisk. `base_version`: den nyeste version, redigeringen
+        startede fra; er den ikke længere den nyeste, rulles der tilbage og `VersionConflict` kastes (UI-2). `base_active`: den udgivne
+        version, redigeringen startede fra — kun ved `activate`: er den skiftet siden, kastes `VersionConflict(kind="active")` (en tilbagerulning
+        må ikke overskrives ubemærket). None = ingen kontrol."""
         now = time.time()
         with self._lock:
             cur = self._conn.cursor()
@@ -1030,6 +1047,15 @@ class Database:
                     "SELECT COALESCE(MAX(version), 0) + 1 FROM drawing_versions WHERE drawing_id = ?", (drawing_id,)
                 ).fetchone()
                 version = int(row[0])
+                if base_version is not None and version - 1 != base_version:
+                    latest = cur.execute("SELECT created_at FROM drawing_versions WHERE drawing_id = ? AND version = ?",
+                                         (drawing_id, version - 1)).fetchone()
+                    raise VersionConflict(version - 1, float(latest[0]) if latest else None)
+                if base_active is not None and activate:
+                    cur_active = cur.execute("SELECT active_version, updated_at FROM drawings WHERE id = ?", (drawing_id,)).fetchone()
+                    if cur_active is not None and cur_active[0] != base_active:
+                        raise VersionConflict(version - 1, float(cur_active[1]) if cur_active[1] is not None else None,
+                                              kind="active", active=int(cur_active[0]))
                 cur.execute(
                     "INSERT INTO drawing_versions(drawing_id, version, comment, size, width, height, created_at) "
                     "VALUES (?,?,?,?,?,?,?)",

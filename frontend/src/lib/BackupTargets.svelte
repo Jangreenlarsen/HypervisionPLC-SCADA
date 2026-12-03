@@ -3,7 +3,7 @@
   import { api, del, get, patch, post } from './api';
   import { ask } from './ask';
   import {
-    DAYS, METHODS, emptyTarget, fmtBytes, formFromTarget, needsPassword, scheduleText, targetBody, targetWhere,
+    DAYS, METHODS, emptyTarget, fmtBytes, formFromTarget, needsPassword, scheduleText, sendsText, targetBody, targetWhere,
     type Schedule, type Target, type TargetForm,
   } from './backupTargets';
 
@@ -93,7 +93,7 @@
 <section class="panel">
   <h2>Automatisk backup — tidsplan</h2>
   <p class="muted small">
-    Tager en backup af konfigurationen og et øjebliksbillede af trend-historikken på serveren og sender dem til destinationerne nedenfor.
+    Tager en backup af konfigurationen, et øjebliksbillede af trend-historikken og en katastrofekopi af databasen på serveren og sender dem til destinationerne nedenfor (hver destination vælger selv, hvad den får).
     {#if sched}<br />Nu: <strong>{scheduleText(sched)}</strong> · næste kørsel {when(sched.next_run)} · seneste {when(sched.last_run)}{#if sched.running} · <strong>kører nu …</strong>{/if}{/if}
   </p>
   <div class="row wrap">
@@ -126,7 +126,7 @@
             <td class="small mono">{targetWhere(t)}
               {#if t.host_key}<div class="muted">værtsnøgle {t.host_key}</div>{/if}
               {#if t.mount}<div class={t.mount.ok ? 'muted' : 'error-text'}>{t.mount.ok ? 'monteret' : `ikke monteret: ${t.mount.error}`}</div>{/if}</td>
-            <td class="small">{[t.send_config && 'konfiguration', t.send_trends && 'historik'].filter(Boolean).join(' + ')}</td>
+            <td class="small">{sendsText(t)}</td>
             <td class="small">
               {#if t.last}
                 <span class="badge {t.last.ok ? 'ok' : 'err'}">{t.last.ok ? 'ok' : 'fejl'}</span> {when(t.last.at)}
@@ -203,6 +203,11 @@
       <fieldset class="opts"><legend>Send</legend>
         <label class="check"><input type="checkbox" bind:checked={form.send_config} disabled={busy} /> Konfiguration (lille)</label>
         <label class="check"><input type="checkbox" bind:checked={form.send_trends} disabled={busy} /> Trend-historik (kan være stor)</label>
+        <label class="check"><input type="checkbox" bind:checked={form.send_db} disabled={busy} /> Katastrofekopi af databasen (brugere, audit, alarmhistorik)</label>
+        <p class="muted small">Katastrofekopien er den eneste backup, der gendanner <em>brugerne</em> på en ny maskine. Den indeholder brugernes
+          adgangskode-<em>hash</em> (ikke adgangskoderne selv), hele auditloggen, <strong>nøglelåsenes PIN-hash</strong> (en PIN er kort og kan knækkes
+          hurtigt offline) og <strong>API-nøglernes hash</strong> (integrationsnøgler virker uændret på den nye maskine) — slå den kun til på en
+          destination, du stoler på. PLC-adgangskoder og destinationernes adgangskoder er aldrig med.</p>
       </fieldset>
       {#if form.method !== 'https'}
         <label>Behold de seneste <input type="number" min="0" max="365" bind:value={form.keep} disabled={busy} /> <span class="muted small">af hver slags på fjernsiden (0 = ryd aldrig op; kun egne filer slettes)</span></label>

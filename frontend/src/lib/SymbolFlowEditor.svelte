@@ -5,6 +5,8 @@
   import { tick } from 'svelte';
   import { del, put } from './api';
   import { ask } from './ask';
+  import { ChangeTracker } from './changeTracker.svelte';
+  import { RELOGIN_INFO, clearSessionError, onRelogin } from './sessionGuard';
   import {
     FLOW_DEFAULTS, KIND_LABEL, LOOK_TXT, MEDIUM_LABEL, PIECE_TYPES, PUMP_TYPES, ROLE_LABEL, UNITS, describeState, hasProfile, lookDefault, validateDef, waysOf, wayKey, wayLabel,
     type FlowDef, type FlowKind, type FlowMedium, type FlowState, type LookAnim, type LookItem, type PortDef, type PortRole,
@@ -36,7 +38,9 @@
   let box = $state<Box | null>(null);
   let viewBox = $state('0 0 100 100');
   let picked = $state<number | null>(null);
-  let dirty = $state(false);
+  // Ændringstæller (UI-2): et gem kvitterer kun for de ændringer, det selv har sendt (F-05)
+  const track = new ChangeTracker();
+  const dirty = $derived(track.dirty);
   let busy = $state(false);
   let error = $state('');
   let info = $state('');
@@ -50,8 +54,23 @@
   const toLocal = (p: { x: number; y: number }): Pt => (box ? [box.x + p.x * box.w, box.y + p.y * box.h] : [0, 0]);
 
   function setDirty(v: boolean): void {
-    dirty = v;
-    ondirty?.(v);
+    if (v) track.mark();
+    else track.reset();
+  }
+  $effect(() => ondirty?.(dirty));
+  // Efter et nyt login i overlayet: ryd en gammel "sessionen er udløbet"-fejl
+  $effect(() => onRelogin(() => { if (clearSessionError(error)) { error = ''; info = RELOGIN_INFO; } }));
+
+  /** Læg en definition ind i formularen. */
+  function applyDef(d: FlowDef | undefined): void {
+    ports = (d?.ports ?? []).map((p) => ({ ...p }));
+    ownWays = !!d?.ways?.length;
+    ways = (d?.ways ?? []).map((w) => [w[0], w[1]] as [string, string]);
+    kind = d?.kind ?? (PIECE_TYPES.has(type) ? 'piece' : 'consumer');
+    medium = d?.medium ?? 'water';
+    capacity = d?.capacity ?? null;
+    restrict = d?.restrict ?? null;
+    states = (d?.states ?? []).map((s) => ({ name: s.name, open: [...s.open], ...(s.look?.length ? { look: s.look.map((l) => ({ ...l })) } : {}) }));
   }
 
   /** Læs symbolets boks, og start fra den rettede definition, ellers standarden. */
@@ -65,20 +84,13 @@
       const pad = Math.max(box.w, box.h) * 0.18 + 6;
       viewBox = `${box.x - pad} ${box.y - pad} ${box.w + 2 * pad} ${box.h + 2 * pad}`;
     }
-    const d = custom ?? FLOW_DEFAULTS[type];
-    ports = (d?.ports ?? []).map((p) => ({ ...p }));
-    ownWays = !!d?.ways?.length;
-    ways = (d?.ways ?? []).map((w) => [w[0], w[1]] as [string, string]);
-    kind = d?.kind ?? (PIECE_TYPES.has(type) ? 'piece' : 'consumer');
-    medium = d?.medium ?? 'water';
-    capacity = d?.capacity ?? null;
-    restrict = d?.restrict ?? null;
-    states = (d?.states ?? []).map((s) => ({ name: s.name, open: [...s.open], ...(s.look?.length ? { look: s.look.map((l) => ({ ...l })) } : {}) }));
+    applyDef(custom ?? FLOW_DEFAULTS[type]);
     lookOpen = null;
     partIds = [...(holder?.querySelectorAll('[id]') ?? [])].map((e) => e.id).filter((id) => /^[a-z0-9_]{1,40}$/.test(id));
     setDirty(false);
   }
-  $effect(() => { void type; void svg; void custom; void load(); });
+  let loading: Promise<void> = Promise.resolve();   // den igangværende indlæsning (et gem afventer den, før det evt. lægger nyere ændringer tilbage)
+  $effect(() => { void type; void svg; void custom; loading = load(); });
 
   function fracAt(e: MouseEvent): { x: number; y: number } | null {
     if (!svgEl || !box) return null;
@@ -228,14 +240,24 @@
     busy = true;
     error = info = '';
     try {
+      const rev = track.snapshot();      // tælleren tages samtidig med at definitionen læses (d ovenfor), før await
       const saved = await put<FlowDef & { type: string }>(`/api/symbol-flow/${encodeURIComponent(type)}`,
         { ports: d.ports, ways: d.ways ?? [], kind: d.kind ?? null, medium: d.medium ?? null, capacity: d.capacity ?? null, restrict: d.restrict ?? null,
           states: d.states ?? [] });
       const { type: _t, ...def } = saved;
+      track.markSaved(rev);
+      const rettetImens = track.dirty ? current() : null;   // ændringer lavet, mens gemmet var undervejs
       onsaved(type, def);
-      setDirty(false);
       await tick();    // den nye definition genindlæser editoren (og nulstiller beskeden) — vis beskeden bagefter
-      info = `Gemt: ${label} — ${KIND_LABEL[saved.kind ?? 'consumer'].split(' (')[0].toLowerCase()}, ${saved.ports.length} navngivne punkter. Det gælder alle tegninger med symbolet.`;
+      await loading;
+      if (rettetImens) {
+        applyDef(rettetImens);          // indlæsningen overskrev formularen med det gemte: læg de nyeste ændringer tilbage
+        setDirty(true);
+        info = `Gemt: ${label} — men du har rettet videre imens. Tryk Gem igen for de nyeste ændringer.`;
+      } else {
+        setDirty(false);
+        info = `Gemt: ${label} — ${KIND_LABEL[saved.kind ?? 'consumer'].split(' (')[0].toLowerCase()}, ${saved.ports.length} navngivne punkter. Det gælder alle tegninger med symbolet.`;
+      }
     } catch (e) {
       error = (e as Error).message;
     } finally {

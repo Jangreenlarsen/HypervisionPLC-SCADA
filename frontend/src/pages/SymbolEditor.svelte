@@ -7,6 +7,7 @@
   import { get } from '../lib/api';
   import { ask } from '../lib/ask';
   import { setLeaveGuard } from '../lib/leaveGuard';
+  import { RELOGIN_INFO, clearSessionError, onRelogin } from '../lib/sessionGuard';
   import { CATEGORIES, type SymbolCategory } from '../lib/symbols';
   import SymbolLibrary from '../lib/SymbolLibrary.svelte';
   import SymbolFlowEditor from '../lib/SymbolFlowEditor.svelte';
@@ -53,8 +54,19 @@
   const list = $derived(all.filter((s) =>
     (category === 'alle' || s.category === category) && (!search.trim() || s.label.toLowerCase().includes(search.trim().toLowerCase()))));
 
-  const removeLeaveGuard = setLeaveGuard(async () => !dirty || await ask('Du har ændringer, der ikke er gemt. Kassér dem og forlad siden?', { ok: 'Kassér og forlad', danger: true }));
-  onDestroy(removeLeaveGuard);
+  let discarded = false;      // brugeren har bekræftet at kassere: ingen ekstra beforeunload-spørgsmål (UI-2)
+  const removeLeaveGuard = setLeaveGuard(async () => {
+    if (!dirty) return true;
+    const leave = await ask('Du har ændringer, der ikke er gemt. Kassér dem og forlad siden?', { ok: 'Kassér og forlad', danger: true });
+    if (leave) discarded = true;
+    return leave;
+  });
+  // Lukkes fanen med ugemte ændringer, spørger browseren først (UI-2); siden bliver stående ved udløbet session (login-overlay)
+  const onBeforeUnload = (e: BeforeUnloadEvent) => { if (dirty && !discarded) e.preventDefault(); };
+  // Efter et nyt login i overlayet: ryd en gammel "sessionen er udløbet"-fejl
+  onMount(() => onRelogin(() => { if (clearSessionError(error)) { error = ''; info = RELOGIN_INFO; } }));
+  window.addEventListener('beforeunload', onBeforeUnload);
+  onDestroy(() => { removeLeaveGuard(); window.removeEventListener('beforeunload', onBeforeUnload); });
 
   onMount(async () => {
     await loadLibrary();   // egne symboler kan også have rettede punkter

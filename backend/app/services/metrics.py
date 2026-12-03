@@ -108,6 +108,11 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     b = d.get("backup", {})
     x.gauge("scada_last_backup_age_seconds", "Sekunder siden seneste automatiske backup", b.get("last_age_s"))
     x.gauge("scada_backups_stored", "Gemte automatiske backups", b.get("count"))
+    x.gauge("scada_last_dr_copy_age_seconds", "Sekunder siden seneste katastrofekopi (database med brugere) på maskinen", b.get("dr_age_s"))
+    x.gauge("scada_last_dr_copy_bytes", "Størrelse på den seneste katastrofekopi (komprimeret)", b.get("dr_bytes"))
+    dr = d.get("backup_dr") or {}
+    x.gauge("scada_dr_backup_targets", "Aktiverede backup-destinationer, der får katastrofekopien", dr.get("targets"))
+    x.gauge("scada_dr_backup_sent_age_seconds", "Sekunder siden katastrofekopien sidst blev sendt til en destination (siden opstart, hvis den ikke er sendt endnu)", dr.get("age_s"))
 
     x.gauge("scada_backup_space_problem", "En backup blev sprunget over, fordi der ikke var plads (1)", 1 if d.get("backup_space") else 0)
     cl = d.get("cleanup") or {}

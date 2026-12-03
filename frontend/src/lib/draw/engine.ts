@@ -2,6 +2,7 @@
 // uden iframe. Al vores egen logik (gitter, fang, id'er, symboler, API'et Tegn bruger) er den samme som i den gamle
 // editor: svgedit-host/scada-core.js. Her ligger kun det, SVG-Edit-appen ellers gjorde: rulleflade, zoom og tastatur.
 import SvgCanvas from '@svgedit/svgcanvas';
+import { shortcutsBlocked } from '../modalGuard';
 // @ts-expect-error — ren JS-modul uden typer (deles med den gamle værtsside)
 import { createScada } from '../../../svgedit-host/scada-core.js';
 
@@ -259,6 +260,7 @@ export function createEngine(workarea: HTMLElement, textInput: HTMLInputElement,
     t instanceof HTMLElement && t !== textInput && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName) ||
       (t instanceof HTMLInputElement && !/^(checkbox|radio|button|submit|reset|range|color)$/.test(t.type)));
   function onKey(e: KeyboardEvent): void {
+    if (shortcutsBlocked(e.target)) return;   // login-overlay (udløbet session) eller spørgsmål åbent: ingen genveje bagved (UI-2)
     if (typingInForm(e.target) || editingText()) {
       if (e.key === 'Escape' && editingText()) { canvas.textActions.toSelectMode(true); e.preventDefault(); }
       return;
@@ -324,7 +326,14 @@ export function createEngine(workarea: HTMLElement, textInput: HTMLInputElement,
   let space = false;
   let pan: { x: number; y: number } | null = null;
   const onSpace = (e: KeyboardEvent): void => {
-    if (e.code !== 'Space' || typingInForm(e.target) || editingText()) return;
+    if (e.code !== 'Space') return;
+    if (shortcutsBlocked(e.target)) {
+      // modalt vindue åbent (login-overlay, spørgsmål): ingen panorering og ingen preventDefault (mellemrum bruges af vinduets egne knapper);
+      // slippes mellemrum, mens vinduet er åbent, nulstilles panorerings-tilstanden alligevel
+      if (e.type === 'keyup' && space) { space = false; workarea.style.cursor = ''; }
+      return;
+    }
+    if (typingInForm(e.target) || editingText()) return;
     space = e.type === 'keydown';
     workarea.style.cursor = space ? 'grab' : '';
     e.preventDefault();

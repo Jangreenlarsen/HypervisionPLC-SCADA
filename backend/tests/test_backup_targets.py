@@ -91,6 +91,13 @@ class FakeBackup:
         self.trend_db = object()
         self.trend_keep = 2
         self.n = 0
+        self.dr_n = 0
+
+    def save_dr_copy(self):
+        self.dr_n += 1
+        name = f"scada-db-20261104-1200{self.dr_n:02d}.db.gz"
+        (self.backup_dir / name).write_bytes(b"x" * 50)
+        return name
 
     def save_to_server(self, kind, by):
         self.n += 1

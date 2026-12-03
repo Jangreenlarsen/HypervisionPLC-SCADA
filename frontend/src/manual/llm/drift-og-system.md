@@ -4,8 +4,8 @@ Tillæg til hjælperens LLM-manual (vises IKKE i Manual-siden) — se llm/tegn.m
 # Tillæg: Drift, tags og system
 
 ## Hvordan vedligeholder jeg serveren fra kommandolinjen (scada-tool, serveren starter ikke, opdatering hænger, glemt adgangskode)?
-<!-- kilde: 13-system#m-server-vaerktoejskassen-scada-tool sha:a0f76c3f -->
-På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (diagnose: hvorfor starter serveren ikke), `logs [--fejl] [-f]`, `start|stop|restart`, `update status|reset|apply FIL.tar|rollback|allow-unsigned` (`reset` rydder en opdatering, der står fast som "i gang"; `rollback` skifter til den forrige version; `status` viser versionerne på disken og udgiverens nøgler; `apply` kræver signaturen `FIL.tar.sig` ved siden af pakken; `allow-unsigned FIL.tar` tillader netop den pakke usigneret i 1 time), `backup list|create|restore FIL.db`, `user reset NAVN` (nulstil en adgangskode) og `config`. Ændringer spørger først og logges.
+<!-- kilde: 13-system#m-server-vaerktoejskassen-scada-tool sha:650e05ad -->
+På serveren (SSH, root) findes **`scada-tool`**: `status` (overblik), `check` (diagnose: hvorfor starter serveren ikke), `logs [--fejl] [-f]`, `start|stop|restart`, `update status|reset|apply FIL.tar|rollback|allow-unsigned` (`reset` rydder en opdatering, der står fast som "i gang"; `rollback` skifter til den forrige version; `status` viser versionerne på disken og udgiverens nøgler; `apply` kræver signaturen `FIL.tar.sig` ved siden af pakken; `allow-unsigned FIL.tar` tillader netop den pakke usigneret i 1 time), `backup list|create|restore FIL.db|FIL.db.gz` (`.db.gz` er katastrofekopien med brugere), `user reset NAVN` (nulstil en adgangskode) og `config`. Ændringer spørger først og logges.
 
 ## Hvordan kvitterer jeg en alarm (acknowledge, bekræft alarm, klokken blinker)?
 <!-- kilde: 03-alarmer#m-kvitt-r-en-alarm sha:6179b5ce -->
@@ -36,8 +36,8 @@ Som admin: **System › Brugere**, udfyld **Brugernavn**, vælg **Rolle** og en 
 Klik **Bruger** i topmenuen og vælg **Skift adgangskode**. Skriv den nuværende og den nye to gange (mindst 10 tegn) og tryk **Gem**.
 
 ## Hvordan tager jeg en backup, og hvordan gendanner jeg?
-<!-- kilde: 13-system#m-backup sha:95a8712e -->
-Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil; **Gendan backup** indlæser en fil, `.json` eller `.json.gz` (den nuværende tilstand gemmes først). Servergemte backups er komprimeret, og der tjekkes for ledig plads før hver backup. Automatisk backup og eksterne destinationer (SFTP, SMB, NFS …) sættes op samme sted; **Kør backup nu** starter en med det samme.
+<!-- kilde: 13-system#m-backup sha:f8ea2163 -->
+Som admin: **System › Backup**. **Hent backup** gemmer opsætningen som en fil; **Gendan backup** indlæser en fil, `.json` eller `.json.gz` (den nuværende tilstand gemmes først). Servergemte backups er komprimeret, og der tjekkes for ledig plads før hver backup. Automatisk backup og eksterne destinationer (SFTP, SMB, NFS …) sættes op samme sted; **Kør backup nu** starter en med det samme. Brugere er ikke med i den almindelige backup, men i **katastrofekopien** (`scada-db-….db.gz`, uden sessioner og uden `secrets.json`), som tages ved hver planlagt backup og sendes til de destinationer, hvor *Katastrofekopi* er slået til (som standard slået fra). Den gendannes på en ny maskine med `sudo scada-tool backup restore FIL.db.gz`; PLC-adgangskoder skal sættes igen eller lægges tilbage med din egen kopi af `secrets.json`.
 
 ## Hvordan opdaterer jeg SCADA'en til en ny version?
 <!-- kilde: 13-system#m-opdatering sha:74fd8445 -->

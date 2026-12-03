@@ -5,6 +5,7 @@
   import { clockTitle, formatClock, plcChip, shortName } from './lib/topbar';
   import { NAV_ICON, groupOf, navFor, navHref, pageFor } from './lib/nav';
   import { mayLeave } from './lib/leaveGuard';
+  import { RELOGIN_EVENT, reloginOutcome } from './lib/sessionGuard';
   import Overview from './pages/Overview.svelte';
   import Drawings from './pages/Drawings.svelte';
   import Tags from './pages/Tags.svelte';
@@ -43,6 +44,15 @@
   let me = $state<Me | null>(null);
   let checked = $state(false);
   let changingPassword = $state(false);
+  // Udløbet session (401, UI-2): login vises som overlay OVEN PÅ siden, som ikke afmonteres — ugemt arbejde i editorerne overlever.
+  // Første indlæsning uden session viser fortsat den almindelige login-side (`!me`).
+  let sessionExpired = $state(false);
+  let reloginNote = $state('');       // forklaring i overlayet (fx at en anden bruger loggede ind, men ugemte ændringer blev beholdt)
+  let reloginKey = $state(0);         // ny nøgle = tomt login-felt (efter at en andens login er afvist)
+  let reloginBusy = false;            // et login i overlayet behandles (spærrer for dobbelt behandling fra tjekket nedenfor)
+  let pollStopped = $state(false);    // tjekket for login i en anden fane er stoppet (fx fordi en andens session ikke kunne lukkes igen)
+  $effect(() => { if (!me) { sessionExpired = false; reloginNote = ''; } });
+  $effect(() => { if (!sessionExpired) pollStopped = false; });
   let alarmSummary = $state<AlarmSummary>({ active: 0, unacked: 0, high: 0 });
   let alarmLive: LiveClient | null = null;
 
@@ -107,6 +117,83 @@
     me = null;
   }
 
+  /** Nogen er logget ind igen i overlayet (`auto` = opdaget af tjekket nedenfor, dvs. et login i en ANDEN fane). */
+  async function onRelogin(m: Me, auto = false): Promise<void> {
+    if (!me || !sessionExpired || reloginBusy) return;
+    reloginBusy = true;
+    try {
+      if (auto && reloginOutcome(me.username, m.username) === 'other') {
+        // En anden fane har en anden bruger: bag ryggen på denne fane skiftes der hverken bruger eller spørges om noget
+        reloginNote = `I en anden fane er der logget ind som ${m.username}. Log ind som ${me.username} her for at gemme dine ændringer — eller genindlæs siden for at skifte bruger (ugemte ændringer går tabt).`;
+        return;
+      }
+      if (reloginOutcome(me.username, m.username) === 'same') {
+        me = m;
+        sessionExpired = false;
+        reloginNote = '';
+        window.dispatchEvent(new Event(RELOGIN_EVENT));     // editorerne rydder "sessionen er udløbet" og beder om at trykke Gem igen
+        return;
+      }
+      // En anden bruger: rettigheder og tegninger kan være anderledes → genindlæs, men først efter en advarsel om ugemte ændringer
+      const was = me.username;
+      if (await mayLeave()) { location.reload(); return; }
+      // Brugeren vil beholde de ugemte ændringer: den nye session lukkes igen, og overlayet står, så den oprindelige bruger kan logge ind
+      try {
+        await post('/api/auth/logout', {});
+      } catch (e) {
+        console.error('Kunne ikke lukke den andens session igen:', e);
+        pollStopped = true;               // ingen automatisk gentagelse mod en server, der ikke svarer
+        reloginKey++;
+        reloginNote = `${m.username} er logget ind, og sessionen kunne ikke lukkes igen (${(e as Error).message}). Siden har ugemte ændringer fra ${was}: log ind som ${was} for at gemme dem, eller genindlæs siden for at skifte bruger (ugemte ændringer går tabt).`;
+        return;
+      }
+      reloginKey++;
+      reloginNote = `Du loggede ind som ${m.username}, men siden har ugemte ændringer fra ${was}. Log ind som ${was} for at gemme dem — eller genindlæs siden for at skifte bruger (ugemte ændringer går tabt).`;
+    } finally {
+      reloginBusy = false;
+    }
+  }
+
+  // Er sessionen i mellemtiden fornyet (login i en anden fane deler cookien)? Tjek hver 5. s, som standard med tiltagende pause (op til 60 s)
+  // ved fejl; ingen tjek i en skjult fane, men straks når fanen vises eller får fokus igen. Kun samme bruger lukker overlayet af sig selv.
+  $effect(() => {
+    if (!sessionExpired || pollStopped) return;
+    let delay = 5000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (!stopped && !document.hidden) timer = setTimeout(check, delay);
+    };
+    const check = async () => {
+      timer = null;
+      try {
+        await onRelogin(await get<Me>('/api/auth/me'), true);
+        delay = 5000;
+      } catch (e) {
+        delay = Math.min(delay * 2, 60_000);   // stadig udløbet (401) eller serveren er væk: overlayet bliver stående
+        if (!(e instanceof ApiError && e.status === 401)) console.warn('Tjek af session fejlede:', (e as Error).message);
+      }
+      schedule();
+    };
+    const wake = () => {
+      if (document.hidden) return;
+      delay = 5000;
+      if (timer) clearTimeout(timer);
+      void check();
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
+    schedule();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('focus', wake);
+    };
+  });
+
   onMount(() => {
     const onHash = async () => {
       const next = location.hash.slice(1) || 'overview';
@@ -118,7 +205,7 @@
       route = next;
     };
     window.addEventListener('hashchange', onHash);
-    onUnauthorized(() => (me = null));
+    onUnauthorized(() => { if (me) sessionExpired = true; });   // siden bliver stående; login vises som overlay
     loadMe();
     const checkVersion = () => get<{ version: string; build: string; source_url: string }>('/api/health')
       .then((h) => (info = h))
@@ -174,7 +261,7 @@
 
 {#if isPanel && me}
   <!-- Driftpanel: kun drifttegningen — ingen topmenu, alarmklokke eller sidefod (kildekode-linket står i kolonnen) -->
-  <main class="panel-mode">
+  <main class="panel-mode" inert={sessionExpired}>
     {#if stale}{@render staleBanner()}{/if}
     {#if error}<div class="error">{error}</div>{/if}
     {#if panelPage === 'alarms'}
@@ -186,7 +273,7 @@
     {/if}
   </main>
 {:else}
-<header>
+<header inert={sessionExpired}>
   {#if me && !me.must_change_password}
     <nav class="menubar" aria-label="Hovedmenu">
       {#each groups as g}
@@ -256,7 +343,7 @@
 {#if me && !me.must_change_password && !isPanel && assist.available}<AssistPanel {route} {page} />{/if}
 
 <!-- Åbent hjælper-panel: på brede skærme rykker indholdet til side (panelet må ikke dække fx Kvittér/Forklar) -->
-<main class:with-assist={assist.open && assist.available}>
+<main class:with-assist={assist.open && assist.available} inert={sessionExpired}>
   {#if stale}{@render staleBanner()}{/if}
   {#if error}<div class="error">{error}</div>{/if}
   {#if !checked}
@@ -325,9 +412,26 @@
 <!-- spørgsmål til brugeren (i stedet for browserens confirm/prompt, som Firefox kan blokere) -->
 <AskDialog />
 
+<!-- Sessionen er udløbet: login oven på siden (ikke i stedet for den), så ugemt arbejde ikke afmonteres. z-index under AskDialog (60) -->
+{#if me && sessionExpired}
+  <div class="relogin-backdrop">
+    <div class="panel relogin" role="dialog" aria-modal="true" aria-labelledby="relogin-title">
+      <h2 id="relogin-title">Sessionen er udløbet</h2>
+      <p class="muted">Log ind igen for at fortsætte. Siden bag dette vindue er uændret — ugemte ændringer er bevaret, og du kan trykke Gem, når du er logget ind.</p>
+      {#if reloginNote}<div class="notice" role="alert">{reloginNote}</div>{/if}
+      {#key reloginKey}<Login embedded username={me.username} onlogin={onRelogin} />{/key}
+    </div>
+  </div>
+{/if}
+
 <style>
   .stale { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; margin-bottom: .6rem; padding: .5rem .8rem; color: #5a3a00; background: #fff4e0; border: 1px solid #f0c27a; border-radius: var(--radius); }
   .stale span { flex: 1; min-width: 14rem; }
+  .relogin-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(24, 24, 24, .86); backdrop-filter: blur(8px); display: flex; align-items: flex-start; justify-content: center; padding: 14vh 16px 0; }
+  .relogin { width: 100%; max-width: 400px; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
+  .relogin h2 { margin: 0 0 .4rem; }
+  .relogin p { margin: 0 0 .75rem; }
+  .relogin .notice { margin-bottom: .75rem; }
   /* Smal topbjælke (40 px) med fire menupunkter; rullemenuerne foldes ud over indholdet, så tegningen beholder pladsen */
   header {
     position: sticky; top: 0; z-index: 40;

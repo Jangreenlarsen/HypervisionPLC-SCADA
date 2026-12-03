@@ -2,6 +2,7 @@
   // Animationer ejet af en gruppe (v0.131.0): for hvert medlem af gruppen sættes gruppens egne animationer op. De gælder
   // ved siden af symbolets egne og andre gruppers — som vises skrivebeskyttet i deres farver, så man kan se hvad man ikke skal røre.
   import { onMount } from 'svelte';
+  import { RELOGIN_INFO, clearSessionError, onRelogin } from './sessionGuard';
   import { ask } from './ask';
   import { get } from './api';
   import TagSelect from './TagSelect.svelte';
@@ -36,6 +37,8 @@
   let busy = $state(false);
   let error = $state('');
   let info = $state('');
+  // Efter et nyt login i overlayet: ryd en gammel "sessionen er udløbet"-fejl
+  $effect(() => onRelogin(() => { if (clearSessionError(error)) { error = ''; info = RELOGIN_INFO; } }));
   let warnings = $state<string[]>([]);
   let withAnims = $state<Set<string>>(new Set());   // medlemmer der allerede har gruppe-animationer
 
@@ -131,11 +134,17 @@
   async function save(): Promise<void> {
     busy = true; error = info = '';
     try {
-      const r = await putGroupAnims(drawingId, group.id, element, structuredClone($state.snapshot(mine)) as GroupAnim[]);
-      mine = structuredClone(r.anims) as Anim[];
-      saved = JSON.stringify(mine);
+      const sent = structuredClone($state.snapshot(mine)) as GroupAnim[];
+      const sentJson = JSON.stringify(mine);
+      const r = await putGroupAnims(drawingId, group.id, element, sent);
+      const stored = structuredClone(r.anims) as Anim[];
+      // Rettet videre, mens gemmet var undervejs (UI-2)? Så røres formularen ikke — den forbliver "ikke gemt"
+      const editedMeanwhile = JSON.stringify(mine) !== sentJson;
+      if (!editedMeanwhile) mine = stored;
+      saved = JSON.stringify(stored);
       warnings = r.warnings ?? [];
-      info = mine.length ? `Gemt (${mine.length} animationer).` : 'Gruppens animationer på symbolet er fjernet.';
+      info = editedMeanwhile ? 'Gemt — men du har rettet videre imens. Tryk Gem igen for de nyeste ændringer.'
+        : mine.length ? `Gemt (${mine.length} animationer).` : 'Gruppens animationer på symbolet er fjernet.';
       if (mine.length) withAnims.add(element); else withAnims.delete(element);
       withAnims = new Set(withAnims);
       onsaved?.();

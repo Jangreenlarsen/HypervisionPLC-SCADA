@@ -1,6 +1,8 @@
 // LiveClient: forbindelsen gælder først som oppe, når det første snapshot efter (gen)forbindelsen er kommet (BET-2).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveClient } from './live';
+import { onUnauthorized } from './api';
+import { RELOGIN_EVENT } from './sessionGuard';
 
 class FakeWs {
   static OPEN = 1;
@@ -158,6 +160,89 @@ describe('LiveClient', () => {
     const c = new LiveClient(() => {});
     FakeWs.last.onclose!({ code: 4403 });
     expect(c.lastError).toContain('afvist');
+    c.close();
+  });
+
+  it('4401 (session udløbet): ingen genforbindelse før nyt login, derefter forbinder klienten igen med samme abonnement (UI-2)', () => {
+    let unauthorized = 0;
+    onUnauthorized(() => { unauthorized++; });
+    const status: boolean[] = [];
+    const c = new LiveClient(() => {}, (_p, ok) => status.push(ok));
+    c.subscribe(['A']);
+    const first = FakeWs.last;
+    first.open();
+    first.msg({ type: 'snapshot', values: { A: { value: 1 } } });
+    expect(c.connected).toBe(true);
+    first.onclose!({ code: 4401 });
+    expect(unauthorized).toBe(1);                          // app'en viser login-overlayet
+    expect(c.sessionLost).toBe(true);
+    expect(c.connected).toBe(false);
+    expect(c.staleSince).not.toBeNull();                   // værdierne på skærmen markeres forældede
+    expect(status.at(-1)).toBe(false);
+    vi.advanceTimersByTime(120000);
+    expect(FakeWs.last).toBe(first);                       // ingen genforbindelsesløkke mod en session, der ikke findes
+    window.dispatchEvent(new Event(RELOGIN_EVENT));        // brugeren er logget ind igen
+    const second = FakeWs.last;
+    expect(second).not.toBe(first);
+    expect(c.sessionLost).toBe(false);
+    second.open();
+    expect(second.sent).toEqual([JSON.stringify({ type: 'subscribe', tags: ['A'] })]);
+    second.msg({ type: 'snapshot', values: { A: { value: 2 } } });
+    expect(c.connected).toBe(true);
+    expect(c.staleSince).toBeNull();
+    c.close();
+  });
+
+  it('nyt login lukker en stadig åben gammel socket (uden handlere) og forbinder igen, så dens senere 4401 ikke viser overlayet igen', () => {
+    let unauthorized = 0;
+    onUnauthorized(() => { unauthorized++; });
+    const status: boolean[] = [];
+    const c = new LiveClient(() => {}, (_p, ok) => status.push(ok));
+    c.subscribe(['A']);
+    const first = FakeWs.last;
+    first.open();
+    first.msg({ type: 'snapshot', values: { A: { value: 1 } } });
+    expect(c.connected).toBe(true);                        // endnu ingen 4401: sessionen er udløbet, men serveren har ikke lukket socketten
+    let closed = 0;
+    first.close = () => { closed++; };
+    window.dispatchEvent(new Event(RELOGIN_EVENT));        // brugeren logger ind igen i overlayet
+    expect(closed).toBe(1);                                // den gamle socket er lukket …
+    expect(first.onclose).toBeNull();                      // … og har ingen handlere: en senere 4401 når aldrig App
+    expect(first.onmessage).toBeNull();
+    expect(first.onopen).toBeNull();
+    expect(FakeWs.last).not.toBe(first);                   // ny forbindelse
+    expect(c.connected).toBe(false);                       // værdierne er forældede, til første snapshot er kommet
+    expect(c.staleSince).not.toBeNull();
+    expect(status.at(-1)).toBe(false);
+    expect(unauthorized).toBe(0);
+    const second = FakeWs.last;
+    second.open();
+    expect(second.sent).toEqual([JSON.stringify({ type: 'subscribe', tags: ['A'] })]);
+    second.msg({ type: 'snapshot', values: { A: { value: 2 } } });
+    expect(c.connected).toBe(true);
+    c.close();
+  });
+
+  it('en klient, ejeren har lukket, forbinder ikke igen efter nyt login', () => {
+    const c = new LiveClient(() => {});
+    const first = FakeWs.last;
+    first.open();
+    first.onclose!({ code: 4401 });
+    c.close();
+    window.dispatchEvent(new Event(RELOGIN_EVENT));
+    expect(FakeWs.last).toBe(first);
+  });
+
+  it('nyt login forbinder også en klient, der ikke har set 4401, og afløser en ventende genforbindelse', () => {
+    const c = new LiveClient(() => {});
+    const first = FakeWs.last;
+    first.open();
+    first.onclose!({ code: 1006 });                        // tabt af anden årsag; genforbindelse venter
+    window.dispatchEvent(new Event(RELOGIN_EVENT));
+    const second = FakeWs.last;
+    expect(second).not.toBe(first);                        // straks, uden at vente på tidtageren
+    vi.advanceTimersByTime(20000);
+    expect(FakeWs.last).toBe(second);                      // og den ventende tidtager skabte ikke endnu en forbindelse
     c.close();
   });
 

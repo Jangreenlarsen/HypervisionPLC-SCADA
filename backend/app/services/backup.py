@@ -4,6 +4,9 @@ Indhold: PLC-forbindelser (UDEN adgangskoder), tags, tegninger med alle versione
 Ikke med: brugere (en restore må aldrig kunne låse administratorer ude), sessioner, audit-log
 og hemmeligheder (CLAUDE.md regel 6).
 
+Katastrofekopien (`scada-db-*.db.gz`, DRI-2) er noget andet: en konsistent kopi af HELE databasen — også brugere (adgangskode-hashes),
+audit og alarmhistorik — uden sessioner og uden `secrets.json`. Den gendannes på en ny maskine med `scada-tool backup restore`.
+
 Restore er "alt eller intet":
 1. Hele filen valideres først — SVG'er saneres igen, kilder/bindinger tjekkes. Fejl → intet ændres.
 2. Den nuværende tilstand gemmes automatisk som backup på serveren.
@@ -23,6 +26,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import threading
 import time
 import zlib
@@ -67,7 +71,12 @@ _KIND_TEXT = {"auto": "auto", "foer-restore": "før restore", "foer-plc-fjern": 
               "foer-versionsbeskaering": "før beskæring af tegningsversioner"}
 # Projekt-backups er .json.gz fra v6.32.0 (DRI-3); ældre .json kan stadig vises, hentes og gendannes
 _BACKUP_NAME = re.compile(r"^(scada-(" + "|".join(re.escape(k) for k in _KIND_TEXT) + r")-\d{8}-\d{6}\.json(\.gz)?"
-                          r"|trends-(auto|foer-plc-fjern|foer-tag-slet)-\d{8}-\d{6}\.db\.gz)\Z")
+                          r"|trends-(auto|foer-plc-fjern|foer-tag-slet)-\d{8}-\d{6}\.db\.gz"
+                          r"|scada-db-\d{8}-\d{6}\.db\.gz)\Z")
+# Katastrofekopi (DRI-2): hele databasen (brugere, audit, alarmhistorik — ikke sessioner) som scada-db-<tid>.db.gz
+_DR_FILE = re.compile(r"^scada-db-\d{8}-\d{6}\.db\.gz\Z")
+DR_KIND_TEXT = "katastrofekopi (database med brugere)"
+MIN_DR_COPY_BYTES = 20 * 1024 * 1024             # mindste pladsskøn for en katastrofekopi (en lille database er hurtigt vokset)
 _CONFIG_FILE = re.compile(r"^scada-(?P<kind>[a-z0-9-]+?)-\d{8}-\d{6}\.json(\.gz)?\Z")
 MAX_ERRORS = 25
 MAX_RESTORE_UNPACKED_BYTES = 256 * 1024 * 1024   # udpakket JSON ved gendannelse (zip-bombe-værn)
@@ -95,6 +104,12 @@ def read_backup_json(raw: bytes | bytearray) -> Any:
         except (OSError, EOFError, zlib.error):
             raise ServiceError(400, "Filen er ikke en gyldig .gz-fil (beskadiget eller afkortet)") from None
         raw = out        # (json.loads læser en bytearray direkte — ingen ekstra kopi)
+    if raw[:15] == b"SQLite format 3":
+        if b"trend_tags" in raw[:65536]:        # tabelnavnene står på databasens første side(r)
+            raise ServiceError(400, "Filen er trend-historik (trends-….db.gz), ikke en projekt-backup — flet den ind under Backup › Trend-historik "
+                                    "(Indlæs historik)")
+        raise ServiceError(400, "Filen er en katastrofekopi af databasen (scada-db-….db.gz, med brugere), ikke en projekt-backup — den gendannes "
+                                "på maskinen med 'scada-tool backup restore FIL.db.gz' (se manualen)")
     try:
         return json.loads(raw)
     except ValueError:
@@ -244,7 +259,7 @@ class BackupService:
 
     def require_space(self, need: int, what: str, path: Path, status_key: str | None = None) -> None:
         """Kræv `need` bytes + 200 MB ledigt på disken under `path`. ServiceError(507) med hvor meget der mangler; registreres til Status
-        (`space_problems[status_key]`, kun for automatiske kilder: `config.auto`, `trends.auto`, `config.pre-update`; ryddes igen når der er plads, ved
+        (`space_problems[status_key]`, kun for automatiske kilder: `config.auto`, `trends.auto`, `db.auto` (katastrofekopien), `config.pre-update`; ryddes igen når der er plads, ved
         et senere tjek, eller efter 24 timer). Andre kald (manuel download, før restore, første beskæring) giver kun 507 til kalderen. Kan pladsen ikke måles, fortsættes der (disken kan stadig fejle senere)."""
         try:
             free = _disk_free(path)
@@ -391,11 +406,111 @@ class BackupService:
         for old in mine[: max(0, len(mine) - self.keep)]:
             old.unlink(missing_ok=True)
 
+    # ------------------------------------------------------- katastrofekopi (DRI-2)
+
+    def _dr_files(self) -> list[Path]:
+        """Katastrofekopier i backupmappen (almindelige filer, ingen symlinks), ældste først (navnet er tidspunktet)."""
+        try:
+            names = sorted(os.listdir(self.backup_dir))
+        except OSError:
+            return []
+        return [p for n in names if _DR_FILE.match(n) and (p := self.backup_dir / n).is_file() and not p.is_symlink()]
+
+    @staticmethod
+    def _make_clean_copy(src_path: Path, raw: Path, clean: Path) -> None:
+        """Konsistent kopi af databasen uden sessioner. Blokerende (kør i en tråd). Egen skrivebeskyttet forbindelse (ikke tjenestens lås):
+        SQLites backup-API tager hele kilden i ÉN læsetransaktion (WAL), så kopien er et øjebliksbillede uanset samtidige skrivninger.
+        Derefter tømmes `sessions`, og `VACUUM INTO` skriver en ny fil uden de slettede rækker (de ville ellers ligge i frie sider);
+        resultatet kontrolleres med integrity_check. Begge filer oprettes først tomme med 0600 (de indeholder adgangskode-hashes)."""
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        for p in (raw, clean):
+            p.unlink(missing_ok=True)
+            os.close(os.open(p, flags, 0o600))
+        src = sqlite3.connect(src_path.absolute().as_uri() + "?mode=ro", uri=True, timeout=30)
+        try:
+            dst = sqlite3.connect(raw, isolation_level=None)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")          # én fil, uden -wal
+                dst.execute("DELETE FROM sessions")
+                dst.execute("VACUUM INTO ?", (str(clean),))
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        out = sqlite3.connect(clean, isolation_level=None)
+        try:
+            out.execute("PRAGMA journal_mode=DELETE")
+            result = out.execute("PRAGMA integrity_check").fetchall()
+            if result != [("ok",)]:
+                raise ServiceError(500, f"Katastrofekopien er beskadiget (integrity_check: {result[0][0] if result else 'intet svar'})")
+            if out.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] != 0:
+                raise ServiceError(500, "Katastrofekopien indeholder stadig sessioner")
+        finally:
+            out.close()
+
+    def save_dr_copy(self) -> str:
+        """Gem en katastrofekopi `scada-db-<tid>.db.gz`: hele databasen (brugere, audit, alarmhistorik) uden sessioner og uden
+        `secrets.json`. gzip niveau 6, tmp + fsync + replace, 0600; pladscheck (ServiceError 507 → Status); de ældste ud over `keep` slettes.
+        Blokerende (kør i en tråd)."""
+        db_path = Path(self.db._path)
+        db_size = wal_size = 0
+        try:
+            db_size = db_path.stat().st_size
+            wal_size = db_path.with_name(db_path.name + "-wal").stat().st_size
+        except OSError:
+            pass
+        last_gz = max((p.stat().st_size for p in self._dr_files()), default=0)
+        # kopien + den oprensede kopi (VACUUM INTO) + WAL under kopieringen + den komprimerede fil (som seneste, mindst en tredjedel)
+        need = 2 * db_size + wal_size + max(int(last_gz * 1.2), db_size // 3, MIN_DR_COPY_BYTES)
+        self.require_space(need, "katastrofekopien af databasen", self.backup_dir, "db.auto")
+        name = f"scada-db-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db.gz"
+        path = self.backup_dir / name
+        raw = self.backup_dir / f".{name}.tmp-db"
+        clean = self.backup_dir / f".{name}.clean.tmp-db"
+        tmp = self.backup_dir / f".{name}.{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            self._make_clean_copy(db_path, raw, clean)
+            raw.unlink(missing_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as f:
+                with clean.open("rb") as src, gzip.GzipFile(fileobj=f, mode="wb", compresslevel=6, mtime=int(time.time())) as gz:
+                    shutil.copyfileobj(src, gz, MB)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            _fsync_dir(self.backup_dir)
+        finally:
+            for p in (raw, clean, tmp):
+                p.unlink(missing_ok=True)
+                for ext in ("-wal", "-shm", "-journal"):
+                    p.with_name(p.name + ext).unlink(missing_ok=True)
+        files = self._dr_files()
+        for old in files[: max(0, len(files) - max(self.keep, 1))]:
+            old.unlink(missing_ok=True)
+        log.info("Katastrofekopi gemt: %s (%d bytes)", name, path.stat().st_size)
+        return name
+
+    def dr_copy_status(self, now: float | None = None) -> dict[str, Any]:
+        """Seneste katastrofekopi til Status og /metrics: antal, alder (s) og størrelse (bytes); alder/størrelse er None uden kopier."""
+        now = time.time() if now is None else now
+        files = self._dr_files()
+        if not files:
+            return {"count": 0, "age_s": None, "bytes": None}
+        try:
+            st = files[-1].stat()
+        except OSError:
+            return {"count": len(files), "age_s": None, "bytes": None}
+        return {"count": len(files), "age_s": max(0, round(now - st.st_mtime)), "bytes": st.st_size}
+
     def list_server_backups(self) -> list[dict[str, Any]]:
         out = []
         for p, kind in reversed(self._config_files()):
             st = p.stat()
             out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime, "kind": _KIND_TEXT.get(kind, kind)})
+        for p in reversed(self._dr_files()):
+            st = p.stat()
+            out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime, "kind": DR_KIND_TEXT})
         for p in sorted(self.backup_dir.glob("trends-*.db.gz"), reverse=True):
             st = p.stat()
             out.append({"name": p.name, "size": st.st_size, "created": st.st_mtime,

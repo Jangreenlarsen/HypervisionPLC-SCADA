@@ -2,6 +2,20 @@
 
 ---
 
+## v6.36.1 — 2026-12-03 — Intet tab af ugemt arbejde
+
+- **Udløber sessionen, mens du tegner eller binder, vises login oven på siden** — dine ændringer bliver stående, og du trykker blot Gem igen efter login. Live-værdier og alarmklokken kommer selv tilbage.
+- **Tegn gemmer løbende en kladde** i browseren. Lukker fanen eller går strømmen, tilbydes kladden næste gang du åbner tegningen.
+- **Har en anden gemt tegningen, siden du åbnede den**, får du besked med navn og tidspunkt i stedet for at overskrive deres arbejde. Vælg *Gem alligevel som kladde* og sammenlign.
+- **Bindinger advarer**, hvis du forlader siden med ugemte ændringer.
+
+## v6.36.0 — 2026-12-03 — Katastrofekopi med brugere
+
+- **Den planlagte backup laver nu også en fuld katastrofekopi** (`scada-db-….db.gz`) med brugere, audit og alarmhistorik — så en ny maskine kan overtage med det hele. Gendannes med `sudo scada-tool backup restore FIL.db.gz` (se manualen, System › Backup, og `docs/KATASTROFEOEVELSE.md`).
+- **Kopien sendes kun til et backupmål, hvor du slår *Katastrofekopi* til.** Den indeholder brugernes adgangskode-hashes, nøglelås-koder (som let kan knækkes) og API-nøgler — vælg et mål, du stoler på. PLC-adgangskoder (`secrets.json`) og indstillinger (`settings.json`) er aldrig med; gem dem særskilt.
+- **Efter opgraderingen viser Status en gul advarsel**, indtil et backupmål med *Katastrofekopi* har sendt en kopi. Det er ikke en alarm hos betjeningen, men ekstern overvågning på advarsler (`scada_health_problems{level="warn"}`) vil reagere.
+- Hentning af en backupfil registreres i audit-loggen.
+
 ## v6.35.1 — 2026-12-03 — Hurtigere alarmer og ingen frysning ved store trends
 
 - Alarmevalueringen er mange gange hurtigere, og serveren fryser ikke længere, mens en lang trend, alarmhistorik eller audit-søgning hentes. Live-værdier og alarmer bliver ved med at komme imens.

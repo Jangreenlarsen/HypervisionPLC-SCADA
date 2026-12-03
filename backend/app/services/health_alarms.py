@@ -23,7 +23,8 @@ from .alarms import Condition
 log = logging.getLogger(__name__)
 
 # Problemer der kun står på Status-siden: "siden opstart" varer til genstart og ville give en alarm, der aldrig ophører.
-NO_ALARM_CODES = frozenset({"plc", "power_past"})
+# `dr_backup` (DRI-2: ingen katastrofekopi uden for maskinen) er en opsætningsråd til administratoren, ikke en driftsalarm til betjeningen.
+NO_ALARM_CODES = frozenset({"plc", "power_past", "dr_backup"})
 
 
 class HealthAlarms:

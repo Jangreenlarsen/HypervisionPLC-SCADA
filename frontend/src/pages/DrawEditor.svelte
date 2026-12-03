@@ -3,7 +3,11 @@
   import { onDestroy, onMount, untrack } from 'svelte';
   import { ask as askUser, askText } from '../lib/ask';
   import { suggestName } from '../lib/draw/naming';
-  import { del, get, patch, post, put, type Binding } from '../lib/api';
+  import { ApiError, del, get, patch, post, put, type Binding, type Me } from '../lib/api';
+  import { ChangeTracker } from '../lib/changeTracker.svelte';
+  import { browserStore, draftKey, newerVersionSince, pruneDrafts, readDraft, removeDraft, writeDraft } from '../lib/draft';
+  import { conflictBody, conflictText } from '../lib/saveConflict';
+  import { RELOGIN_EVENT, RELOGIN_INFO, isSessionError } from '../lib/sessionGuard';
   import { tagLines, tagsByElement } from '../lib/tagLabels';
   import { mergeDefs, typePortMap, type FlowDefs } from '../lib/symbolFlow';
   import { SELECTOR_TYPES, selectorMismatch, withSelectorAngles } from '../lib/selectorRedraw';
@@ -112,7 +116,11 @@
   let colors = $state<{ color: string; uses: number }[]>([]);   // farverne i markeringen (panelet Farver)
   let idInput = $state('');
   let nameInput = $state('');
-  let dirty = $state(false);
+  // Ændringstæller i stedet for et flag (UI-2): et gem kvitterer kun for de ændringer, det selv har sendt (F-05)
+  const track = new ChangeTracker();
+  const dirty = $derived(track.dirty);
+  let baseLatest = $state<number | null>(null);   // nyeste version, da tegningen blev åbnet/senest gemt — sendes som base_version (409 ved konflikt)
+  let baseActive = $state<number | null>(null);   // udgivet version, da tegningen blev åbnet/senest udgivet af os — sendes som base_active ved udgivelse
   let busy = $state(false);
   let error = $state('');
   let info = $state('');
@@ -382,7 +390,7 @@
     });
     ed.onMode((m) => (mode = m));   // hjælpelinjen under tegneområdet (v0.92.0)
     // dublet-navne følges løbende (fx tilbage efter Ctrl+Z på "Giv dem unikke navne")
-    ed.onChange(() => { dirty = true; dupNames = ed!.duplicateNames(); readSize(); inspectRev++; });
+    ed.onChange(() => { track.mark(); dupNames = ed!.duplicateNames(); readSize(); inspectRev++; });
     ready = true;
     // Rør koblet på et rør får bibliotekets T-stykke (tre ben, hvert med eget løbelys i guiden)
     const tee = SYMBOLS.find((x) => x.id === 't_stykke');
@@ -399,7 +407,10 @@
       await open(fromRoute);
       if (wantSelector?.startsWith('sym:')) startSymbolEdit(decodeURIComponent(wantSelector.slice(4)));   // fra Symboler › Bibliotek
       else if (wantSelector) await guarded('Tegn omskifteren', () => redrawFromRoute(wantSelector));   // fra Bindinger: #draw/<tegning>/<omskifter>
-    } else startNew(true);
+    } else {
+      await startNew(true);
+      await offerDraft(null, null);          // en ugemt ny tegning fra en lukket fane eller udløbet session
+    }
   }
 
   // ---- Redigér et biblioteks-symbols grafik (v4.7.1): arbejdstegning fra Symboler › Bibliotek
@@ -413,7 +424,7 @@
     if (!items.length) {   // en ny arbejdstegning: læg symbolet ind og vælg det
       const id = ed.insertSymbol(withName(d.svg, d.label), d.id);
       if (id) ed.selectByIds([id]);
-      dirty = true;
+      track.mark();
     }
   }
   async function saveSymbolEdit(): Promise<void> {
@@ -431,7 +442,8 @@
     if (await askUser(`${msg}\n\nSlet arbejdstegningen "${current?.name}" og gå tilbage til biblioteket?`, { ok: 'Slet og gå tilbage' })) {
       try {
         await del(`/api/drawings/${encodeURIComponent(id)}`);
-        dirty = false;
+        clearDraftNow();
+        track.reset();
         const back = symbolEdit ? panelHref(null, false, symbolEdit.type, 'punkter') : '#symbols';   // v6.11.0: til symbolets panel
         symbolEdit = null;
         location.hash = back;
@@ -474,7 +486,7 @@
     const res = ed.replaceSelected(withName(selectorSymbol(fix.labels), sel.name || 'Omskifter'), sel.type || 'omskifter',
       { name: sel.name || undefined, keepId: true, stretch: false, useText: false, similar: false, protectIds: [] });
     if (res.error) { error = res.error; return; }
-    dirty = true;
+    track.mark();
     const grebId = ed.partIdByPid(fix.id, 'greb');
     if (!(await ensurePublished('omskifterens nye tegning kan bruges', auto))) {
       info = 'Omskifteren er tegnet med de nye positioner. Gem og udgiv tegningen, og tryk så knappen igen for at rette grebets vinkler.';
@@ -521,7 +533,7 @@
     if (res.error) { sizeError = res.error; return; }
     readSize();
     sizeForm = { ...sizeForm, w: String(size.w), h: String(size.h) };
-    dirty = true;
+    track.mark();
     info = `Tegningen er nu ${sizeText(size.w, size.h)}${fit ? ` (tilpasset indholdet med ${margin} i margen)` : ''}. Ctrl+Z fortryder; tryk Gem kladde eller Gem og udgiv for at gemme.`;
   }
 
@@ -540,12 +552,16 @@
   /** Til symbol-editoren (med "Tilbage til tegningen"); ugemte ændringer går tabt — spørg først. */
   async function gotoSymbols(type: string | null): Promise<void> {
     if (dirty && !(await askUser('Tegningen har ændringer, der ikke er gemt — de går tabt, hvis du skifter til Symboler. Gem først med "Gem kladde", eller fortsæt og kassér dem.', { ok: 'Kassér og fortsæt', danger: true }))) return;
-    dirty = false;
+    if (dirty) clearDraftNow();
+    track.reset();
     location.hash = symbolsHref(current?.id ?? null, type);
   }
 
   async function confirmDiscard(): Promise<boolean> {
-    return !dirty || await askUser('Der er ændringer der ikke er gemt. Kassér dem?');
+    if (!dirty) return true;
+    if (!(await askUser('Der er ændringer der ikke er gemt. Kassér dem?'))) return false;
+    clearDraftNow();          // bevidst kasseret: kladden skal ikke tilbydes igen
+    return true;
   }
 
   async function startNew(force = false): Promise<void> {
@@ -557,7 +573,9 @@
     current = null;
     loadedVersion = null;
     newName = '';
-    dirty = false;
+    baseLatest = null;
+    baseActive = null;
+    track.reset();
     report = null;
     info = '';
     history.replaceState(null, '', '#draw');
@@ -580,13 +598,21 @@
       if (!ed.load(text)) throw new Error('SVG-Edit kunne ikke læse tegningen');
       current = detail;
       loadedVersion = v;
-      dirty = false;
+      baseLatest = latestOf(detail)?.version ?? null;
+      baseActive = detail.active_version;
+      track.reset();
       dupNames = ed.duplicateNames();
       readSize();
       history.replaceState(null, '', `#draw/${id}`);
+      await offerDraft(id, latestOf(detail));
     } catch (e) {
       error = (e as Error).message;
     }
+  }
+
+  /** Den nyeste version af en tegning (højeste nummer). */
+  function latestOf(d: Detail): Version | null {
+    return d.versions.reduce<Version | null>((a, v) => (a === null || v.version > a.version ? v : a), null);
   }
 
   /**
@@ -628,7 +654,7 @@
       return;
     }
     nameInput = name;
-    dirty = true;
+    track.mark();
     selection = selection.map((x) => (x.id === sel.id ? { ...x, name } : x));
     await openGuide();
   }
@@ -656,8 +682,8 @@
       return false;
     }
     if (!asked && !await askUser(`Tegningen gemmes og udgives først, så ${why}. Fortsæt?`)) return false;
-    await save(true);
-    return !error && !dirty && current !== null; // save() har vist en evt. fejl
+    if (!(await save(true))) return false;   // save() har vist en evt. fejl/konflikt; true = gemt OG udgivet som bedt om
+    return !error && !dirty && current !== null;
   }
 
   // ---- Opsæt de valgte samlet (v0.63.0): guiden redigerer ét udgangspunkt, og Gem giver alle de valgte opsætningen
@@ -899,7 +925,7 @@
       error = res.error;
       return;
     }
-    dirty = true;
+    track.mark();
     const skipped = res.skipped ? ` ${res.skipped} lignende del${res.skipped === 1 ? '' : 'e'} med bindinger blev sprunget over — erstat dem enkeltvis, hvis de også skal erstattes.` : '';
     info = `${res.replaced} del${res.replaced === 1 ? '' : 'e'} er erstattet med «${o.symbol.label}».${skipped} Ctrl+Z fortryder det i ét trin. Tryk Gem kladde, når du er tilfreds — Overview viser først ændringen, når du udgiver versionen.`;
   }
@@ -910,7 +936,7 @@
     if (err) error = err;
     else {
       error = '';
-      dirty = true;
+      track.mark();
       info = 'Gruppen er opløst — dens dele kan nu vælges enkeltvis.';
     }
   }
@@ -923,6 +949,7 @@
     try {
       if (!(await deleteDrawingFlow(id))) return;
       drawings = await get<{ id: string; name: string }[]>('/api/drawings');
+      clearDraftNow();
       startNew(true); // tegningen findes ikke mere — tilbage til en tom, ny tegning
       info = `Tegningen "${name}" er slettet.`;
     } catch (e) {
@@ -930,36 +957,75 @@
     }
   }
 
-  async function save(publish: boolean): Promise<void> {
-    if (!ed) return;
+  /** `force`: gem uden base_version/base_active (efter en konflikt, hvor brugeren valgte "Gem alligevel som kladde").
+   *  → true, når tegningen er gemt og (hvis `publish`) udgivet som bedt om; false ved fejl, annullering eller når en konflikt kun blev gemt som kladde. */
+  async function save(publish: boolean, force = false): Promise<boolean> {
+    if (!ed) return false;
     error = info = '';
     report = null;
     busy = true;
     try {
+      // Tælleren tages FØR indholdet læses: ændres tegningen, mens gemmet er undervejs, forbliver den "ikke gemt" (F-05)
+      const rev = track.snapshot();
       const svg = ed.getSvg();
+      const keyBefore = draftKeyNow();
       if (!current) {
         if (!newName.trim()) throw new Error('Giv tegningen et navn');
         const res = await post<{ drawing: Detail; report: Report }>('/api/drawings', { name: newName.trim(), svg, comment });
         current = res.drawing;
         loadedVersion = res.drawing.active_version;
+        baseLatest = latestOf(res.drawing)?.version ?? null;
+        baseActive = res.drawing.active_version;
         report = res.report;
         info = `Tegningen "${res.drawing.name}" er oprettet og udgivet som version 1.`;
         history.replaceState(null, '', `#draw/${res.drawing.id}`);
       } else {
         const res = await post<{ drawing: Detail; version: number; report: Report }>(
-          `/api/drawings/${encodeURIComponent(current.id)}/versions`, { svg, comment, activate: publish });
+          `/api/drawings/${encodeURIComponent(current.id)}/versions`,
+          { svg, comment, activate: publish, ...(!force && baseLatest !== null ? { base_version: baseLatest } : {}),
+            ...(!force && publish && baseActive !== null ? { base_active: baseActive } : {}) });
         current = res.drawing;
         loadedVersion = res.version;
+        baseLatest = res.version;
+        if (publish) baseActive = res.drawing.active_version;   // kun en udgivelse fra os flytter den udgivne version, vi kender
         report = res.report;
         info = publish ? `Version ${res.version} er gemt og udgivet — Overview viser den nu.`
           : `Version ${res.version} er gemt som kladde. Overview viser stadig version ${res.drawing.active_version}.`;
       }
       comment = '';
-      dirty = false;
+      track.markSaved(rev);
+      // kladden er overflødig, når alt er gemt; blev der tegnet videre under gemmet, overskriver næste autosave den
+      const keyNow = draftKeyNow();
+      if (keyBefore !== null && keyBefore !== keyNow) clearDraftKey(keyBefore);   // den nye tegning har fået et id
+      if (!track.dirty) clearDraftNow();
+      draftNote = '';
       checkBindReminder();
-      drawings = await get<{ id: string; name: string }[]>('/api/drawings');
+      try {
+        drawings = await get<{ id: string; name: string }[]>('/api/drawings');
+      } catch (e) {
+        // tegningen ER gemt — en fejl i genhentningen af listen må ikke se ud som et fejlet gem
+        console.error('Tegningslisten kunne ikke genindlæses efter gem:', e);
+        info = `${info} (Tegningslisten kunne ikke genindlæses: ${(e as Error).message})`;
+      }
+      return true;
     } catch (e) {
+      const conflict = e instanceof ApiError ? conflictBody(e.status, e.body) : null;
+      if (conflict) {
+        // En anden har gemt en nyere version (eller skiftet den udgivne version) siden du åbnede tegningen: intet er gemt og dine
+        // ændringer er urørte. Anbefalingen er en KLADDE (aldrig udgivet over en andens arbejde), som kan sammenlignes bagefter.
+        busy = false;
+        if (await askUser(conflictText(conflict, (e as Error).message), { ok: 'Gem alligevel som kladde', cancel: 'Annullér (behold mine ændringer)' })) {
+          const saved = await save(false, true);
+          // kladden er gemt: den udgivne version, vi nu kender, er den, serveren meldte — ellers giver næste udgivelse straks 409 igen
+          if (saved && conflict.kind === 'active' && typeof conflict.active_version === 'number') baseActive = conflict.active_version;
+          if (saved && publish) info = `${info} Den er IKKE udgivet — sammenlign med den nyeste version, og udgiv den fra versionsmenuen, hvis den er den rigtige.`.trim();
+          return saved && !publish;
+        }
+        info = 'Gem annulleret — dine ændringer er bevaret. Åbn den nyeste version i en anden fane for at se, hvad den anden ændrede.';
+        return false;
+      }
       error = (e as Error).message;
+      return false;
     } finally {
       busy = false;
     }
@@ -972,8 +1038,7 @@
     const id = current.id;
     if (dirty) {
       if (!(await askUser('Simulatoren viser den udgivne tegning. Tegningen har ændringer, der ikke er gemt — gem og udgiv dem først?', { ok: 'Gem og udgiv og simulér' }))) return;
-      await save(true);
-      if (dirty || error) return;              // gemningen fejlede: bliv i Tegn (fejlen står øverst)
+      if (!(await save(true)) || dirty || error) return;   // gemningen fejlede eller blev kun en kladde (konflikt): bliv i Tegn
     } else if (loadedVersion !== null && loadedVersion !== current.active_version
       && !(await askUser(`Du står på version ${loadedVersion} (kladde). Simulatoren viser den udgivne version ${current.active_version}. Fortsæt?`, { ok: 'Simulér den udgivne' }))) {
       return;
@@ -985,6 +1050,7 @@
     if (!current || loadedVersion === null) return;
     try {
       current = await patch<Detail>(`/api/drawings/${encodeURIComponent(current.id)}`, { active_version: loadedVersion });
+      baseActive = current.active_version;
       info = `Version ${loadedVersion} er nu udgivet.`;
     } catch (e) {
       error = (e as Error).message;
@@ -997,7 +1063,7 @@
     if (err) error = err;
     else {
       error = '';
-      dirty = true;
+      track.mark();
     }
   }
 
@@ -1008,7 +1074,7 @@
     if (err) error = err;
     else {
       error = '';
-      dirty = true;
+      track.mark();
     }
   }
 
@@ -1063,7 +1129,7 @@
     const n = Math.min(MAX_DIGITS, Math.max(MIN_DIGITS, Math.round(Number(displayDigits)) || MIN_DIGITS));
     displayDigits = n;
     ed.insertSymbol(withName(segDisplaySvg(kind, n), ed.uniqueName(`${kind}-segment display`)), `segdisplay${kind}`);
-    dirty = true;
+    track.mark();
     info = `Displayet med ${n} ${n === 1 ? 'ciffer' : 'cifre'} er indsat — tryk "Opsæt symbol (6 trin)" i panelet til højre og vælg det tal-tag, det skal vise.`;
   }
 
@@ -1077,7 +1143,7 @@
       const svg = selectorSymbol(selectorLabels.split(','));
       if (!ed) return;
       ed.insertSymbol(withName(svg, ed.uniqueName('Omskifter')), 'omskifter');
-      dirty = true;
+      track.mark();
       info = 'Omskifteren er indsat — tryk "Opsæt symbol (6 trin)" i panelet til højre for at koble den til PLC\'en.';
     } catch (e) {
       selectorError = (e as Error).message;
@@ -1099,7 +1165,7 @@
         const r = await post<{ svg: string; parts: string[]; warnings: string[] }>('/api/library/fragment', { svg: await f.text() });
         if (ed.insertGraphic(r.svg, f.name.replace(/\.svg$/i, ''), at, 0.6, i)) {
           done.push(f.name);
-          dirty = true;
+          track.mark();
         }
         warn.push(...r.warnings.map((w) => `${f.name}: ${w}`));
       } catch (e) {
@@ -1116,13 +1182,139 @@
     const s = defs().find((x) => x.id === symbolId);
     if (!ed || !s) return;
     ed.insertSymbol(withName(s.svg, ed.uniqueName(s.label)), s.id, at);
-    dirty = true;
+    track.mark();
     // ingen meddelelse: "Opsæt symbol" står allerede i panelet, og en meddelelse over tegnefladen ville skubbe den ned
   }
 
   const onBeforeUnload = (e: BeforeUnloadEvent) => {
-    if (dirty) e.preventDefault();
+    if (dirty) { writeDraftNow(); e.preventDefault(); }   // sidste chance: kladden skrives med det samme
   };
+  const onHidden = () => { if (document.visibilityState === 'hidden') writeDraftNow(); };   // fanen skjules (kan blive lukket af browseren)
+  // Efter et nyt login i overlayet (App.svelte): ryd en gammel "sessionen er udløbet"-fejl — gemmet genforsøges ikke automatisk
+  const onRelogin = () => { if (error && isSessionError(error)) { error = ''; info = RELOGIN_INFO; } };
+
+  // ---- Autosave-kladde (UI-2, F-04): ugemt arbejde ligger i browserens localStorage (pr. bruger og tegning), til det er gemt
+  let draftUser = $state<string | null>(null);   // uden brugernavn ingen kladder (de skal ikke deles mellem brugere)
+  let draftNote = $state('');                    // hvorfor kladden ikke kunne gemmes (fuldt lager, for stor tegning)
+  const draftKeyNow = (): string | null => (draftUser === null ? null : draftKey(draftUser, current?.id ?? null));
+  function clearDraftKey(key: string): void {
+    const store = browserStore();
+    if (store) removeDraft(store, key);
+  }
+  // En kladde, brugeren har valgt at BEHOLDE ved åbning: autosave må ikke overskrive den uden at spørge (ved første ændring)
+  let keptKey: string | null = null;
+  let keptWhen = 0;
+  let keptPaused = false;          // brugeren valgte "behold": ingen autosave for denne tegning, til kladden er væk eller siden skiftet
+  let askingKept = false;
+  function clearDraftNow(): void {
+    const key = draftKeyNow();
+    if (key !== null) {
+      if (key === keptKey) { keptKey = null; keptPaused = false; }   // den beholdte kladde slettes ALDRIG automatisk (heller ikke efter gem/kassér)
+      else clearDraftKey(key);
+    }
+    draftNote = '';
+  }
+  /** Debounce-tikket: spørg først, hvis en beholdt kladde ville blive overskrevet. */
+  async function autosaveTick(): Promise<void> {
+    const key = draftKeyNow();
+    if (key !== null && key === keptKey) {
+      if (keptPaused || askingKept) return;
+      askingKept = true;
+      try {
+        const when = new Date(keptWhen).toLocaleString('da-DK', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+        if (await askUser(`Der ligger stadig en kladde fra ${when}, som du valgte at beholde. Autosave vil overskrive den med dine nuværende ændringer. Overskriv den?`,
+            { ok: 'Overskriv kladden', cancel: 'Behold kladden (ingen autosave)', danger: true })) {
+          keptKey = null;
+        } else {
+          keptPaused = true;
+          draftNote = 'Autosave er sat på pause, fordi du beholdt en tidligere kladde — gem på serveren, så dine ændringer ikke går tabt.';
+          return;
+        }
+      } finally {
+        askingKept = false;
+      }
+    }
+    writeDraftNow();
+  }
+  function writeDraftNow(): void {
+    const key = draftKeyNow();
+    const store = browserStore();
+    if (!ed || !ready || key === null || !track.dirty) return;
+    if (key === keptKey) return;     // den beholdte kladde overskrives aldrig bag brugerens ryg (heller ikke ved skjult fane/luk)
+    if (!store) { draftNote = 'Browseren tillader ikke at gemme en kladde (localStorage er slået fra).'; return; }
+    try {
+      const svg = ed.previewSvg();   // rører hverken valget eller et igangværende træk (modsat getSvg)
+      if (svg) {
+        const r = writeDraft(store, key, { svg, savedAt: Date.now(), base: baseLatest, from: loadedVersion }, { keep: [keptKey] });
+        draftNote = r.error ?? '';
+        if (r.evicted > 0) {
+          info = `Browserens lager var fuldt: ${r.evicted} ældre kladde${r.evicted === 1 ? '' : 'r'} fra andre tegninger er slettet for at gøre plads til denne.`;
+        }
+      }
+    } catch (e) {
+      draftNote = `Kladden kunne ikke læses fra tegneeditoren (${(e as Error).message}).`;
+      console.error('Autosave af kladde fejlede:', e);
+    }
+  }
+  // Debounce ~2 s efter sidste ændring
+  $effect(() => {
+    void track.rev;
+    if (!track.dirty || !ready || draftUser === null) return;
+    const t = setTimeout(() => void autosaveTick(), 2000);
+    return () => clearTimeout(t);
+  });
+
+  /** Hvem gemte version `version` af tegningen (audit-loggen; kun til beskeden — tom ved fejl)? */
+  async function versionAuthor(drawingId: string, version: number): Promise<string> {
+    try {
+      const rows = await get<{ username: string; target: string; detail: { version?: number } }[]>('/api/audit?limit=200&action=drawing.version');
+      return rows.find((r) => r.target === drawingId && r.detail?.version === version)?.username ?? '';
+    } catch (e) {
+      console.error('Kunne ikke finde, hvem der gemte version', version, e);   // navnet er kun pynt på beskeden
+      return '';
+    }
+  }
+
+  /** Efter indlæsning: findes en ugemt kladde? Tilbyd at gendanne den eller kassere den — også når en nyere version er gemt siden
+   *  (versionsnumre sammenlignes, aldrig ure): kladden kasseres aldrig automatisk. */
+  async function offerDraft(drawingId: string | null, latest: Version | null): Promise<void> {
+    const store = browserStore();
+    if (!ed || draftUser === null || !store) return;
+    const key = draftKey(draftUser, drawingId);
+    const rec = readDraft(store, key);
+    if (!rec) return;
+    const newer = drawingId !== null && latest !== null && newerVersionSince(rec, latest.version);
+    const when = new Date(rec.savedAt).toLocaleString('da-DK', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const from = rec.from !== undefined && rec.from !== null ? ` (åbnet fra version ${rec.from})` : '';
+    const what = drawingId === null ? 'en ny tegning' : 'denne tegning';
+    let warn = '';
+    if (newer && drawingId !== null && latest !== null) {
+      const by = await versionAuthor(drawingId, latest.version);
+      const at = new Date(latest.created_at * 1000).toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' });
+      warn = `\n\nBemærk: Version ${latest.version} er gemt${by ? ` af ${by}` : ''} kl. ${at}, efter at kladden blev lavet (den bygger på version ${rec.base}). `
+        + 'Gendanner du kladden, får du en konflikt-advarsel, når du gemmer.';
+    }
+    if (await askUser(`Der ligger en ugemt kladde af ${what} fra ${when}${from} — fx fra en lukket fane eller en udløbet session. Vil du gendanne den?${warn}`,
+        { ok: 'Gendan kladde', cancel: 'Kassér' })) {
+      if (ed.load(rec.svg)) {
+        track.mark();
+        if (drawingId !== null && rec.base !== null) baseLatest = rec.base;   // gem sender kladdens basis → 409, hvis en nyere version findes
+        dupNames = ed.duplicateNames();
+        readSize();
+        info = newer && latest !== null
+          ? `Kladden er gendannet, men den bygger på version ${rec.base}, og version ${latest.version} er gemt siden — du får en konflikt-advarsel, når du gemmer.`
+          : 'Kladden er gendannet — tryk Gem kladde eller Gem og udgiv for at gemme den på serveren.';
+      } else {
+        error = 'Kladden kunne ikke indlæses i tegneeditoren — den ligger stadig i browseren.';
+      }
+    } else if (await askUser('Kassér kladden for godt?', { ok: 'Kassér kladden', cancel: 'Behold kladden', danger: true })) {
+      removeDraft(store, key);
+    } else {
+      keptKey = key;                  // beholdt: autosave overskriver den ikke uden at spørge
+      keptWhen = rec.savedAt;
+      keptPaused = false;
+    }
+  }
 
   // Tegne-editoren fylder højden ned til sidefoden (mindst 600 px — ellers scrolles siden)
   // Sidepanelet får samme højde som editoren, så symbolbiblioteket ruller for sig selv (v0.75.1); på smalle skærme
@@ -1139,10 +1331,24 @@
 
   onMount(async () => {
     window.addEventListener('beforeunload', onBeforeUnload);
-    removeLeaveGuard = setLeaveGuard(async () => !dirty || await askUser('Tegningen har ændringer, der ikke er gemt — de går tabt, hvis du forlader siden. Gem først med "Gem kladde", eller fortsæt og kassér dem.', { ok: 'Kassér og forlad', danger: true }));
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener(RELOGIN_EVENT, onRelogin);
+    removeLeaveGuard = setLeaveGuard(async () => {
+      if (!dirty) return true;
+      const leave = await askUser('Tegningen har ændringer, der ikke er gemt — de går tabt, hvis du forlader siden. Gem først med "Gem kladde", eller fortsæt og kassér dem.', { ok: 'Kassér og forlad', danger: true });
+      if (leave) { clearDraftNow(); track.reset(); }   // bevidst kasseret: ingen ny kladde og ingen ekstra beforeunload-spørgsmål
+      return leave;
+    });
     void loadLibrary().then(loadFavorites);   // egne symboler skal kendes, før favoritterne filtreres
     fitFrame();
     stopLayout = onLayoutChange(fitFrame);
+    const store = browserStore();
+    if (store) pruneDrafts(store);            // kladder ældre end 30 dage ryddes
+    try {
+      draftUser = (await get<Me>('/api/auth/me')).username;
+    } catch (e) {
+      console.error('Kladder slået fra (brugeren kunne ikke hentes):', e);   // uden bruger ingen kladder; editoren virker som før
+    }
     try {
       drawings = await get<{ id: string; name: string }[]>('/api/drawings');
     } catch (e) {
@@ -1153,6 +1359,8 @@
   let removeLeaveGuard: (() => void) | null = null;
   onDestroy(() => {
     window.removeEventListener('beforeunload', onBeforeUnload);
+    document.removeEventListener('visibilitychange', onHidden);
+    window.removeEventListener(RELOGIN_EVENT, onRelogin);
     removeLeaveGuard?.();
     stopLayout?.();
   });
@@ -1291,7 +1499,8 @@
     {:else}
       <input bind:value={newName} placeholder="Navn på ny tegning" maxlength="80" class="newname" aria-label="Navn på ny tegning" />
     {/if}
-    {#if dirty}<span class="dirty" title="Der er ændringer, der ikke er gemt">● <span class="long">ikke gemt</span></span>{/if}
+    <!-- fast plads (regel 9): intet flytter sig, når mærket kommer og går -->
+    <span class="dirtyslot">{#if dirty}<span class="dirty" title={draftNote ? `Der er ændringer, der ikke er gemt. ${draftNote}` : 'Der er ændringer, der ikke er gemt — en kladde gemmes løbende i denne browser'}>● <span class="long">ikke gemt</span>{#if draftNote} ⚠{/if}</span>{/if}</span>
   </div>
 
   <div class="zone tools">
@@ -1743,6 +1952,8 @@
   .toolbar :global(button.ver.draft) { background: #fff8e1; border-color: #e0b062; }
   .newname { width: 12rem; }
   .dirty { color: #ef6c00; font-size: .8rem; white-space: nowrap; }
+  .dirtyslot { display: inline-block; flex: none; width: 6.4rem; }
+  @media (max-width: 1250px) { .dirtyslot { width: 2.2rem; } }
   .split { display: inline-flex; flex: none; }
   .split > button { border-top-right-radius: 0; border-bottom-right-radius: 0; white-space: nowrap; }
   .split :global(button.caret) { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid rgba(255, 255, 255, .5); padding-left: .35rem; padding-right: .35rem; }
