@@ -162,9 +162,16 @@ do_chrony() {
     HAVE_P=0
     $TIMEOUT_CMD 10 $CHRONYD -p -f /dev/null >/dev/null 2>&1 && HAVE_P=1
     if [ "$HAVE_P" = 1 ]; then
-        if ! $TIMEOUT_CMD 10 $CHRONYD -p -f "$NEWDROP" >> "$LOG" 2>&1; then
-            rm -f "$NEWDROP"; chrony_fail "chrony afviste opsætningen — intet er ændret"; return 1
+        # Debians AppArmor-profil for chronyd lader den kun læse sine egne mapper (fx /etc/chrony) — også med -p og som root. Kandidaten
+        # syntakstjekkes derfor fra /etc/chrony under et navn uden .conf (confdir indlæser kun *.conf, og den kørende chronyd læser kun ved start).
+        CHECKDROP=$(dirname "$CHRONYCONF")/.hv-check-dropin
+        if ! { cp "$NEWDROP" "$CHECKDROP" && chmod 0644 "$CHECKDROP"; }; then
+            rm -f "$CHECKDROP" "$NEWDROP"; chrony_fail "Opsætningen kunne ikke kontrolleres — intet er ændret"; return 1
         fi
+        if ! $TIMEOUT_CMD 10 $CHRONYD -p -f "$CHECKDROP" >> "$LOG" 2>&1; then
+            rm -f "$CHECKDROP" "$NEWDROP"; chrony_fail "chrony afviste opsætningen — intet er ændret"; return 1
+        fi
+        rm -f "$CHECKDROP"
     else
         log "chronyd -p understøttes ikke — syntakstjek og kontrol springes over (værdierne er valideret)"
     fi

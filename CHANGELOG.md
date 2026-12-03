@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.39.1 build 0495] — 2026-12-03 — Tid: chrony-opsætningen kunne ikke gemmes på Debian (AppArmor)
+
+Fundet ved afprøvning på scada.laces.dk: Debians AppArmor-profil for chronyd lader den kun læse sine egne mapper — også `chronyd -p` som root — så syntakstjekket af den nye drop-in i hjælperens arbejdsmappe gav "Permission denied", og alle gem blev afvist ("chrony afviste opsætningen — intet er ændret"; intet blev ændret). Kandidaten tjekkes nu fra `/etc/chrony/.hv-check-dropin` (ikke *.conf, så confdir indlæser den ikke). CI-containeren har ingen AppArmor og fangede det ikke. `deploy/apply-time.sh`.
+
 ## [6.39.0 build 0494] — 2026-12-03 — Tid som kernefunktion: chrony-tidsserver, System › Konfiguration › Tid, PLC'ernes ur (TID-3)
 
 - **chrony** (Debian-systempakke, GPL-2.0, godkendt af Jan) erstatter systemd-timesyncd (install.sh, også ved OTA; offline-anlæg vælter ikke OTA). En intern tidsserver fra timesyncd (`NTP=`/`FallbackNTP=`, flettet som systemd) flyttes til `/etc/chrony/sources.d/hypervisionplc-timesyncd.sources`. Bevidst slået fra (`CanNTP=yes && NTP=no`) respekteres.

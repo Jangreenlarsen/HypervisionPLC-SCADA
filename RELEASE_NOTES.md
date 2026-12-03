@@ -2,6 +2,10 @@
 
 ---
 
+## v6.39.1 — 2026-12-03 — Tid-siden kan gemme
+
+- Opsætningen på System › Konfiguration › Tid kunne ikke gemmes på Debian (systemets sikkerhedsprofil for chrony afviste kontrollen). Rettet.
+
 ## v6.39.0 — 2026-12-03 — Tid: SCADA som tidsserver for anlægget
 
 - **Ny side: System › Konfiguration › Tid.** Angiv anlæggets tidsservere (eller brug standarden), og vælg om SCADA skal levere tid til PLC-nettet. Siden viser om uret er synkroniseret, kilden og afvigelsen.
