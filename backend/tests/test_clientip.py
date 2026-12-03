@@ -12,7 +12,7 @@ from app import clientip
 from app.config import Settings
 from app.main import create_app
 from app.services.errors import ServiceError
-from tests.test_integration import BASE, bearer, new_key
+from tests.test_integration import BASE, bearer
 
 ADMIN_PW = "test-admin-pw-1"
 LOOP = clientip.trusted_networks("127.0.0.1,::1")
@@ -174,9 +174,9 @@ def test_the_setting_is_admin_only(server):
 
 def test_ip_allow_of_an_integration_key_uses_the_real_client_ip(server):
     login(server)
-    key = new_key()
-    r = server.post("/api/system/integration/keys", json={"name": "node-red", "key": key, "scope": {"all": True}, "ip_allow": ["203.0.113.0/24"]})
+    r = server.post("/api/system/integration/keys", json={"name": "node-red", "scope": {"all": True}, "ip_allow": ["203.0.113.0/24"]})
     assert r.status_code == 201, r.text
+    key = r.json()["key"]
     anon = TestClient(server.app, client=("127.0.0.1", 5000))
     ok = anon.get(BASE + "/info", headers={**bearer(key), "X-Real-IP": "203.0.113.9"})
     assert ok.status_code == 200

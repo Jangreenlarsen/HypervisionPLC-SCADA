@@ -330,6 +330,17 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     for name, error in (d.get("backup_failing") or {}).items():
         problems.append(_problem("warn", "backup", f"Backup til '{name}' fejler: {error}", f"backup_target_{name}"))
 
+    sec = d.get("secrets")      # DRI-7: secrets.json var ødelagt (intet indhold, kun filnavnet på den sikrede kopi)
+    if sec and sec.get("kind") in ("corrupt", "restored"):
+        when = time.strftime("%d.%m.%Y %H:%M", time.localtime(sec["at"])) if sec.get("at") else "ukendt tidspunkt"
+        tail = f" Den ødelagte fil er gemt som {sec.get('quarantine')}. Meldingen står, til tjenesten genstartes."
+        if sec["kind"] == "corrupt":
+            problems.append(_problem("error", "secrets", f"secrets.json blev fundet ødelagt ({when}), og der fandtes ingen brugbar .bak — SCADA kører uden "
+                                     f"hemmeligheder: PLC-adgangskoder, notifikations- og backup-adgangskoder skal sættes igen.{tail}", "secrets_corrupt"))
+        else:
+            problems.append(_problem("warn", "secrets", f"secrets.json blev fundet ødelagt ({when}) og er gendannet fra .bak "
+                                     f"(ændringer siden forrige gemning kan mangle).{tail}", "secrets_restored"))
+
     space = d.get("backup_space") or {}
     if space:        # DRI-3: en backup/et trend-øjebliksbillede blev sprunget over, fordi disken er for fuld
         text = " ".join(str(p.get("message", "")) for _, p in sorted(space.items()))
@@ -416,6 +427,9 @@ class HealthService:
         fast = self._loop_part(state, lag_window_s)
         slow = await asyncio.to_thread(self._thread_part, state)
         data = {**fast, **slow}
+        if data.get("alarm_kpi") is not None:
+            data["alarm_kpi"] = {**data["alarm_kpi"], "standing": data.pop("alarm_standing", None)}   # NY-1: stående alarmer læses på loopet
+        data.pop("alarm_standing", None)
         data.update(assess(data))
         return data
 
@@ -442,6 +456,7 @@ class HealthService:
             "ws_clients": self.ws_clients, "ws_rejected": dict(self.ws_rejected), "alarms": state.alarm_service.summary(None),
             # alarmevalueringens tid (PERF-1): sidste og største seneste minut, antal og antal over 200 ms
             "alarm_eval": (state.alarm_service.eval_stats() if hasattr(state.alarm_service, "eval_stats") else None),
+            "alarm_standing": state.alarm_service.standing(now),
             "trends": self._trends(state),
             "integration": (svc.metrics() if (svc := getattr(state, "integration_service", None)) else None),
             "backup_targets": bs.metrics() if (bs := getattr(state, "backup_scheduler", None)) else None,
@@ -456,6 +471,7 @@ class HealthService:
             "simulator": dict(sim.stats) if (sim := getattr(state, "simulator_service", None)) else None,
             # opgraderingen v5.1.0 (den gamle symbolmodel fjernet): symboler, der stadig skal sættes op i guiden
             "symbol_migration": self._symbol_migration(state),
+            "secrets": ss.status() if (ss := getattr(state, "secrets", None)) is not None else None,   # DRI-7
             "log_throttle": log_throttle.stats(),       # gentagne fejl (DRI-3): talt, ikke logget hver gang
             "notify": notifier.failing() if (notifier := getattr(state, "notifier", None)) else {},
             "notifications": ({"sent": notifier.sent, "failed": notifier.failed, "dropped": notifier.dropped, "queued": len(notifier.pending)}
@@ -477,6 +493,7 @@ class HealthService:
         """Blokerende opslag (kører i en tråd)."""
         return {
             "db": self._db_probe(state.manager.db),
+            "alarm_kpi": self._alarm_kpi(state),
             "disk": self._disk(state.settings.data_dir), "host": read_host(state.settings.net_state_dir),
             "backup": self._backup(state),
             "backup_space": self._backup_space(state),
@@ -486,6 +503,15 @@ class HealthService:
             "assist_fit": a.installed_fit() if (a := getattr(state, "assistant", None)) else None,
             "assist_unit": a.service_unit() if a else None,
         }
+
+    @staticmethod
+    def _alarm_kpi(state: Any) -> dict[str, Any] | None:
+        """Alarm-KPI (NY-1) fra hændelseshistorikken. En fejl her må ikke vælte hele Status-billedet."""
+        try:
+            return state.alarm_service.kpi()   # type: ignore[no-any-return]
+        except (sqlite3.Error, OSError) as exc:
+            log_throttle.error("health.alarm_kpi", "Alarm-KPI kunne ikke beregnes: %s" % exc, logger=log)
+            return None
 
     @staticmethod
     def _db_probe(db: Any) -> dict[str, Any]:

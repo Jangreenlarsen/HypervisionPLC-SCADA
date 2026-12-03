@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 
+from ..csvsafe import cell
 from ..services.auth import CurrentUser, role_at_least
 from ..services.errors import ServiceError
 from ..services.schedule_engine import TZ
@@ -73,10 +74,20 @@ class ViewBody(BaseModel):
     range: str = "1h"
 
 
-@router.get("/views", dependencies=[Depends(require("viewer"))])
-async def list_views(request: Request) -> list[dict[str, Any]]:
-    """Gemte visninger (fælles for alle). Hvem der må se kurverne afgøres stadig pr. tag, når data hentes."""
-    return request.app.state.trend_view_service.list()
+@router.get("/views")
+async def list_views(request: Request, user: CurrentUser = Depends(require("viewer"))) -> list[dict[str, Any]]:
+    """Gemte visninger (fælles for alle), filtreret efter brugerens adgang (SIK-11): tags brugeren ikke må se, fjernes fra
+    visningen (og dens graf-valg); en visning uden synlige tags skjules. Kurvedata afgøres stadig pr. tag, når de hentes."""
+    views: list[dict[str, Any]] = request.app.state.trend_view_service.list()
+    visible = request.app.state.scope_service.visible_tags(user)
+    if visible is None:
+        return views
+    out = []
+    for v in views:
+        tags = [t for t in v["tags"] if t in visible]
+        if tags:
+            out.append({**v, "tags": tags, "assign": {t: n for t, n in v["assign"].items() if t in visible}})
+    return out
 
 
 @router.post("/views", dependencies=[Depends(require("engineer"))])
@@ -125,7 +136,7 @@ async def export(request: Request, tags: str, start: float | None = None, end: f
         writer.writerow(["tidspunkt", "tag", "vaerdi"])
         for name, ts, value in tdb.raw(names, start, end, MAX_EXPORT_ROWS):
             # Dansk tid (SCADA_TZ) uanset serverens tidszone — en Pi står ofte på UTC
-            writer.writerow([datetime.fromtimestamp(ts, TZ).replace(tzinfo=None).isoformat(timespec="milliseconds"), name,
+            writer.writerow([datetime.fromtimestamp(ts, TZ).replace(tzinfo=None).isoformat(timespec="milliseconds"), cell(name),
                              "" if value is None else f"{value:.10g}".replace(".", ",")])
         return buf.getvalue()
 

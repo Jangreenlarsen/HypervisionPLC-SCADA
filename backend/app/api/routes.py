@@ -304,8 +304,8 @@ async def get_tag(name: str, request: Request) -> dict[str, Any]:
 @router.patch("/tags/{name}", dependencies=[ENGINEER])
 async def update_tag(name: str, body: TagUpdate, request: Request) -> dict[str, Any]:
     data = body.model_dump(exclude_unset=True)
-    result = _tags(request).update(name, data)
-    audit(request, "tag.update", name, data)
+    result, changes = _tags(request).update_audited(name, data)
+    audit(request, "tag.update", name, {"changes": changes})   # NY-3: gammel og ny værdi for alle ændrede felter
     return result
 
 

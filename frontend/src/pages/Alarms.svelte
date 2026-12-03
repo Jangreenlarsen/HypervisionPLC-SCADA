@@ -10,9 +10,29 @@
   import { lastDrawing } from '../lib/backToDrawing';
   import { rationaleLines } from '../lib/tagAlarm';
   import { alarmPriorityText, alarmTypeText } from '../lib/alarmType';
+  import { setSoundEnabled, soundEnabled, unlockAudio, playAlarm } from '../lib/alarmSound';
   import { exportUrl, historyUrl, isFiltered, type HistoryFilter } from '../lib/alarmHistory';
 
   let { canAck = false }: { canAck?: boolean } = $props();
+
+  // NY-2: lyd ved ny ukvitteret alarm — valg pr. browser (localStorage), slået fra som standard
+  let soundOn = $state(soundEnabled());
+  let soundNote = $state('');
+  function toggleSound(box: HTMLInputElement): void {
+    const on = box.checked;
+    if (!setSoundEnabled(on)) {
+      soundOn = false;
+      box.checked = false;
+      soundNote = 'Valget kunne ikke gemmes i browseren (lokal lagring er slået fra) — lyden er slået fra.';
+      return;
+    }
+    soundOn = on;
+    soundNote = '';
+    if (on) {
+      unlockAudio();   // dette klik er brugerhandlingen, browseren kræver
+      if (!playAlarm([{ priority: 'low' } as Alarm])) soundNote = 'Browseren har endnu ikke tilladt lyd — klik et vilkårligt sted på siden, og prøv igen.';
+    }
+  }
 
   interface Event { id: number; ts: number; key: string; tag: string; plc: string; level: string; priority: string;
     event: 'raise' | 'clear' | 'ack' | 'change' | 'shelve' | 'unshelve'; value: unknown; username: string; message: string }
@@ -202,6 +222,9 @@
             title={stale ? 'Forbindelsen til SCADA-serveren er afbrudt — listen opdateres ikke. Forsøger igen …'
               : connected ? 'Listen opdateres live' : 'Forbinder til SCADA-serveren …'}>
         {stale ? `Forældet ${new Date(staleSince ?? 0).toLocaleTimeString('da-DK')}` : connected ? 'Live' : 'Forbinder …'}</span>
+      <label class="small nowrap" title="Bip når en NY ukvitteret alarm opstår (høj prioritet: tre bip, medium: to, lav: ét). Gælder kun denne browser, og kun mens SCADA er åben. Browseren kræver, at du har klikket på siden først.">
+        <input type="checkbox" checked={soundOn} onchange={(e) => toggleSound(e.currentTarget)} /> Lyd ved ny alarm</label>
+      {#if soundNote}<span class="small warn-text" role="status">{soundNote}</span>{/if}
       {#if assist.available && assist.canAsk}
         <button title="Hjælperen opsummerer alarmerne fra de seneste 24 timer: hvad skete der, hvad gentog sig, og hvad bør undersøges"
                 onclick={() => askAssist({ question: 'Opsummér alarmerne fra det seneste døgn: hvad skete der, hvad gentog sig, og hvad bør jeg undersøge?', label: 'Døgnets alarmer', summary: true })}>Opsummér døgnet</button>
@@ -319,6 +342,7 @@
 {/if}
 
 <style>
+  .warn-text { color: var(--warn); }
   .nowrap { white-space: nowrap; }
   /* UI-1: fast bredde, så "Live" ↔ "Forældet siden hh:mm:ss" ikke flytter knapperne ved siden af */
   .conn { display: inline-block; width: 8.5rem; text-align: center; }

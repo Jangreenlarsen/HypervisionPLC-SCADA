@@ -163,3 +163,92 @@ def test_linear_energy_matches_previous_results_and_is_fast():
     power_energy(year, yspans, start + 366 * 86400)
     counter_energy(year, yspans, start + 366 * 86400)
     assert time.perf_counter() - t0 < 5.0
+
+
+def test_counter_rollover_follows_register_width():
+    """DAT-9: 65530 → 4 i et 16-bit register er en stigning på 10 (6 op til toppen + 4), ikke 4."""
+    from app.services.energy import wrap_modulus
+    d = (ts(2026, 1, 1), ts(2026, 1, 2))
+    h = lambda n: ts(2026, 1, 1, n)  # noqa: E731
+    wrap = wrap_modulus("plc1:hr:5", 1.0)
+    assert wrap == 65536
+    samples = [(h(1), 65500.0), (h(2), 65530.0), (h(3), 4.0), (h(4), 14.0)]
+    assert counter_energy(samples, [d], now=ts(2026, 1, 5), wrap=wrap) == [30.0 + 10.0 + 10.0]
+    # uden kendt bredde er det en nulstilling som før (stigning fra 0)
+    assert counter_energy(samples, [d], now=ts(2026, 1, 5)) == [30.0 + 4.0 + 10.0]
+    # 65535 → 0 giver én tælling (65536 − 65535), når tællerens takt er kendt
+    assert counter_energy([(h(1), 65533.0), (h(2), 65534.0), (h(3), 65535.0), (h(4), 0.0), (h(5), 0.0)], [d],
+                          now=ts(2026, 1, 5), wrap=wrap) == [3.0]
+    # uden historik (første måling er lige før toppen) kan et omløb ikke skelnes fra en nulstilling: nulstilling
+    assert counter_energy([(h(1), 65535.0), (h(2), 0.0), (h(3), 0.0)], [d], now=ts(2026, 1, 5), wrap=wrap) == [0.0]
+
+
+def test_counter_real_reset_is_not_taken_for_a_rollover():
+    from app.services.energy import wrap_modulus
+    d = (ts(2026, 1, 1), ts(2026, 1, 2))
+    h = lambda n: ts(2026, 1, 1, n)  # noqa: E731
+    wrap = wrap_modulus("plc1:hr:5", 1.0)
+    # fra midt i området til 0: en ægte nulstilling/udskiftning (ville give 36 000 som omløb)
+    assert counter_energy([(h(1), 30000.0), (h(2), 3.0), (h(3), 7.0), (h(4), 9.0)], [d], now=ts(2026, 1, 5), wrap=wrap) == [9.0]
+    # en enkelt fejlmåling (0) tæt på toppen, som tælleren vender tilbage fra, er stadig ikke et omløb
+    assert counter_energy([(h(1), 65530.0), (h(2), 0.0), (h(3), 65532.0)], [d], now=ts(2026, 1, 5), wrap=wrap) == [2.0]
+
+
+def test_wrap_modulus_by_source_and_scale():
+    from app.services.energy import wrap_modulus
+    assert wrap_modulus("plc1:hr:5:dint", 1.0) == 2 ** 32
+    assert wrap_modulus("plc1:ir:5:dword", 0.001) == pytest.approx(2 ** 32 * 0.001)
+    assert wrap_modulus("plc1:hr:5", 0.1) == pytest.approx(6553.6)
+    assert wrap_modulus("plc1:hr:5:real", 1.0) is None
+    assert wrap_modulus("plc1:logic:1:Taeller", 1.0) is None
+    assert wrap_modulus("noget skævt", 1.0) is None
+    assert wrap_modulus("plc1:hr:5", 0) is None
+    assert wrap_modulus(None, None) is None
+
+
+def test_report_uses_the_wrap_of_the_tags_source():
+    data = {"Wh": [(ts(2026, 1, 1, 1), 65520.0), (ts(2026, 1, 1, 2), 65525.0), (ts(2026, 1, 1, 3), 65530.0),
+                   (ts(2026, 1, 1, 4), 4.0), (ts(2026, 1, 1, 5), 6.0)]}
+    tags = [{"name": "Wh", "energy": "counter", "energy_factor": 1.0, "description": "", "source": "plc1:hr:5", "scale": 1.0}]
+    r = report(tags, "day", ts(2026, 1, 1), ts(2026, 1, 2), ts(2026, 1, 5), lambda n, a, b: data[n])
+    assert r["series"]["Wh"] == [5.0 + 5.0 + 10.0 + 2.0]    # 10 = omløbet (65530 → 4)
+
+
+def test_reset_near_the_top_is_not_taken_for_a_rollover():
+    """Reviewer 2: en nulstilling fra et tal tæt på toppen (60000 → 3) må ikke give et stort falsk forbrug (5539+3)."""
+    from app.services.energy import wrap_modulus
+    d = (ts(2026, 1, 1), ts(2026, 1, 2))
+    h = lambda n: ts(2026, 1, 1, n)  # noqa: E731
+    w16 = wrap_modulus("plc1:hr:5", 1.0)
+    # taktten er ca. 10 pr. måling; 60000 → 3 giver 5539 > 5 × 10
+    assert counter_energy([(h(1), 59980.0), (h(2), 59990.0), (h(3), 60000.0), (h(4), 3.0), (h(5), 13.0)], [d],
+                          now=ts(2026, 1, 5), wrap=w16) == [20.0 + 3.0 + 10.0]
+    w32 = wrap_modulus("plc1:hr:5:dword", 1.0)
+    big = 4_000_000_000.0
+    assert counter_energy([(h(1), big), (h(2), big + 10), (h(3), big + 20), (h(4), 1.0), (h(5), 11.0)], [d],
+                          now=ts(2026, 1, 5), wrap=w32) == [20.0 + 1.0 + 10.0]
+    # ægte omløb af en 32-bit tæller med samme takt tæller stadig rigtigt: 2^32 − 5 → 4 er 9
+    top = 2.0 ** 32
+    assert counter_energy([(h(1), top - 25), (h(2), top - 15), (h(3), top - 5), (h(4), 4.0), (h(5), 14.0)], [d],
+                          now=ts(2026, 1, 5), wrap=w32) == [20.0 + 9.0 + 10.0]
+
+
+def test_signed_register_values_never_give_a_negative_or_phantom_increment():
+    from app.services.energy import wrap_modulus
+    d = (ts(2026, 1, 1), ts(2026, 1, 2))
+    h = lambda n: ts(2026, 1, 1, n)  # noqa: E731
+    w = wrap_modulus("plc1:hr:5:int", 1.0)
+    assert w == 65536
+    # fald fra positiv til negativ halvdel, som ikke passer til tællerens takt: nulstilling (ingen negativ stigning)
+    assert counter_energy([(h(1), 19980.0), (h(2), 19990.0), (h(3), 20000.0), (h(4), -20000.0), (h(5), -19990.0)], [d],
+                          now=ts(2026, 1, 5), wrap=w) == [20.0 + 0.0 + 10.0]
+    # et ægte omløb i et signed register (32767 → -32768) er stadig 1
+    assert counter_energy([(h(1), 32765.0), (h(2), 32766.0), (h(3), 32767.0), (h(4), -32768.0), (h(5), -32767.0)], [d],
+                          now=ts(2026, 1, 5), wrap=w) == [2.0 + 1.0 + 1.0]
+    # en tæller, der står stille, har ingen takt: et fald er en nulstilling
+    assert counter_energy([(h(1), 65000.0), (h(2), 65000.0), (h(3), 2.0), (h(4), 2.0)], [d], now=ts(2026, 1, 5), wrap=65536.0) == [2.0]
+
+
+def test_wrap_modulus_is_none_for_a_negative_scale():
+    from app.services.energy import wrap_modulus
+    assert wrap_modulus("plc1:hr:5", -1.0) is None and wrap_modulus("plc1:hr:5", -0.001) is None

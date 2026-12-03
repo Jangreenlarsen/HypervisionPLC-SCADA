@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  createBody, dateFromExpiry, emptyForm, examples, usageExamples, expiryFromDate, formFrom, generateKey, keyStatus, parseList, patchBody, prefixSuggestions, scopeBody, scopePreview, scopeText, toggleInList,
+  createBody, dateFromExpiry, emptyForm, examples, usageExamples, expiryFromDate, formFrom, keyStatus, parseList, patchBody, prefixSuggestions, scopeBody, scopePreview, scopeText, toggleInList,
   type ApiKey,
 } from './integration';
 
@@ -11,12 +11,6 @@ const key: ApiKey = {
 };
 
 describe('integration', () => {
-  it('nøglen er hv_ + 43 URL-sikre tegn og er forskellig hver gang', () => {
-    const a = generateKey();
-    expect(a).toMatch(/^hv_[A-Za-z0-9_-]{43}$/);
-    expect(a).not.toBe(generateKey());
-    expect(generateKey((x) => x.fill(0xfb))).toMatch(/^hv_[A-Za-z0-9_-]{43}$/);
-  });
   it('lister kan adskilles med komma, semikolon, mellemrum og linjeskift', () => {
     expect(parseList('a, b;c\nd  e')).toEqual(['a', 'b', 'c', 'd', 'e']);
     expect(parseList(' ')).toEqual([]);
@@ -34,10 +28,10 @@ describe('integration', () => {
     expect(scopeBody({ ...emptyForm(), scopeMode: 'all', tags: 'ignoreres' })).toEqual({ all: true, tags: [], prefixes: [] });
     expect(scopeBody({ ...emptyForm(), tags: 'a\nb', prefixes: 'kedel_' })).toEqual({ all: false, tags: ['a', 'b'], prefixes: ['kedel_'] });
   });
-  it('opret- og ændre-krop; nøglen sendes kun ved oprettelse', () => {
+  it('opret- og ændre-krop; klienten sender aldrig en nøgle (serveren genererer den)', () => {
     const f = { ...emptyForm(), name: '  Min nøgle ', tags: 't1', ips: '10.0.0.0/8, 192.168.1.5', expires: '2030-01-01' };
-    const body = createBody(f, 'hv_x') as any;
-    expect(body.key).toBe('hv_x');
+    const body = createBody(f) as any;
+    expect('key' in body).toBe(false);
     expect(body.name).toBe('Min nøgle');
     expect(body.ip_allow).toEqual(['10.0.0.0/8', '192.168.1.5']);
     expect(typeof body.expires_at).toBe('number');

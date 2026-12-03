@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
+from ..csvsafe import cell
 from ..services.auth import CurrentUser
 from ..services.energy import PERIODS, TZ, default_range, report
 from ..services.errors import ServiceError
@@ -75,10 +76,10 @@ async def energy_export(request: Request, tags: str | None = None, period: str =
     names = list(r["series"])
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["periode", "fra", *[f"{r['meta'][n]['description'] or n} (kWh)" for n in names]])
+    w.writerow(["periode", "fra", *[cell(f"{r['meta'][n]['description'] or n} (kWh)") for n in names]])
     for i, b in enumerate(r["buckets"]):
         fra = datetime.fromtimestamp(b["start"], TZ).strftime("%Y-%m-%d %H:%M")
-        w.writerow([b["label"], fra, *["" if r["series"][n][i] is None else f"{r['series'][n][i]:.4f}".replace(".", ",")
+        w.writerow([cell(b["label"]), fra, *["" if r["series"][n][i] is None else f"{r['series'][n][i]:.4f}".replace(".", ",")
                                        for n in names]])
     w.writerow(["I alt", "", *[f"{r['totals'][n]:.4f}".replace(".", ",") for n in names]])
     stamp = datetime.now(TZ).strftime("%Y%m%d-%H%M%S")

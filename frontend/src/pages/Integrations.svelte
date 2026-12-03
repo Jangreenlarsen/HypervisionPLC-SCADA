@@ -3,7 +3,7 @@
   import { del, get, patch, post } from '../lib/api';
   import { ask } from '../lib/ask';
   import {
-    createBody, emptyForm, examples, usageExamples, formFrom, generateKey, keyStatus, parseList, patchBody, prefixSuggestions, scopePreview, scopeText, toggleInList,
+    createBody, emptyForm, examples, usageExamples, formFrom, keyStatus, parseList, patchBody, prefixSuggestions, scopePreview, scopeText, toggleInList,
     type ApiKey, type KeyForm, type TagInfo,
   } from '../lib/integration';
 
@@ -53,9 +53,9 @@
         if (Object.keys(changes).length) await patch(`/api/system/integration/keys/${editing}`, changes);
         reset();
       } else {
-        const key = generateKey();                  // genereres her; serveren gemmer kun en kontrolsum og kan ikke give den tilbage
-        await post('/api/system/integration/keys', createBody(form, key));
-        fresh = { key, name: form.name.trim() };
+        // Serveren genererer nøglen, gemmer kun en kontrolsum og returnerer den kun i dette svar
+        const created = await post<{ key: string; name: string }>('/api/system/integration/keys', createBody(form));
+        fresh = { key: created.key, name: created.name };
         reset();
       }
       await load();

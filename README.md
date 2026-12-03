@@ -80,7 +80,7 @@ cd backend
 py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install -r requirements-dev.txt
 .venv/Scripts/python.exe -m pytest              # alle tests
 .venv/Scripts/python.exe -m mock_plc --port 8081 # mock-PLC (login scada/scada123)
-.venv/Scripts/python.exe -m app                  # SCADA-server på http://127.0.0.1:8000 (API-doc: /docs)
+.venv/Scripts/python.exe -m app                  # SCADA-server på http://127.0.0.1:8000 (API-doc: /docs kræver SCADA_API_DOCS=1)
 ```
 
 Frontend:

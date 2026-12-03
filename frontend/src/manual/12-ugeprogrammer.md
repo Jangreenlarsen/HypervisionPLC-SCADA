@@ -19,6 +19,8 @@ Tryk **+ Nyt ugeprogram** og udfyld:
 
 Tiderne er **dansk tid**. En periode som `22:00–06:00` går over midnat. Bruger du `24:00` som slut, gælder perioden til midnat. **Overlapper perioder, gælder den nederste.**
 
+**Sommertid:** klokken 02:00-03:00 findes ikke natten til sommertid. En periode, der starter eller slutter i den time, skifter, når uret springer (kl. 03:00); en periode, der ligger helt inde i den time (fx `02:15–02:45`), varer 0 sekunder og udføres derfor ikke. Natten til vintertid gennemløbes 02:00-03:00 to gange; anden gang holdes programmet, som det var, da første gennemløb sluttede, så værdien ikke skifter frem og tilbage og ikke skrives to gange (en periode, der slutter kl. 03:00 den nat, varer altså to timer i virkeligheden).
+
 Tryk **Vis forhåndsvisning** for at se ugen som en oversigt, og hvad værdien er **lige nu**, før du gemmer.
 
 ## Sådan skriver et ugeprogram

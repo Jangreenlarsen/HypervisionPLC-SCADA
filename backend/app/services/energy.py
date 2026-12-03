@@ -4,6 +4,8 @@ Et tag kan markeres som energi:
 - `counter` (tæller, fx kWh-måler): forbruget i en periode = summen af stigninger. Falder tælleren
   (nulstilling/udskiftning), regnes den nye værdi som stigning fra 0 — men kun når de næste målinger bekræfter
   faldet; et enkelt fald, som tælleren vender tilbage fra, er en fejlmåling og springes over.
+  Et omløb (65535→0 i et 16-bit register, 2^32 i et 32-bit) regnes efter registerbredden: stigningen er resten op til
+  toppen plus den nye værdi, så forbruget ikke mistes (DAT-9).
 - `power` (effekt, fx W/kW): integreres over tiden (værdien holdes til næste måling). Huller (ingen
   gyldig værdi) og data ældre end MAX_HOLD tæller som 0 — aldrig som den sidste værdi.
 
@@ -91,21 +93,56 @@ def default_range(period: str, now: float) -> tuple[float, float]:
 RESET_LOOKAHEAD = 3
 
 
-def _counter_increments(samples: list[tuple[float, float | None]]) -> tuple[list[float], list[float], float | None]:
+# Et fald er et omløb (ikke en nulstilling), når den stigning omløbet giver både er højst så stor en del af registerets rækkevidde
+# og er plausibel i forhold til tællerens takt: højst WRAP_PLAUSIBLE_FACTOR gange den største af de seneste stigninger. Uden
+# en kendt takt (ingen stigninger endnu) kan et omløb ikke skelnes fra en nulstilling, og så regnes det som nulstilling.
+WRAP_MAX_FRACTION = 0.1
+WRAP_PLAUSIBLE_FACTOR = 5.0
+WRAP_HISTORY = 20
+WRAP_MODULUS = {"uint": 65536, "int": 65536, "dint": 2 ** 32, "dword": 2 ** 32}
+
+
+def wrap_modulus(source: Any, scale: Any) -> float | None:
+    """Tællerens omløbsværdi i tagets skalerede enhed (registerbredde × skala), eller None hvis den ikke kendes
+    (real, tilstandsvariabler, ugyldig kilde, skala der er 0 eller negativ). Forskydningen (offset) påvirker ikke differencer."""
+    from .tagsource import TagSourceError, parse_source
+    try:
+        src = parse_source(source)
+        factor = float(scale if scale is not None else 1.0)
+    except (TagSourceError, TypeError, ValueError):
+        return None
+    base = WRAP_MODULUS.get(src.datatype)
+    if base is None or src.kind not in ("hr", "ir") or factor <= 0:
+        return None
+    return base * factor
+
+
+def _counter_increments(samples: list[tuple[float, float | None]],
+                        wrap: float | None = None) -> tuple[list[float], list[float], float | None]:
     """→ (tidspunkter, stigning pr. måling, første gyldige tidspunkt). Huller springes over; en nulstilling tæller som
-    stigning fra 0; fejlmålinger (et fald, som tælleren vender tilbage fra) og et endnu ubekræftet fald springes over."""
+    stigning fra 0; fejlmålinger (et fald, som tælleren vender tilbage fra) og et endnu ubekræftet fald springes over.
+    `wrap`: omløbsværdi (se `wrap_modulus`) — et bekræftet fald, der passer til et omløb, giver (wrap − før) + efter."""
     valid = [(t, v) for t, v in samples if v is not None]
     times: list[float] = []
     incs: list[float] = []
     last: float | None = None
+    recent: list[float] = []   # de seneste positive stigninger (tællerens takt)
     for i, (t, v) in enumerate(valid):
         if last is not None and v < last:
             ahead = valid[i + 1:i + 1 + RESET_LOOKAHEAD]
             if not ahead or any(a >= last for _, a in ahead):
                 continue   # fejlmåling, eller faldet er endnu ikke bekræftet af senere målinger
-            inc = v        # nulstilling/udskiftning: tæller op fra 0
+            rolled = (wrap - last) + v if wrap is not None and recent else None   # (uden kendt takt: altid nulstilling)
+            if (wrap is not None and rolled is not None and 0 <= rolled <= wrap * WRAP_MAX_FRACTION
+                    and rolled <= WRAP_PLAUSIBLE_FACTOR * max(recent)):
+                inc = rolled   # omløb: stigningen op til toppen plus videre fra 0
+            else:
+                inc = max(v, 0.0)   # nulstilling/udskiftning: tæller op fra 0 (en negativ værdi giver ingen negativ stigning)
         else:
             inc = 0.0 if last is None else v - last
+            if inc > 0:
+                recent.append(inc)
+                del recent[:-WRAP_HISTORY]
         times.append(t)
         incs.append(inc)
         last = v
@@ -113,11 +150,11 @@ def _counter_increments(samples: list[tuple[float, float | None]]) -> tuple[list
 
 
 def counter_energy(samples: list[tuple[float, float | None]], spans: list[tuple[float, float]],
-                   now: float) -> list[float | None]:
+                   now: float, wrap: float | None = None) -> list[float | None]:
     """Stigning i hver periode. `samples` sorteret efter tid; den sidste værdi før perioden er udgangspunktet.
     None = ingen tællerværdi før/i perioden, eller perioden ligger i fremtiden. Uændret tæller = 0.
     Ét gennemløb (perioderne er sorterede): lineær tid, også for et år pr. dag (kodeanalyse 26.10.2026, F6)."""
-    times, incs, first = _counter_increments(samples)
+    times, incs, first = _counter_increments(samples, wrap)
     out: list[float | None] = []
     k = 0
     for b0, b1 in spans:
@@ -166,21 +203,22 @@ def power_energy(samples: list[tuple[float, float | None]], spans: list[tuple[fl
 
 
 def energy_series(kind: str, factor: float, samples: Iterable[tuple[float, float | None]],
-                  spans: list[tuple[float, float]], now: float) -> list[float | None]:
+                  spans: list[tuple[float, float]], now: float, wrap: float | None = None) -> list[float | None]:
     data = sorted(samples)
-    raw = counter_energy(data, spans, now) if kind == "counter" else power_energy(data, spans, now)
+    raw = counter_energy(data, spans, now, wrap) if kind == "counter" else power_energy(data, spans, now)
     return [None if v is None else round(v * factor, 4) for v in raw]
 
 
 def report(tags: list[dict[str, Any]], period: str, start: float, end: float, now: float,
            samples_for: Any) -> dict[str, Any]:
-    """`tags`: [{name, energy, energy_factor, description}], `samples_for(name, start, end)` → [(ts, value)]."""
+    """`tags`: [{name, energy, energy_factor, description, source, scale}], `samples_for(name, start, end)` → [(ts, value)]."""
     spans = buckets(period, start, end)
     series: dict[str, list[float | None]] = {}
     totals: dict[str, float] = {}
     for t in tags:
         data = samples_for(t["name"], spans[0][0] if spans else start, spans[-1][1] if spans else end)
-        series[t["name"]] = energy_series(t["energy"], float(t["energy_factor"]), data, spans, now)
+        series[t["name"]] = energy_series(t["energy"], float(t["energy_factor"]), data, spans, now,
+                                       wrap_modulus(t.get("source"), t.get("scale")) if t["energy"] == "counter" else None)
         totals[t["name"]] = round(sum(v for v in series[t["name"]] if v is not None), 4)
     return {
         "period": period,

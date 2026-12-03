@@ -2,7 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { get } from '../lib/api';
   import MetricsToken from '../lib/MetricsToken.svelte';
-  import { AREA_TEXT, LEVEL_TEXT, certSummary, fmtBytes, fmtDuration, fmtMs, fmtPercent, levelClass, type Health } from '../lib/status';
+  import { AREA_TEXT, LEVEL_TEXT, alarmLoadClass, certSummary, fmtBytes, fmtDuration, fmtMs, fmtPercent, fmtRate, levelClass, type Health } from '../lib/status';
 
   const REFRESH_MS = 5000;
   let health = $state<Health | null>(null);
@@ -120,6 +120,36 @@
       {/if}
     </div>
 
+    {#if health.alarm_kpi}
+      {@const k = health.alarm_kpi}
+      <h3>Alarmbelastning</h3>
+      <div class="cards">
+        <div class="card"><div class="muted small">Nye alarmer pr. 10 min (seneste time)</div>
+          <strong class="{alarmLoadClass(k)}">{fmtRate(k.rate_1h)}</strong>
+          <div class="muted small">{k.raises_1h} den seneste time · {fmtRate(k.rate_24h)} pr. 10 min over døgnet ({k.raises_24h})</div></div>
+        <div class="card"><div class="muted small">Travleste 10 minutter (seneste døgn)</div>
+          <strong class:bad={k.peak_10min_24h > k.overload_per_10min}>{k.peak_10min_24h} alarmer</strong>
+          <div class="muted small">mere end {k.overload_per_10min} på 10 minutter er for meget for en operatør</div></div>
+        <div class="card"><div class="muted small">Stående alarmer</div>
+          <strong class:warnText={(k.standing ?? 0) > 0}>{k.standing ?? '—'}</strong>
+          <div class="muted small">aktive i mere end {k.standing_h} timer</div></div>
+      </div>
+      <div class="table-wrap">
+        <table class="topalarms">
+          <caption class="muted small">Hyppigste alarmer de seneste {k.top_days} døgn</caption>
+          <thead><tr><th>Alarm</th><th class="num">Antal</th><th>Senest</th></tr></thead>
+          <tbody>
+            {#each k.top as t (t.key)}
+              <tr><td>{t.message}<div class="muted small mono">{t.tag || t.plc || t.key}</div></td><td class="num">{t.count}</td>
+                <td class="small nowrap">{new Date(t.last_ts * 1000).toLocaleString('da-DK')}</td></tr>
+            {:else}
+              <tr><td colspan="3" class="muted">Ingen alarmer de seneste {k.top_days} døgn.</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+
     <h3>Maskine</h3>
     <div class="cards">
       <div class="card"><div class="muted small">Ledig disk</div>
@@ -164,5 +194,10 @@
   .card { border: 1px solid var(--line); background: var(--panel-2); border-radius: var(--radius); padding: 0.55rem 0.7rem; }
   .card strong { display: block; font-size: 1.15rem; margin: 0.1rem 0; }
   .bad { color: var(--alarm); }
+  .topalarms { table-layout: fixed; width: 100%; }
+  .topalarms th.num, .topalarms td.num { width: 5rem; text-align: right; font-variant-numeric: tabular-nums; }
+  .topalarms th:last-child, .topalarms td:last-child { width: 11rem; }
+  .topalarms caption { text-align: left; padding: .2rem 0; }
+  .nowrap { white-space: nowrap; }
   .warnText { color: var(--warn); }
 </style>

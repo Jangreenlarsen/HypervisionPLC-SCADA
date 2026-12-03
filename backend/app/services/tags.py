@@ -7,6 +7,7 @@ import re
 import unicodedata
 from typing import Any
 
+from ..storage.db import TAG_FIELDS
 from .errors import ServiceError
 from .manager import PlcManager
 from .tagsource import TagSourceError, parse_source
@@ -251,6 +252,17 @@ class TagService:
         self.manager.reload_tags()
         self._changed()
         return self.get(name)
+
+    def update_audited(self, name: str, data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        """Som `update`, men giver også gammel og ny værdi for ALLE tagets felter, der blev ændret (NY-3, til auditloggen) —
+        ikke kun de sendte: en ændring kan flytte et andet felt (fx prioriteten ved skift af kilde), og trend-, energi- og
+        prioritetsfelter står ikke i det offentlige svar."""
+        before = self.db.get_tag(name)
+        result = self.update(name, data)
+        after = self.db.get_tag(name)
+        if before is None or after is None:
+            return result, {}
+        return result, {f: {"old": before.get(f), "new": after.get(f)} for f in TAG_FIELDS if before.get(f) != after.get(f)}
 
     def _schedules_using(self, name: str) -> list[str]:
         return self.schedule_usage(name) if self.schedule_usage is not None else []

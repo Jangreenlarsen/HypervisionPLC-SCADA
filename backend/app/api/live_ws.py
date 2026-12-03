@@ -131,8 +131,13 @@ async def live_ws(ws: WebSocket) -> None:
     handled: deque[float] = deque()     # behandlede subscribe-beskeder inden for vinduet (almindelig grænse)
     pending: dict[str, Any] | None = None   # seneste subscribe, der ventede på plads i vinduet (de mellemliggende er overflødige)
 
-    async def send_alarms() -> None:
-        await ws.send_json({"type": "alarms", "summary": alarms.summary(visible), "active": alarms.active(visible)})
+    async def send_alarms(resend: bool = False) -> None:
+        """`resend`: listen sendes igen, fordi brugerens synlighed er ændret (ikke fordi alarmerne er nye). Klienten markerer
+        den så som et nyt udgangspunkt, og allerede ukvitterede alarmer, der nu bliver synlige, giver ikke lyd (NY-2)."""
+        msg: dict[str, Any] = {"type": "alarms", "summary": alarms.summary(visible), "active": alarms.active(visible)}
+        if resend:
+            msg["resend"] = True
+        await ws.send_json(msg)
 
     async def revalidate() -> bool:
         """→ False når sessionen er væk (forbindelsen er da lukket). Genberegner adgang hvis den er ændret."""
@@ -154,7 +159,7 @@ async def live_ws(ws: WebSocket) -> None:
             visible = new_visible
             wanted = requested if visible is None else requested & visible
             await ws.send_json({"type": "snapshot", "values": cache.snapshot(sorted(wanted))})
-            await send_alarms()
+            await send_alarms(resend=True)
         return True
 
     def window_free() -> bool:

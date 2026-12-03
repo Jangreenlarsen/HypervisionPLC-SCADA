@@ -55,7 +55,7 @@ Tokenet og certifikatet følger **ikke** med i en SCADA-backup. På en ny maskin
 
 ## HSTS
 
-nginx sender endnu **ikke** `Strict-Transport-Security`. Det slås først til, når certifikatet er fra Let's Encrypt og har kørt fornyelse en gang — ellers kan browsere låses ude, hvis certifikatet skiftes.
+nginx sender som standard **ikke** `Strict-Transport-Security` — med et selvsigneret certifikat kan en browser, der har set headeren, ikke klikke sig forbi certifikatadvarslen, og et certifikatskift låser den ude. Når certifikatet er fra Let's Encrypt (og fornyelsen har kørt én gang), slås HSTS til i ét trin: opret `/etc/hypervisionplc-scada/tls/hsts.conf` med linjen `add_header Strict-Transport-Security "max-age=31536000" always;` og kør `sudo nginx -t && sudo systemctl reload nginx`. Fjern filen igen for at slå det fra (browsere husker dog headeren i `max-age`).
 
 ## Alternativ: samme certifikat som en reverse proxy (v4.11.0)
 

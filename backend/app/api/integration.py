@@ -3,7 +3,7 @@
 1. `/api/v1/integration/*` — stabilt, versioneret læse-API for maskiner. Godkendes KUN med en API-nøgle (`Authorization: Bearer hv_…`);
    en session (cookie) giver ikke adgang, og en nøgle kan ikke bruges andre steder. OpenAPI-beskrivelsen (kun denne del) står på
    `/api/v1/integration/openapi.json`.
-2. `/api/system/integration/keys` — administration af nøgler (kun admin). Nøglen genereres i browseren; serveren returnerer aldrig værdien.
+2. `/api/system/integration/keys` — administration af nøgler (kun admin). Nøglen genereres af serveren og returneres kun i svaret på oprettelsen (aldrig senere).
 """
 
 from __future__ import annotations
@@ -186,7 +186,6 @@ class ScopeBody(BaseModel):
 class KeyCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
-    key: str
     scope: ScopeBody
     ip_allow: list[str] = []
     expires_at: float | None = None

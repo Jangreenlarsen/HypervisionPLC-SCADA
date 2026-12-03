@@ -31,9 +31,9 @@ Faseplan og detaljer: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.md#4-
 - [ ] planned P2 — **Databaseindekser og hurtig fritekstsøgning i alarmhistorikken** (opgave PERF-4; fund Q-07, Q-08; kriterier F6).
 - [ ] planned P2 — **Testhuller: ratelimit, PlcManager, afbrudt SSE, migrering fra gammel DB, test mod rigtig PLC, Playwright-røgtests** (opgave QA-3; fund Q-20, Q-22, Q-25; kriterier G3).
 - [x] done v6.27.0 — **Python-lint og typecheck** (opgave QA-4b; fund Q-15; kriterier G3; ruff og mypy godkendt af Jan 2026-11-30). `backend/ruff.toml` (E, F, W, B; ingen stilregler) er grøn for hele backend. `backend/mypy.ini` (platform linux) dækker foreløbig `app/plc`, betjening, ugeprogram, `safeio` og `clientip` og er grøn; udvides modul for modul.
-- [ ] planned P2 — **Alarm-KPI på Status: alarmrate pr. 10 min, stående alarmer, top-N (EEMUA 191)** (opgave NY-1; fund -; kriterier B7).
-- [ ] planned P2 — **Valgfri lyd ved ny ukvitteret alarm og aria-live; prioritet ikke kun som farve** (opgave NY-2; fund F-18; kriterier B9, A3).
-- [ ] planned P2 — **Gammel og ny værdi i audit ved ændring af alarmgrænser** (opgave NY-3; fund -; kriterier B10).
+- [x] done v6.37.0 P2 — **Alarm-KPI på Status: alarmrate pr. 10 min, stående alarmer, top-N (EEMUA 191)** (opgave NY-1; fund -; kriterier B7).
+- [x] done v6.37.0 P2 — **Valgfri lyd ved ny ukvitteret alarm og aria-live; prioritet ikke kun som farve** (opgave NY-2; fund F-18; kriterier B9, A3).
+- [x] done v6.37.0 P2 — **Gammel og ny værdi i audit ved ændring af alarmgrænser** (opgave NY-3; fund -; kriterier B10).
 - [ ] planned P3 — **Flowberegning med grænser i live og hurtigere pivotvalg** (opgave PERF-5; fund P-20; kriterier F6).
 - [ ] planned P3 — **Arkitekturtest for lag og udgående HTTP; API-laget uden direkte DB-kald; delte testvektorer for backend/frontend-regler** (opgave QA-5; fund Q-10, Q-11, Q-16; kriterier G3).
 - [ ] planned P3 — **Split gud-moduler: db.py, symbols.py, DrawEditor.svelte, SymbolGuide.svelte** (opgave QA-6; fund Q-12, Q-13; kriterier G3).

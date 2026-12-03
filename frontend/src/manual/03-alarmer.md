@@ -99,7 +99,11 @@ Alarmer har en **prioritet**: *lav*, *medium* eller *høj*. For et tag følger d
 - **orange** — den højeste er medium;
 - **blinker** — mindst én alarm er ikke kvitteret.
 
+Ud over farven står prioriteten som tekst: er mindst én alarm *høj*, viser klokken **▲ n høj** (på en smal skærm står det i klokkens hjælpetekst og i skærmlæserens oplæsning). Skærmlæsere får en besked, når en **ny** ukvitteret alarm opstår (*Ny alarm, høj prioritet: …*; høj prioritet afbryder oplæsningen).
+
 Klik på klokken for at åbne *Alarmer*.
+
+**Lyd ved ny alarm.** Øverst på siden *Alarmer* kan du sætte hak i **Lyd ved ny alarm**. Så lyder et bip, når en *ny* ukvitteret alarm opstår: tre hurtige bip ved høj prioritet, to ved medium og ét dybt ved lav. Lyden er **slået fra som standard** og gælder kun den browser, du satte hakket i (valget gemmes i browseren); den lyder, mens SCADA er åben i en fane, ikke ved genindlæsning af siden eller når forbindelsen genoprettes, og ikke for alarmer, der allerede var ukvitterede. Browsere kræver, at du har klikket på siden, før den må lave lyd — står der en besked ved hakket, så klik et vilkårligt sted og prøv igen.
 
 ## Alarmer om serveren selv (SYS)
 

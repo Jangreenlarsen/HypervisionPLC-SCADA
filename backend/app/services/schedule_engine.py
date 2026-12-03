@@ -1,6 +1,10 @@
 """Ugeprogrammer — ren beregning (ingen I/O): hvilken værdi ønskes nu, og hvornår skifter den.
 
 - Tider er lokal dansk vægur-tid (SCADA_TZ): 06:00 er 06:00 året rundt, også omkring sommertid.
+- Sommertid (TID-2): ved skift til sommertid findes 02:00-03:00 ikke; et skift der ligger i hullet sker, når uret
+  springer (03:00), og en periode der ligger helt inde i hullet (fx 02:15-02:45) varer 0 sekunder og udføres derfor ikke.
+  Ved skift til vintertid gennemløbes 02:00-03:00 to gange; den anden gang holdes programmet uændret, som det var da
+  første gennemløb sluttede, så intet skifter frem og tilbage (og ingen værdi skrives to gange).
 - En periode "22:00–06:00" går over midnat og hører til startdagen.
 - Overlapper perioder, vinder den der står senest i listen.
 - En undtagelse (fx ferie) gælder hele datoer [fra, til] og erstatter ugeplanen; value None = standardværdien.
@@ -66,6 +70,37 @@ def program_from(data: dict[str, Any]) -> Program:
     )
 
 
+def _transition(t1: datetime) -> datetime:
+    """Det første tidspunkt med den nye UTC-forskydning, når forskydningen ændres i løbet af det seneste døgn op til `t1`
+    (sommertidsskiftet). Præcision under ét sekund."""
+    lo, hi = t1.timestamp() - 86400.0, t1.timestamp()
+    old = datetime.fromtimestamp(lo, TZ).utcoffset()
+    while hi - lo > 0.5:
+        mid = (lo + hi) / 2
+        if datetime.fromtimestamp(mid, TZ).utcoffset() == old:
+            lo = mid
+        else:
+            hi = mid
+    return datetime.fromtimestamp(hi, TZ)
+
+
+def _eval_time(local: datetime) -> datetime:
+    """Det tidspunkt programmet vurderes på. Alle andre tidspunkter vurderes på vægurtiden; i den gentagne time ved skift
+    til vintertid (anden gennemløb, `fold`=1) holdes tilstanden fra første gennemløbs sidste sekund."""
+    if local.fold == 1 and local.replace(fold=0).utcoffset() != local.utcoffset():
+        return datetime.fromtimestamp(_transition(local).timestamp() - 1.0, TZ)   # (regn på tidsstemplet, ikke på vægurtiden)
+    return local
+
+
+def _at(d: date, minutes: int) -> datetime:
+    """Vægurtid `minutes` på dagen `d` som tidspunkt. Ligger det i sommertidshullet, er det øjeblikket uret springer."""
+    wall = datetime.combine(d, time(minutes // 60, minutes % 60), TZ)
+    real = datetime.fromtimestamp(wall.timestamp(), TZ)
+    if real.replace(tzinfo=None) != wall.replace(tzinfo=None):   # findes ikke: uret er sprunget over det
+        return _transition(real)
+    return wall
+
+
 def _active(e: Entry, d: date, minute: int) -> bool:
     wd = d.isoweekday()
     if e.start < e.end:
@@ -76,7 +111,7 @@ def _active(e: Entry, d: date, minute: int) -> bool:
 
 
 def desired(p: Program, now: datetime) -> float | None:
-    local = now.astimezone(TZ)
+    local = _eval_time(now.astimezone(TZ)).astimezone(TZ)
     d, minute = local.date(), local.hour * 60 + local.minute
     for x in reversed(p.exceptions):
         if x.date_from <= d <= x.date_to:
@@ -90,20 +125,25 @@ def desired(p: Program, now: datetime) -> float | None:
 def changes(p: Program, start: datetime, days: int = 7) -> list[tuple[datetime, float | None]]:
     """Skift i [start, start + days): (tidspunkt, ny værdi). Første element er værdien ved `start`."""
     local = start.astimezone(TZ)
-    candidates: set[datetime] = set()
+    candidates: list[datetime] = []
     for i in range(days + 1):
         d = local.date() + timedelta(days=i)
-        candidates.add(datetime.combine(d, time(0, 0), TZ))
+        candidates.append(_at(d, 0))
         for e in p.entries:
             for m in (e.start, e.end):
                 if m < 1440:
-                    candidates.add(datetime.combine(d, time(m // 60, m % 60), TZ))
+                    candidates.append(_at(d, m))
     end = local + timedelta(days=days)
+    # Sorteres og afgrænses efter tidsstempel: datetimes med samme tzinfo sammenlignes ellers på vægurtiden, og den gentagne
+    # time ved skift til vintertid (og hullet ved sommertid) kommer i forkert rækkefølge
+    start_ts, end_ts = local.timestamp(), end.timestamp()
+    by_ts = {c.timestamp(): c for c in candidates}
     out: list[tuple[datetime, float | None]] = [(local, desired(p, local))]
-    for t in sorted(c for c in candidates if local < c < end):
-        v = desired(p, t)
+    for ts in sorted(t for t in by_ts if start_ts < t < end_ts):
+        c = by_ts[ts]
+        v = desired(p, c)
         if v != out[-1][1]:
-            out.append((t, v))
+            out.append((c, v))
     return out
 
 

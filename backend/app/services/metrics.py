@@ -81,6 +81,12 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.gauge("scada_alarms_unacked", "Ukvitterede alarmer", alarms.get("unacked"))
     x.gauge("scada_alarms_high", "Aktive alarmer med høj prioritet", alarms.get("high"))
     x.gauge("scada_alarms_shelved", "Udsatte alarme (skjult for operatørerne indtil udsættelsen udløber)", alarms.get("shelved"))
+    kpi = d.get("alarm_kpi") or {}
+    x.gauge("scada_alarm_rate_10min", "Nye alarmer pr. 10 minutter (gennemsnit seneste time; EEMUA 191: højst ca. 1-2)", kpi.get("rate_1h"))
+    x.gauge("scada_alarm_rate_10min_24h", "Nye alarmer pr. 10 minutter (gennemsnit seneste døgn)", kpi.get("rate_24h"))
+    x.gauge("scada_alarm_peak_10min_24h", "Flest nye alarmer i ét 10-minutters interval seneste døgn (EEMUA 191: over 10 er overbelastning)",
+            kpi.get("peak_10min_24h"))
+    x.gauge("scada_alarms_standing", "Stående alarmer (aktive i mere end 24 timer)", kpi.get("standing"))
     ev = d.get("alarm_eval") or {}
     x.gauge("scada_alarm_eval_seconds", "Varighed af den seneste alarmevaluering", ev.get("last_s"))
     x.gauge("scada_alarm_eval_max_seconds", "Største varighed af en alarmevaluering seneste minut", ev.get("max_s"))

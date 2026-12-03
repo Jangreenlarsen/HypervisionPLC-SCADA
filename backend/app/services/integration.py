@@ -206,10 +206,9 @@ class IntegrationService:
         return name
 
     def create(self, actor: str, body: dict[str, Any]) -> dict[str, Any]:
-        """Opret en nøgle. `body["key"]` er genereret i browseren; kun kontrolsummen gemmes, og værdien returneres aldrig."""
-        key = body.get("key")
-        if not isinstance(key, str) or not KEY_RE.match(key):
-            raise _bad("Nøglen skal være hv_ efterfulgt af 43 tegn (genereres af siden)")
+        """Opret en nøgle. Nøglen genereres HER på serveren (SIK-11: 256 bit fra `secrets`) og returneres som `key` — kun i dette ene
+        svar; kun kontrolsummen gemmes. En klient kan ikke vælge nøglen (API'et afviser feltet `key`)."""
+        key = "hv_" + _secrets.token_urlsafe(32)
         if self.db.count_api_keys() >= MAX_KEYS:
             raise _bad(f"Der kan højst være {MAX_KEYS} nøgler — tilbagekald en, der ikke bruges", 409)
         name = self._validate_name(body.get("name"))
@@ -227,7 +226,9 @@ class IntegrationService:
             raise _bad("Der findes allerede en nøgle med dette navn (eller denne nøgle) — prøv igen", 409) from None
         log.warning("API-nøgle '%s' (%s…) oprettet af %s (afgrænsning: %s)", name, row["prefix"], actor,
                     "alle tags" if scope["all"] else f"{len(scope['tags'])} tags, {len(scope['prefixes'])} præfikser")
-        return self._public(self.db.get_api_key(row["id"]))  # type: ignore[arg-type]
+        public = self._public(self.db.get_api_key(row["id"]))  # type: ignore[arg-type]
+        public["key"] = key          # vises kun nu; kaldere må aldrig logge/auditere hele svaret
+        return public
 
     def update(self, key_id: str, body: dict[str, Any]) -> dict[str, Any]:
         row = self.db.get_api_key(key_id)

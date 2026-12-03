@@ -69,6 +69,9 @@ class Settings:
     update_repo: str = field(default_factory=lambda: os.environ.get("SCADA_UPDATE_REPO", "Jangreenlarsen/HypervisionPLC-SCADA"))
     # Sæt til true når serveren kører bag TLS (nginx) — så sendes session-cookien kun over HTTPS.
     cookie_secure: bool = field(default_factory=lambda: os.environ.get("SCADA_COOKIE_SECURE", "").lower() in ("1", "true", "yes"))
+    # SIK-11: FastAPIs egen /docs, /redoc og /openapi.json (hele API-overfladen) er slået fra; SCADA_API_DOCS=1 slår dem til ved udvikling.
+    # Integrations-API'ets egen beskrivelse (/api/v1/integration/openapi.json) er upåvirket.
+    api_docs: bool = field(default_factory=lambda: os.environ.get("SCADA_API_DOCS", "").lower() in ("1", "true", "yes"))
     session_hours: float = field(default_factory=lambda: _env_float("SCADA_SESSION_HOURS", 8.0))
     # Absolut sessionslevetid (SIK-6): en session kan ikke fornys ud over så mange timer fra login, uanset aktivitet.
     # Teknikere/admin (engineer/admin) har et kortere loft end betjeningen (viewer/operator); driftpanelet (panel) har intet.

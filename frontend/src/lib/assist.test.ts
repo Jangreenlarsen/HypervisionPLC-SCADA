@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerHtml, contextFromRoute, historyFor, parseSse, timingText, type Turn } from './assist';
+import { answerHtml, clearTurns, contextFromRoute, historyFor, loadTurns, parseSse, saveTurns, timingText, type Turn } from './assist';
 
 describe('parseSse', () => {
   it('splits complete events and keeps the unfinished rest', () => {
@@ -47,5 +47,15 @@ describe('answerHtml', () => {
   it('formats timing in Danish', () => {
     expect(timingText({ ms: 41234, tokens_per_s: 3.2 })).toBe('41,2 s · 3,2 tokens/s');
     expect(timingText({ ms: 900, tokens_per_s: 0 })).toBe('0,9 s');
+  });
+});
+
+describe('samtalen ryddes ved logout (SIK-11)', () => {
+  it('clearTurns fjerner den gemte samtale, så næste bruger af fanen ikke ser den', () => {
+    saveTurns([{ role: 'user', content: 'hemmeligt spørgsmål' } as unknown as Turn]);
+    expect(loadTurns()).toHaveLength(1);
+    clearTurns();
+    expect(loadTurns()).toEqual([]);
+    expect(sessionStorage.getItem('hv-assist-turns')).toBeNull();
   });
 });

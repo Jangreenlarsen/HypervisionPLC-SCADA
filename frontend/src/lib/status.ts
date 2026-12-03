@@ -23,6 +23,8 @@ export interface Health {
   backup: { interval_h: number; count: number; last_age_s: number | null };
   /** Seneste oprydning (DRI-3): halvfærdige filer ved opstart og beskårne tegningsversioner */
   cleanup?: { at: number; freed_bytes: number; files: number; versions: number } | null;
+  /** Alarm-KPI (NY-1, EEMUA 191); null hvis hændelseshistorikken ikke kunne læses */
+  alarm_kpi?: AlarmKpi | null;
   tls: Tls | null;
   assist?: { asks?: number; requests: number; errors: number; busy: number; waiting: number; last_ms: number } | null;
   /** Simulatoren (v6.5.0): antal simuleringer, seneste beregningstid, fejl */
@@ -31,11 +33,17 @@ export interface Health {
   flow?: { runs: number; last_ms: number; errors: number; drawings: number; unbound: string[]; flowing: number;
     notes: Record<string, string[]> } | null;
 }
+export interface AlarmKpi {
+  raises_1h: number; raises_24h: number; rate_1h: number; rate_24h: number; peak_10min_24h: number;
+  standing: number | null; standing_h: number; overload_per_10min: number; top_days: number;
+  top: { key: string; tag: string; plc: string; level: string; priority: string; message: string; count: number; last_ts: number }[];
+}
 export interface Tls { issuer: string; subject: string; self_signed: boolean; fingerprint: string; not_after_ts: number; days_left: number }
 
 export const LEVEL_TEXT: Record<Level, string> = { ok: 'Alt i orden', warn: 'Opmærksomhed', error: 'Fejl' };
 export const AREA_TEXT: Record<string, string> = {
   plc: "PLC'er", server: 'Server', database: 'Database', disk: 'Disk', host: 'Maskine', backup: 'Backup', tls: 'Certifikat', notify: 'Notifikation',
+  secrets: 'Hemmeligheder',
 };
 
 export function fmtBytes(n: number | null | undefined): string {
@@ -78,4 +86,16 @@ export function certSummary(tls: Tls): { big: string; note: string } {
     ? 'Selvsigneret — browsere advarer; se Let\'s Encrypt i manualen'
     : `${issuerName(tls.issuer)} · ${tls.subject.replace(/^CN=/, '')}`;
   return { big, note };
+}
+
+/** Alarmrate pr. 10 minutter til visning: ét ciffer (0,3), komma som decimaltegn. */
+export function fmtRate(r: number | null | undefined): string {
+  return r === null || r === undefined ? '—' : r.toLocaleString('da-DK', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
+
+/** EEMUA 191: over 10 nye alarmer på 10 minutter er en overbelastning af operatøren (grænsen kommer fra serveren). */
+export function alarmLoadClass(kpi: AlarmKpi): 'bad' | 'warnText' | '' {
+  if (kpi.peak_10min_24h > kpi.overload_per_10min) return 'bad';
+  if ((kpi.standing ?? 0) > 0 || kpi.rate_1h > 2) return 'warnText';
+  return '';
 }

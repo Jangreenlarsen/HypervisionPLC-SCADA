@@ -96,7 +96,7 @@ Hjælperen kan tage fejl. Tjek vigtige oplysninger på anlægget eller i manuale
 
 **Energi** viser forbrug og produktion for tags, der er markeret som **energi-tags** under **Tags → Redigér → Energi**:
 
-- **Tæller** (fx en kWh-måler, hvis værdi bare stiger): rapporten viser forskellen mellem start og slut af perioden.
+- **Tæller** (fx en kWh-måler, hvis værdi bare stiger): rapporten viser forskellen mellem start og slut af perioden. Løber et 16- eller 32-bit register rundt (fx 65535 → 0), regner rapporten efter registerets bredde, så forbruget ved omløbet tæller med — men kun når stigningen passer til tællerens takt (højst 5 gange den største af de seneste stigninger, og højst 10 % af registerets rækkevidde). Et fald fra et tal tæt på toppen, som ikke passer til takten (fx 60000 → 3), regnes som en nulstilling eller udskiftning af måleren og tælles op fra 0 (aldrig negativt); det samme gælder, når tælleren endnu ikke har haft nogen stigninger at måle takten på. Et enkelt fald, som tælleren vender tilbage fra, er en fejlmåling og springes over. (Omløb genkendes kun for registre (`hr`/`ir`) af typen uint, int, dint og dword — ikke for real eller variabler fra programmet.)
 - **Effekt** (fx kW): rapporten integrerer effekten over tid.
 - Feltet **Omregning til kWh** ganges på værdien, hvis måleren leverer en anden enhed.
 

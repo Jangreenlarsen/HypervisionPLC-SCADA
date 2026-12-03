@@ -153,6 +153,9 @@ def test_live_ws_follows_scope_change_and_deactivation(setup):
         assert c.patch("/api/users/op_a", json={"drawings": [a, b]}).status_code == 200
         snap = _ws_until(ws, lambda m: m["type"] == "snapshot")   # ny adgang → nyt snapshot uden ny subscribe
         assert set(snap["values"]) == {"Niveau_A", "Niveau_B"}
+        # NY-2: listen, der sendes igen fordi synligheden er ændret, er mærket, så klienten ikke giver lyd for gamle alarmer
+        resent = _ws_until(ws, lambda m: m["type"] == "alarms" and m.get("resend"))
+        assert resent["resend"] is True
         assert c.patch("/api/users/op_a", json={"disabled": True}).status_code == 200
         msg = _ws_until(ws, lambda m: m["type"] == "error")
         assert "log ind igen" in msg["error"]

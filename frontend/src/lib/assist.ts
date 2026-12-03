@@ -74,6 +74,15 @@ export function saveTurns(turns: Turn[]): void {
   }
 }
 
+/** Ryd den gemte samtale (SIK-11): kaldes ved logout og brugerskift, så næste bruger af samme browserfane ikke ser den. */
+export function clearTurns(): void {
+  try {
+    sessionStorage.removeItem(STORE);
+  } catch {
+    // sessionStorage utilgængelig: der er heller intet gemt at rydde
+  }
+}
+
 /** Stil et spørgsmål; `onEvent` kaldes for hver hændelse. Kaster ved HTTP-fejl (serverens tekst). */
 export function ask(body: { question: string; context: AskContext; history: { role: string; content: string }[] },
   onEvent: (ev: AssistEvent) => void, signal?: AbortSignal): Promise<void> {
