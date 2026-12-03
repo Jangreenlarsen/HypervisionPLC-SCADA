@@ -86,37 +86,67 @@ def utc(y, m, d, hh, mm=0, ss=0):
     return datetime(y, m, d, hh, mm, ss, tzinfo=timezone.utc)
 
 
-def test_spring_forward_period_starting_in_the_gap_starts_when_the_clock_jumps():
-    p = prog([{"days": [7], "start": "02:30", "end": "05:00", "value": 21}], default=17)   # søndag 29.3.
-    assert desired(p, utc(2026, 3, 29, 0, 59, 59)) == 17    # 01:59:59 lokal (vintertid)
-    assert desired(p, utc(2026, 3, 29, 1, 0, 0)) == 21      # uret er sprunget til 03:00: perioden er i gang
-    assert desired(p, utc(2026, 3, 29, 2, 59)) == 21        # 04:59
-    assert desired(p, utc(2026, 3, 29, 3, 0)) == 17         # 05:00
+def _timeline(p, start_utc, end_utc, step_s=60):
+    """Værdiskift minut for minut i [start, slut): [(lokal tid, værdi)], hver gang værdien ændres."""
+    seen = []
+    t = start_utc.timestamp()
+    while t < end_utc.timestamp():
+        v = desired(p, datetime.fromtimestamp(t, timezone.utc))
+        if not seen or seen[-1][1] != v:
+            seen.append((datetime.fromtimestamp(t, TZ).strftime("%H:%M %z"), v))
+        t += step_s
+    return seen
 
 
-def test_spring_forward_period_ending_in_the_gap_ends_when_the_clock_jumps():
-    p = prog([{"days": [7], "start": "00:00", "end": "02:30", "value": 21}], default=17)
-    assert desired(p, utc(2026, 3, 28, 23, 59, 59)) == 21   # 00:59:59 (så dagens periode er i gang)
-    assert desired(p, utc(2026, 3, 29, 0, 59, 59)) == 21    # 01:59:59
-    assert desired(p, utc(2026, 3, 29, 1, 0, 0)) == 17      # 03:00
+def test_spring_forward_nonexistent_start_moves_forward_by_the_gap():
+    """RFC 5545 §3.3.5: 02:30 findes ikke 29.3.2026 — det gælder 03:30 (hullets længde frem), ikke 03:00."""
+    p = prog([{"days": [7], "start": "02:30", "end": "05:00", "value": 21}], default=17)
+    assert _timeline(p, utc(2026, 3, 29, 0, 0), utc(2026, 3, 29, 4, 0)) == [("01:00 +0100", 17), ("03:30 +0200", 21), ("05:00 +0200", 17)]
+    assert desired(p, utc(2026, 3, 29, 1, 29)) == 17      # 03:29 lokal: endnu ikke
+    assert desired(p, utc(2026, 3, 29, 1, 30)) == 21      # 03:30 lokal
 
 
-def test_spring_forward_period_wholly_inside_the_gap_is_never_active():
-    """Varer 0 sekunder i virkeligheden (02:15-02:45 findes ikke) — et bevidst valg, ikke en tilfældighed."""
+def test_spring_forward_nonexistent_end_moves_forward_by_the_gap():
+    p = prog([{"days": [7], "start": "01:00", "end": "02:30", "value": 21}], default=17)
+    assert _timeline(p, utc(2026, 3, 28, 23, 0), utc(2026, 3, 29, 4, 0)) == [("00:00 +0100", 17), ("01:00 +0100", 21), ("03:30 +0200", 17)]
+
+
+def test_spring_forward_period_inside_the_gap_runs_an_hour_later_with_the_same_length():
+    """02:15-02:45 findes ikke; start og slut flyttes ens og perioden udføres 03:15-03:45 (hverken sprunget over eller nulstillet)."""
     p = prog([{"days": [7], "start": "02:15", "end": "02:45", "value": 21}], default=17)
-    t = utc(2026, 3, 29, 0, 0)
-    while t < utc(2026, 3, 29, 3, 0):
-        assert desired(p, t) == 17
-        t = datetime.fromtimestamp(t.timestamp() + 60, timezone.utc)
-    # dagen efter: uændret opførsel
-    assert desired(prog([{"days": [1], "start": "02:15", "end": "02:45", "value": 21}], default=17), utc(2026, 3, 30, 0, 30)) == 21
+    assert _timeline(p, utc(2026, 3, 29, 0, 0), utc(2026, 3, 29, 4, 0)) == [("01:00 +0100", 17), ("03:15 +0200", 21), ("03:45 +0200", 17)]
+    # dagen efter, hvor 02:15 findes: uændret
+    p2 = prog([{"days": [1], "start": "02:15", "end": "02:45", "value": 21}], default=17)
+    assert _timeline(p2, utc(2026, 3, 30, 0, 0), utc(2026, 3, 30, 2, 0)) == [("02:00 +0200", 17), ("02:15 +0200", 21), ("02:45 +0200", 17)]
 
 
-def test_spring_forward_changes_list_the_jump_not_a_phantom_time():
+def test_spring_forward_existing_times_are_unaffected_and_each_value_is_written_once():
+    p = prog([{"days": [7], "start": "00:00", "end": "02:30", "value": 21},
+              {"days": [7], "start": "03:00", "end": "04:00", "value": 25}], default=17)
+    seen = _timeline(p, utc(2026, 3, 28, 23, 30), utc(2026, 3, 29, 3, 0))
+    # 21 til 02:30→03:30 (flyttet), 25 fra 03:00 vinder i listen (senere), så 21→25 kl. 03:00, 17 først efter 04:00
+    assert [v for _, v in seen] == [21, 25, 17] and seen[-1][0].startswith("04:00")
+
+
+def test_spring_forward_changes_list_the_shifted_times():
     p = prog([{"days": [7], "start": "02:30", "end": "05:00", "value": 21}], default=17)
     ch = changes(p, at(2026, 3, 29, 0, 0), days=1)
-    assert [(t.astimezone(TZ).strftime("%H:%M"), v) for t, v in ch] == [("00:00", 17), ("03:00", 21), ("05:00", 17)]
-    # 02:30 lokal findes ikke — skiftet står ved 03:00 (ikke 03:30, som en naiv omregning gav)
+    assert [(t.astimezone(TZ).strftime("%H:%M"), v) for t, v in ch] == [("00:00", 17), ("03:30", 21), ("05:00", 17)]
+    p2 = prog([{"days": [7], "start": "02:15", "end": "02:45", "value": 21}], default=17)
+    assert [(t.astimezone(TZ).strftime("%H:%M"), v) for t, v in changes(p2, at(2026, 3, 29, 0, 0), days=1)] == [
+        ("00:00", 17), ("03:15", 21), ("03:45", 17)]
+
+
+def test_spring_forward_overnight_period_ending_in_the_gap():
+    p = prog([{"days": [6], "start": "22:00", "end": "02:30", "value": 21}], default=17)    # lørdag nat → søndag 29.3.
+    seen = _timeline(p, utc(2026, 3, 28, 20, 0), utc(2026, 3, 29, 3, 0))
+    assert seen == [("21:00 +0100", 17), ("22:00 +0100", 21), ("03:30 +0200", 17)]
+
+
+def test_spring_forward_period_that_ends_before_its_shifted_start_is_not_run():
+    """02:30-03:10: start flyttes til 03:30, slut 03:10 findes — perioden bliver negativ og udføres ikke (ingen halv periode)."""
+    p = prog([{"days": [7], "start": "02:30", "end": "03:10", "value": 21}], default=17)
+    assert _timeline(p, utc(2026, 3, 29, 0, 0), utc(2026, 3, 29, 3, 0)) == [("01:00 +0100", 17)]
 
 
 def test_fall_back_period_inside_the_repeated_hour_does_not_toggle_or_repeat():
@@ -171,3 +201,21 @@ def test_changes_are_strictly_increasing_in_time_across_both_shifts():
     for day in (at(2026, 3, 28, 12), at(2026, 10, 24, 12)):
         ts = [t.timestamp() for t, _ in changes(p, day, days=3)]
         assert ts == sorted(ts) and len(ts) == len(set(ts))
+
+
+def test_changes_agree_with_desired_minute_by_minute_across_both_shifts():
+    """Ingen skrivning gentages eller springes over: de skift, changes() lover, er præcis dem desired() viser, døgnet rundt."""
+    p = prog([{"days": [1, 2, 3, 4, 5, 6, 7], "start": "01:30", "end": "03:30", "value": 21},
+              {"days": [1, 2, 3, 4, 5, 6, 7], "start": "02:15", "end": "02:45", "value": 25},
+              {"days": [1, 2, 3, 4, 5, 6, 7], "start": "22:00", "end": "02:10", "value": 30}], default=17)
+    for day in (at(2026, 3, 28, 12), at(2026, 10, 24, 12)):
+        start = day.timestamp()
+        listed = [(t.timestamp(), v) for t, v in changes(p, day, days=3)]
+        seen = []
+        for k in range(0, 3 * 24 * 60):
+            t = start + k * 60
+            v = desired(p, datetime.fromtimestamp(t, timezone.utc))
+            if not seen or seen[-1][1] != v:
+                seen.append((t, v))
+        assert [v for _, v in seen] == [v for _, v in listed]
+        assert all(abs(a - b) <= 60 for (a, _), (b, _) in zip(seen[1:], listed[1:]))

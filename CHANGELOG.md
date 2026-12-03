@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.37.1 build 0490] — 2026-12-03 — Ugeprogrammer følger RFC 5545 natten til sommertid (TID-2)
+
+Et lokalt klokkeslæt, der ikke findes natten til sommertid (02:00-03:00), flyttes frem med hullets længde — ensartet for start og slut (02:15-02:45 → 03:15-03:45; start 02:30 → 03:30; slut 02:30 → 03:30). Perioder vurderes som reelle tidsintervaller [start, slut); `changes()` bruger de samme tidsstempler. Natten til vintertid uændret (første forekomst, ingen dobbelt skrivning). Jans beslutning: følg standarden. `backend/app/services/schedule_engine.py`, `tests/test_schedule_engine.py` (bl.a. minut-for-minut-test over begge skift), manual 12-ugeprogrammer.
+
 ## [6.37.0 build 0489] — 2026-12-03 — Bølge 6a+6b: alarm-KPI, alarmlyd, audit gammel→ny, trend-pulser, energi-omløb, sommertid; CSV-værn, sikkerhedssmåting, robust secrets.json
 
 ### 6a — alarmer og data

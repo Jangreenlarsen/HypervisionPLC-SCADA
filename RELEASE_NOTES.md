@@ -2,6 +2,10 @@
 
 ---
 
+## v6.37.1 — 2026-12-03 — Ugeprogrammer natten til sommertid
+
+- Natten til sommertid (uret springer fra 02:00 til 03:00) flyttes tider i den manglende time nu en time frem, som i kalendere og cron: en periode 02:15-02:45 kører 03:15-03:45. Før blev en sådan periode sprunget over. En periode 02:00-03:00 varer 0 minutter den nat — læg noget, der skal køre, uden for 02-03.
+
 ## v6.37.0 — 2026-12-03 — Alarmbelastning, alarmlyd og sikrere hemmeligheder
 
 - **Status viser alarmbelastningen** (EEMUA 191): alarmer pr. 10 minutter, stående alarmer og de hyppigste alarmer den seneste uge.
