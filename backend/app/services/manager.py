@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import httpx
@@ -216,3 +217,17 @@ class PlcManager:
                      "covered": sum(len(v) for v in list(runtime.sse.covered.values()))}  # type: ignore[union-attr]
                     if sse else {"state": "off_in_scada"}),
         }
+
+
+def plc_catalog(manager: Any) -> Any:
+    """PLC'er og tags som det delte, gemte billede (PERF-1) — ingen SQL pr. kald. Kun en database uden `catalog()` (testdobbelt) læses
+    direkte. Bruges af WebSocket-løkken hvert tick (QA-6: API-laget rører ikke databasen)."""
+    db = manager.db
+    if hasattr(db, "catalog"):
+        return db.catalog()
+    return SimpleNamespace(plcs=db.list_plcs(), tags=db.list_tags())
+
+
+def catalog_gen(manager: Any) -> Any:
+    """Katalogets generation (`Database.catalog_gen`) — ændres ved enhver skrivning til PLC'er/tags. None hos en testdobbelt uden den."""
+    return getattr(manager.db, "catalog_gen", None)

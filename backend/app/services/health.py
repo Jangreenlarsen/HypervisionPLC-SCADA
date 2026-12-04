@@ -17,7 +17,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import sysunits
 from .backup_targets import DR_WARN_FACTOR, expected_interval_h
@@ -457,6 +457,20 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
             level = p["level"]
     problems.sort(key=lambda p: -LEVELS.index(p["level"]))
     return {"level": level, "problems": problems}
+
+
+def deep_probes(state: Any) -> list[tuple[str, Callable[[], Any]]]:
+    """Kontrolpunkterne i det dybe helbredstjek (DRI-5, `/api/health?deep=1`): (kode, funktion) for hovedforbindelsen til databasen og
+    trend-databasen — kun dem, der findes. Funktionerne kører i en tråd hos kalderen og kaster, hvis databasen ikke svarer.
+    QA-6: API-laget rører ikke databasen, så probe-funktionerne bygges her."""
+    probes: list[tuple[str, Callable[[], Any]]] = []
+    db = getattr(state, "manager", None) and state.manager.db
+    if db is not None:
+        probes.append(("db", lambda: db._query("SELECT 1")))
+    trend_db = getattr(state, "trend_db", None)
+    if trend_db is not None:
+        probes.append(("trends_db", trend_db.ping))
+    return probes
 
 
 class HealthService:

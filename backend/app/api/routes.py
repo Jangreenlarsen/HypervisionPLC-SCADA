@@ -15,6 +15,7 @@ from ..aio import wait_for
 from ..config import read_version
 from .auth import ADMIN, ENGINEER, VIEWER, audit
 from ..services.errors import ServiceError
+from ..services.health import deep_probes
 from ..services.plcs import PlcService
 from ..services.tags import TagService
 
@@ -148,12 +149,8 @@ async def _deep_probe(request: Request) -> list[str]:
             failed.append(code)
             details.append(f"{code}: {type(exc).__name__}: {exc}")
 
-    db = getattr(state, "manager", None) and state.manager.db
-    if db is not None:
-        await probe("db", lambda: db._query("SELECT 1"))
-    trend_db = getattr(state, "trend_db", None)
-    if trend_db is not None:
-        await probe("trends_db", trend_db.ping)
+    for code, fn in deep_probes(state):
+        await probe(code, fn)
     hs = getattr(state, "health_service", None)
     lag = hs.lag_max(DEEP_LAG_WINDOW_S) if hs is not None else None
     if lag is not None and lag >= DEEP_LAG_MAX_S:

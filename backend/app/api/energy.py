@@ -41,7 +41,7 @@ def _report(request: Request, user: CurrentUser, tags: str | None, period: str,
     end = now if end is None else end
     if not start < end:
         raise ServiceError(400, "Starttidspunktet skal ligge før sluttidspunktet")
-    tdb = request.app.state.trend_db
+    tdb = request.app.state.trend_query
     try:
         return report(chosen, period, start, end, now, tdb.samples_with_prev)
     except ValueError as exc:
@@ -50,7 +50,7 @@ def _report(request: Request, user: CurrentUser, tags: str | None, period: str,
 
 @router.get("/tags")
 async def energy_tags(request: Request, user: CurrentUser = Depends(require("viewer"))) -> dict[str, Any]:
-    stats = request.app.state.trend_db.stats()
+    stats = request.app.state.trend_query.stats()
     return {
         "energy_days": request.app.state.trend_recorder.energy_days,
         "tags": [{"name": t["name"], "description": t["description"], "unit": t["unit"], "energy": t["energy"],

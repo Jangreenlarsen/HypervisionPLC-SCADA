@@ -28,13 +28,13 @@ import contextlib
 import logging
 import time
 from collections import deque
-from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ..logthrottle import log_throttle
 from ..services.auth import CurrentUser, role_at_least
+from ..services.manager import catalog_gen, plc_catalog
 from .auth import client_ip, websocket_user
 from .origin import origin_matches_host
 
@@ -51,31 +51,23 @@ FLOOD_MAX = 60                # flere beskeder end dette pr. vindue er en oversv
 STATUS_TTL_S = 0.5            # PLC-status beregnes højst så ofte for hele serveren — ikke pr. forbindelse og pr. gennemløb (PERF-3)
 
 
-def _catalog(manager: Any) -> Any:
-    """PLC'er og tags som det delte, gemte billede (PERF-1) — ingen SQL pr. kald. Kun en database uden `catalog()` (testdobbelt) læses direkte."""
-    db = manager.db
-    if hasattr(db, "catalog"):
-        return db.catalog()
-    return SimpleNamespace(plcs=db.list_plcs(), tags=db.list_tags())
-
-
 def _allowed_plcs(manager: Any, visible: set[str] | None) -> set[str] | None:
     """PLC'er en begrænset bruger må se status for: dem, der har tags i brugerens synlige tags. None = alle (ingen begrænsning)."""
     if visible is None:
         return None
-    return {t["plc"] for t in _catalog(manager).tags if t["name"] in visible}
+    return {t["plc"] for t in plc_catalog(manager).tags if t["name"] in visible}
 
 
 def _shared_status(manager: Any) -> dict[str, dict[str, Any]]:
     """Status for ALLE PLC'er inkl. fejltekst — beregnet én gang pr. `STATUS_TTL_S` og delt mellem alle forbindelser. Må aldrig sendes
     uden om `_plc_summary` (som fjerner fejlteksten og de PLC'er, brugeren ikke må se, SIK-7)."""
     now = time.monotonic()
-    gen = getattr(manager.db, "catalog_gen", None)     # slettet/omdøbt PLC slår igennem straks, ikke først efter TTL
+    gen = catalog_gen(manager)     # slettet/omdøbt PLC slår igennem straks, ikke først efter TTL
     cached = getattr(manager, "_ws_status", None)
     if cached is not None and now - cached[0] < STATUS_TTL_S and cached[2] == gen:
         return cached[1]            # type: ignore[no-any-return]
     full: dict[str, dict[str, Any]] = {}
-    plcs = _catalog(manager).plcs
+    plcs = plc_catalog(manager).plcs
     guard = getattr(manager, "write_guard", None)
     remote = guard.snapshot([p["key"] for p in plcs]) if guard is not None else {}   # NY-12: lokal/fjern-spærring pr. PLC
     for plc in plcs:

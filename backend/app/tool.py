@@ -876,12 +876,17 @@ def read_state(path: Path) -> dict[str, str]:
 
 
 def release_schema(rel_dir: Path) -> int | None:
-    """SCHEMA_VERSION i en versions kode (backend/app/storage/db.py) — det skema, versionen kender."""
-    try:
-        m = re.search(r"^SCHEMA_VERSION\s*=\s*([0-9]{1,6})\b", (rel_dir / "backend" / "app" / "storage" / "db.py").read_text(encoding="utf-8"), re.M)
-    except OSError:
-        return None
-    return int(m.group(1)) if m else None
+    """SCHEMA_VERSION i en versions kode — det skema, versionen kender. Fra QA-6 bor tallet i storage/db_schema.py; ældre versioner
+    har det i storage/db.py (begge prøves, db_schema.py først)."""
+    storage = rel_dir / "backend" / "app" / "storage"
+    for name in ("db_schema.py", "db.py"):
+        try:
+            m = re.search(r"^SCHEMA_VERSION\s*=\s*([0-9]{1,6})\b", (storage / name).read_text(encoding="utf-8"), re.M)
+        except OSError:
+            continue
+        if m:
+            return int(m.group(1))
+    return None
 
 
 def _schema_of(path: Path) -> int | None:

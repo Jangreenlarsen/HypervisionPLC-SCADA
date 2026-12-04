@@ -4,6 +4,18 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.0 build 0520] — 2026-12-04 — QA-6 frontend: Tegn-editoren og symbolguiden delt op
+
+Ren omstrukturering. `pages/DrawEditor.svelte` (2028 → 210 linjer) er en skal om controllere i `lib/draw/*.svelte.ts` (session, drawingIO, drafts, connState, messageCenter, symbolActions, palette) og rene moduler (`editorTypes`, `editorPrefs`, `connCheck`, `messages` med tests) samt komponenter (`DrawToolbar`, menuer, `SizePanel`, `SelectionPanel`, `SymbolPalette`, `DrawDialogs`). `lib/SymbolGuide.svelte` (1453 → 170) bruger ny `lib/guide/` (`guideSession`, `guideEdit`, `guideLogic` med test, en komponent pr. trin + `Look*`). Kladder/autosave, base_version, changeTracker, modalGuard og SIK-10's scoping er flyttet uændret; `engine.ts` urørt. Bevis: 42 skærmbilleder før/efter ved 1600 og 500 px (41 pixel-identiske, 1 med 6 px anti-aliasing), vitest 1502 → 1528, e2e 9/9. `ARCHITECTURE.md`.
+
+## [6.51.0 build 0519] — 2026-12-04 — QA-6 backend: db.py og symbols.py delt op; API-laget uden direkte DB-kald
+
+Ren omstrukturering, ingen adfærdsændring (AST-sammenligning: alle 222 db- og 116 symbols-definitioner identiske; offentligt API uændret). `storage/db.py` (2425 → 196 linjer) er facaden `Database`; metoderne i 15 `db_*.py`-mixins. `services/symbols.py` (1807 → 412) med `symbols_{validate,models,view,logic,plan,refs}.py`; alle navne re-eksporteres. API-laget kalder ikke længere databasen direkte: ny `services/trend_query.py` (energy, trends, system_config), `manager.plc_catalog()/catalog_gen()` (live_ws), `health.deep_probes()` (routes); `API_DB_ALLOWLIST` er tom. `tool.release_schema()` læser `SCHEMA_VERSION` fra `db_schema.py` (fallback `db.py` for ældre releases) — ellers havde OTA-tjekket givet None. Tests: `test_qa6_split.py`. `ARCHITECTURE.md`.
+
+## [6.51.0 build 0518] — 2026-12-04 — Test: SSE-fallback-testen tåler at mock-PLC'en lukker strømmen igen
+
+`test_runtime_falls_back_to_polling_while_sse_is_down_then_resumes_sse` fejlede i Release-kørslen for v6.51.0: mock-PLC'en lukkede SSE-strømmen igen, før værdien 200 kom, så den blev leveret af pollingen. Tjekket for et SSE-event gælder nu kun, mens strømmen holder; ellers kræves, at SSE prøver igen. `backend/tests/test_qa3_sse_drop.py`.
+
 ## [6.51.0 build 0517] — 2026-12-04 — Natvisning, kiosk i UI og smal visning (NY-10)
 
 Natvisning: `data-theme="night"` med dæmpede tokens (ISA-101; farve kun til alarmer/afvigelser; målt kontrast 5,0–12,7:1, testet i `theme.test.ts` direkte fra app.css). Valg Dag/Nat/Auto (22–06)/Auto (system) pr. bruger i browseren (`lib/theme.ts`, `theme.svelte.ts`, `ThemeChoice.svelte`; lagring der kaster → dag + besked), i brugermenuen og som knap i panelet; `?theme=`/`?dark=`. Tegningen filtreres aldrig selv: standard er en dæmpet lys flade (`brightness(.62)` på `.canvas`), mørk flade som valg. TrendChart med nat-palet. Kiosk (panel-rollen, `lib/kiosk.ts`): `?kiosk=1` (huskes) viser kun tegning, Log ud, alarmklokke, version og AGPL-link; ingen markering/kontekstmenu; Wake Lock (fail-soft). Panelet viser nu også version og alarmklokke. Smal visning: 23 sider ved 500 px uden vandret sidescroll; driftskærmens tekst dækker ikke tegningen. Manual 01/02, e2e (natvisningstrin). BUGS: dagpalettens AA registreret.
