@@ -89,6 +89,7 @@ from .services.trends import TrendRecorder
 from .services.live_cache import LiveCache
 from .services.health import HealthService, check_db_integrity
 from .services.integration import IntegrationService
+from .services.escalation import EscalationService
 from .services.notifier import NotificationService
 from .services.health_alarms import HealthAlarms
 from .services.manager import PlcManager, TransportFactory
@@ -219,6 +220,10 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         app.state.notifier = NotificationService(settings.data_dir, secrets)
         app.state.alarm_service.listeners.append(app.state.notifier.on_alarm_event)
         notifier_task = asyncio.create_task(app.state.notifier.run(), name="notifier")
+        # Eskalering af ikke-kvitterede alarme (NY-4): samme kanaler som notifikationerne; tilstanden ligger i databasen (overlever genstart)
+        app.state.escalation = EscalationService(db, app.state.alarm_service, app.state.notifier, app.state.audit_service)
+        app.state.alarm_service.listeners.append(app.state.escalation.on_alarm_event)
+        escalation_task = asyncio.create_task(app.state.escalation.run(), name="escalation")
         # Interne alarmer om SCADA selv (system-helbredet → almindelige alarmer med kvittering og historik)
         app.state.health_alarms = HealthAlarms(app.state.health_service, app.state,
                                                sample_s=settings.health_alarm_sample_s, warmup_s=settings.health_alarm_warmup_s,
@@ -261,7 +266,11 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         (settings.data_dir / "llm" / "receiving.tar").unlink(missing_ok=True)
         app.state.trend_recorder = TrendRecorder(manager, trend_db, flush_s=settings.trend_flush_s,
                                                  retention_days=settings.trend_days,
-                                                 energy_days=settings.energy_days)
+                                                 energy_days=settings.energy_days,
+                                                 rollup_10m_days=settings.trend_rollup_10m_days,
+                                                 rollup_hour_days=settings.trend_rollup_hour_days)
+        # NY-5: sletning af nedsamplet historik (kortere opbevaring) auditeres med antal rækker
+        app.state.trend_recorder.on_purge = lambda action, detail: app.state.audit_service.record("system", "", action, "", detail)
         # Slettet tag → historikken slettes, også værdier der endnu ligger i opsamlerens buffer
         app.state.tag_service.on_delete = app.state.trend_recorder.forget
         # Historik slået til/fra → opsamleren følger med straks (ikke først ved næste skrivning)
@@ -327,6 +336,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
             alarm_task.cancel()
             lag_task.cancel()
             notifier_task.cancel()
+            escalation_task.cancel()
             if health_alarm_task is not None:
                 health_alarm_task.cancel()
             if time_task is not None:
@@ -345,6 +355,10 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
             if backup_task is not None:
                 backup_task.cancel()
             await manager.stop_all()
+            try:     # eskaleringens annullerede afsendelser skal nå at skrive "mislykket" og audit, før databasen lukkes (NY-4)
+                await wait_for(escalation_task, timeout=10)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):    # noqa: BLE001
+                pass
             db.close()
 
     docs_kw: dict[str, Any] = {} if settings.api_docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}

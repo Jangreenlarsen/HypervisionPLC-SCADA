@@ -287,6 +287,14 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
         problems.append(_problem("warn", "database", f"Databasens integritet kunne ikke kontrolleres ved opstart ({integ.get('detail') or 'ukendt'})"
                                                      " — prøv igen med en genstart af tjenesten, eller kør 'scada-tool check'", "db_integrity"))
 
+    ru = (d.get("trends") or {}).get("rollup") or {}
+    if ru.get("last_error"):
+        problems.append(_problem("warn", "database", f"Nedsampling af gammel trend-historik fejler (rå historik slettes ikke, før den er rullet op): "
+                                                     f"{ru['last_error']}", "trend_rollup"))
+    elif (ru.get("lag_s") or 0) > 2 * 86400:
+        problems.append(_problem("warn", "database", f"Nedsamplingen af trend-historik er {ru['lag_s'] / 86400:.0f} døgn bagud — rå historik "
+                                                     "slettes ikke, før den er rullet op, så trend-databasen vokser (tjek disk og log)", "trend_rollup"))
+
     disk = d.get("disk")
     if disk:
         frac = disk["free"] / disk["total"] if disk["total"] else 1.0
@@ -394,6 +402,10 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     for channel, error in (d.get("notify") or {}).items():
         label = {"webhook": "webhook", "email": "e-mail"}.get(channel, channel)
         problems.append(_problem("warn", "notify", f"Notifikation via {label} kan ikke sendes: {error}", f"notify_{channel}"))
+
+    esc_problem = (d.get("escalation") or {}).get("problem")       # NY-4: eskalering mislykkes eller holdes tilbage af loftet
+    if esc_problem:
+        problems.append(_problem("warn", "notify", esc_problem, "notify_escalation"))     # (sys:notify* giver aldrig selv en notifikation)
 
     for name, error in (d.get("backup_failing") or {}).items():
         problems.append(_problem("warn", "backup", f"Backup til '{name}' fejler: {error}", f"backup_target_{name}"))
@@ -546,6 +558,7 @@ class HealthService:
             "notify": notifier.failing() if (notifier := getattr(state, "notifier", None)) else {},
             "notifications": ({"sent": notifier.sent, "failed": notifier.failed, "dropped": notifier.dropped, "queued": len(notifier.pending)}
                               if notifier else None),
+            "escalation": esc.status() if (esc := getattr(state, "escalation", None)) is not None else None,    # NY-4
         }
 
     @staticmethod
@@ -626,7 +639,12 @@ class HealthService:
             size = state.trend_db.path.stat().st_size
         except OSError:
             size = None
-        return {"db_bytes": size, "rows": rec["rows"], "flushes": rec["flushes"], "rows_per_day": rec["rows_per_day"]}
+        ru = state.trend_recorder.rollup_status
+        # NY-5: nedsampling — rest (s) før alt er rullet op, rækker/størrelse af rollup-tabellerne, fejl
+        rollup = {k: ru.get(k) for k in ("lag_s", "complete", "runs", "errors", "last_ok", "last_s", "max_tx_s", "last_error",
+                                        "rows_10m", "rows_1h", "bytes_10m", "bytes_1h")}
+        return {"db_bytes": size, "rows": rec["rows"], "flushes": rec["flushes"], "rows_per_day": rec["rows_per_day"],
+                "rollup": rollup}
 
     @staticmethod
     def _backup_space(state: Any) -> dict[str, Any]:

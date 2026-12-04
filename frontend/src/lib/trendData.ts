@@ -42,6 +42,70 @@ export function align(series: Point[][], useMax: boolean[] = []): [number[], ...
   return [xs, ...ys];
 }
 
+/** Har serien rollup-data (nedsamplet gammel historik)? `source` fra /api/trends/data: ["1h", "10m", "raw"] — kun "raw" = ingen. */
+export function usesRollup(source: readonly string[] | undefined): boolean {
+  return !!source && source.some((s) => s !== 'raw');
+}
+
+/**
+ * Min/max-bånd til en serie, på samme tidsakse som `align` (xs). Kun punkter med et gyldigt, ikke-tomt bånd får værdier;
+ * `null` = rigtigt hul (bryder båndet), `undefined` = serien har intet punkt dér (båndet forbindes hen over).
+ * Et bånd uden bredde (min = max) er usynligt bag linjen.
+ */
+export function bandColumns(points: Point[], xs: number[]): { lo: (number | null | undefined)[]; hi: (number | null | undefined)[] } {
+  const index = new Map(xs.map((x, i) => [x, i]));
+  const lo: (number | null | undefined)[] = new Array(xs.length).fill(undefined);
+  const hi: (number | null | undefined)[] = new Array(xs.length).fill(undefined);
+  for (const [t, avg, min, max] of points) {
+    const i = index.get(t);
+    if (i === undefined) continue;
+    if (avg === null || min === null || max === null) { lo[i] = null; hi[i] = null; continue; }   // hul
+    lo[i] = min;
+    hi[i] = max;
+  }
+  return { lo, hi };
+}
+
+/**
+ * Sammenhængende strækninger af et bånd som [x, min, max]-punkter (til at tegne et udfyldt bånd). Huller (null) bryder en
+ * strækning; manglende punkter (undefined) springes over. Strækninger med ét punkt tegnes ikke (et bånd kræver en bredde i tid).
+ */
+export function bandRuns(xs: number[], lo: (number | null | undefined)[], hi: (number | null | undefined)[]): [number, number, number][][] {
+  const runs: [number, number, number][][] = [];
+  let cur: [number, number, number][] = [];
+  const flush = (): void => { if (cur.length > 1) runs.push(cur); cur = []; };
+  for (let i = 0; i < xs.length; i++) {
+    const a = lo[i], b = hi[i];
+    if (a === undefined || b === undefined) continue;
+    if (a === null || b === null) { flush(); continue; }
+    cur.push([xs[i], a, b]);
+  }
+  flush();
+  return runs;
+}
+
+/**
+ * Mindste og største værdi i et bånd inden for det viste tidsudsnit [xmin, xmax] — så y-aksen rummer toppene (båndets max), ikke kun
+ * kurvens gennemsnit. null = intet bånd i udsnittet.
+ */
+export function bandExtent(xs: number[], lo: (number | null | undefined)[], hi: (number | null | undefined)[],
+                           xmin = -Infinity, xmax = Infinity): [number, number] | null {
+  let a = Infinity, b = -Infinity;
+  for (let i = 0; i < xs.length; i++) {
+    if (xs[i] < xmin || xs[i] > xmax) continue;
+    const l = lo[i], h = hi[i];
+    if (typeof l === 'number' && l < a) a = l;
+    if (typeof h === 'number' && h > b) b = h;
+  }
+  return a <= b ? [a, b] : null;
+}
+
+/** Båndfarve: kurvens farve med lav dækning (hex #rrggbb → rgba). */
+export function bandFill(hex: string, alpha = 0.2): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 /**
  * Indeks for værdier uden en gyldig nabo (fx kun ét punkt endnu, eller én måling mellem to huller).
  * En linje kræver to punkter, så de ville ellers være usynlige — de vises i stedet som en prik.

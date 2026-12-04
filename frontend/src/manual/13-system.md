@@ -38,6 +38,16 @@ Siden **Notifikationer** (admin) lader SCADA sende besked, når en alarm **rejse
 - **Send prøvebesked** sender straks en besked med den gemte opsætning og viser den præcise fejl pr. kanal (fx *HTTP 404* eller et afvist login).
 - **Fejl:** en mislykket afsendelse prøves igen (efter 5, 30 og 120 sekunder). Mislykkes flere afsendelser i træk, vises det her, på Status-siden og som en **SYS-alarm**. Tabellen *Status* viser de seneste 50 afsendelser; tællere findes også i `/metrics`. Beskeder, der venter på at blive sendt, ligger i hukommelsen og går tabt, hvis tjenesten genstarter. Adressen kan pege på en maskine på det lokale net (fx Node-RED); kun en admin kan sætte den, og med SMTP-login kræves STARTTLS eller SSL.
 
+**Eskalering af ukvitterede alarmer** (nederst på siden, kun admin): er en alarm stadig **ikke kvitteret** efter en tid, sendes der besked til næste modtager.
+
+- **Trin (højst 3):** hvert trin har en **ventetid** i minutter efter forrige trin (trin 1: efter at alarmen blev rejst), og om det sendes til **webhook** og/eller til **e-mailadresser, der kun gælder for trinnet** (de erstatter de almindelige modtagere). Er ventetiden tom, bruges tagets **svartid** (*Alarm-rationalisering*), og har tagget ingen, den **standardventetid**, du angiver. Under hvert trin står i ord, hvornår og til hvem det sendes.
+- **Hvilke alarmer:** de samme som under *Hvilke alarmer* (prioritet), og kun når *Send notifikationer* er slået til.
+- **Stopper straks** når alarmen kvitteres, når den går væk, og når den **udsættes**. Stiger alarmen (H til HH), begynder et nyt forløb. Vælg *Send også en besked, når en eskaleret alarm er væk*, hvis de eskalerede skal have besked om, at den er ophørt. (Der findes endnu ingen vedligeholds-/undertrykkelsestilstand for alarmer.)
+- **Gentagelse:** sidste trin kan gentages hver N minut, højst 1-10 gange.
+- **Genstart og dubletter:** SCADA husker i databasen, hvilke trin der er sendt for hver alarm, så en genstart aldrig sender et trin to gange. Er flere trin eller gentagelser forfaldet på én gang (fx efter nedetid eller en ny opsætning), sendes kun det **højeste**; de lavere springes over. Mislykkes en eskalering (efter forsøg igen efter 5, 30 og 120 sekunder), prøves den igen — højst 3 gange i alt og højst hvert 5. minut, så længe alarmen er ukvitteret. Den tælles, vises under *Eskalering* (og som en gul advarsel på Status ved gentagne fejl) og står i auditloggen.
+- **Alarmflod:** trin, der forfalder samtidig, sendes som **én** besked pr. trin (højst 20 alarmer vist), og der sendes højst *loftet* beskeder pr. time (standard 20, tælles på et eget log, så kvittering og flappende alarmer ikke nulstiller det; også *ophørt*-beskeder tæller med); resten venter, til der er plads, og Status viser en advarsel, mens loftet holder beskeder tilbage.
+- **Status:** siden viser, hvor mange alarmer der venter på et trin, tællere siden start og de seneste eskaleringer; `/metrics` har `scada_escalation_*`. Hver eskalering står i auditloggen (`alarm.escalation`: trin, alarmer, kanaler samt *antal* og domæner på modtagerne — aldrig adresser eller hemmeligheder). Webhook-kroppen har `"type":"alarm_escalation"` og hændelsen `"escalate"` med `step`, `repeat` og `unacked_min`.
+
 Webhook-kroppen er `{"type":"alarm","instance":…,"version":…,"time":…,"events":[{"event":"raise"|"clear","key":…,"tag":…,"plc":…,"kind":…,"level":…,"priority":…,"message":…,"time":…}],"more":0}`; et Bearer-token sendes som `Authorization: Bearer <token>`.
 
 ## Integrationer
@@ -234,7 +244,7 @@ Alle skift står i auditloggen (uden nøgler og adgangskoder), og antallet af ha
 **Konfiguration** (admin) viser, hvor data ligger, hvor meget plads de fylder, og hvor meget der skrives til disken.
 
 - **Lagring**: datamappens placering, størrelsen på databaserne og mapperne, og ledig plads på disken.
-- **Trend-historik og skrivning**: antal gemte værdier, hvor længe de opbevares, og hvor mange rækker og skrivninger der er sket siden tjenesten startede (med et overslag pr. døgn efter 10 minutters drift). Det er nyttigt, hvis datamappen ligger på et SD-kort.
+- **Trend-historik og skrivning**: antal gemte værdier, hvor længe de opbevares, og hvor mange rækker og skrivninger der er sket siden tjenesten startede (med et overslag pr. døgn efter 10 minutters drift). Det er nyttigt, hvis datamappen ligger på et SD-kort. Under indstillingerne står også **nedsamplingen** af ældre historik: om den er à jour (ellers hvor meget der mangler), antal 10-minuts- og 1-times-rækker og ca. størrelse. Rå målinger slettes først, når de er rullet op; fejler opruldningen, vises det her og på *Status*, og de rå målinger bevares.
 - **Netværk**: værtsnavn, netkort med link, MAC og IPv4-adresser, gateway og DNS.
 - **Tid**: maskinens ur og tidsserver (chrony), tidszone og PLC'ernes ur — se *Tid* nedenfor.
 
@@ -245,6 +255,8 @@ Under trend-historikken kan du ændre tre **indstillinger**; de gemmes og gælde
 | **Opbevaring af historik** | Hvor mange dage trend-værdier gemmes; ældre slettes hver time | 1–365 dage |
 | **Skriveinterval** | Hvor ofte nye værdier skrives samlet til disken. Længere interval = færre skrivninger (skåner SD-kortet), men ved strømsvigt kan op til så mange sekunder gå tabt | 1–300 s |
 | **Opbevaring af energi** | Hvor længe energi-tags gemmes (til måneds- og årsrapporter); må ikke være kortere end historikken | 30–3650 dage |
+| **Opbevaring af 10-minuts-historik** | Hvor længe de nedsamplede 10-minuts-værdier (min, max, gennemsnit, antal) af ældre historik gemmes (standard 365 dage) | 7–3650 dage |
+| **Opbevaring af 1-times-historik** | Hvor længe de nedsamplede 1-times-værdier gemmes (standard 1825 dage = 5 år); må ikke være kortere end 10-minuts-historikken | 30–7300 dage |
 
 Forkerte værdier afvises med en besked. Ændringen skrives i auditloggen.
 

@@ -19,7 +19,8 @@ export interface Health {
           throttled: { now: string[]; past: string[] } | null; time_sync?: boolean | null };
   /** SCADA-tjenestens hukommelse: processens RSS og cgroup'ens forbrug/loft/OOM-drab (kun Linux; None hvor det ikke kan læses) */
   process?: { rss: number; rss_peak: number; cgroup_current: number | null; cgroup_max: number | null; oom_kills: number | null } | null;
-  trends: { db_bytes: number | null; rows: number; flushes: number; rows_per_day: number | null };
+  trends: { db_bytes: number | null; rows: number; flushes: number; rows_per_day: number | null;
+    rollup?: { lag_s: number | null; complete: boolean | null; errors: number; last_error: string; rows_10m: number | null; rows_1h: number | null } };
   backup: { interval_h: number; count: number; last_age_s: number | null };
   /** Seneste oprydning (DRI-3): halvfærdige filer ved opstart og beskårne tegningsversioner */
   cleanup?: { at: number; freed_bytes: number; files: number; versions: number } | null;

@@ -115,10 +115,16 @@ async def data(request: Request, tags: str, start: float | None = None, end: flo
     all_tags = {t["name"]: t for t in request.app.state.tag_service.list()}
     # Nedsamplingen i en tråd: 30 dage × 8 tags holdt ellers hele serveren (polling, alarmer, live-værdier) i ~2 s
     # (kodeanalyse 26.10.2026, F1). TrendDatabase har sin egen lås og en forbindelse der må bruges fra tråde.
-    series = await asyncio.to_thread(lambda: {n: tdb.series(n, start, end, step) for n in names})
+    # NY-5: kilden vælges automatisk pr. tag (rå → 10 min → 1 time efter hvor de rå punkter findes og tidsspandets bredde);
+    # energi-tællere får tællerens sidste værdi (ikke gennemsnit) i nedsamplede spand
+    counters = {n for n in names if (all_tags.get(n) or {}).get("energy") == "counter"}
+    both = await asyncio.to_thread(lambda: {n: tdb.series_ex(n, start, end, step, counter=n in counters) for n in names})
+    series = {n: v[0] for n, v in both.items()}
     return {
         "start": start, "end": end, "step": step,
         "series": series,
+        # hvilke kilder hvert tag er tegnet fra: ["1h", "10m", "raw"] — indeholder den en rollup-kilde, tegner siden min/max-bånd
+        "source": {n: v[1] for n, v in both.items()},
         "meta": {n: {k: all_tags[n][k] for k in ("unit", "description", "decimals")} for n in names if n in all_tags},
     }
 
@@ -161,6 +167,7 @@ async def info(request: Request, user: CurrentUser = Depends(require("viewer")))
                      "is_bool": _is_bool(t["source"])})
     recorder = request.app.state.trend_recorder
     return {"retention_days": recorder.retention_days, "db_size": request.app.state.trend_db.size_bytes(),
+            "rollup_10m_days": recorder.rollup_10m_days, "rollup_hour_days": recorder.rollup_hour_days,
             "tags": tags}
 
 
@@ -182,6 +189,6 @@ async def symbols(request: Request, user: CurrentUser = Depends(require("viewer"
 @router.delete("/history/{name}")
 async def delete_history(name: str, request: Request, user: CurrentUser = Depends(require("engineer"))) -> dict[str, Any]:
     """Slet al gemt historik for ét tag. Opsamlingen slås IKKE fra her (det er tagets "trend"-felt)."""
-    deleted = request.app.state.trend_recorder.forget(name)
+    deleted = await request.app.state.trend_recorder.forget_async(name)
     audit(request, "trend.delete", name, {"samples": deleted})
     return {"deleted": deleted}

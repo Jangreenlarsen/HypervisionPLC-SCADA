@@ -389,10 +389,10 @@ def _make_v23(path):
 def test_migration_23_to_24_adds_the_column_backfills_and_keeps_the_data(tmp_path):
     path = tmp_path / "v23.db"
     _make_v23(path)
-    assert SCHEMA_VERSION == 24
+    assert SCHEMA_VERSION >= 24          # (versionen følger skemabump: 25 = alarm_escalations, NY-4)
     db = Database(path)
     try:
-        assert db.get_meta("schema_version") == "24"
+        assert db.get_meta("schema_version") == str(SCHEMA_VERSION)
         assert {r["name"] for r in db._query("SELECT name FROM sqlite_master WHERE type = 'index'")} >= {"bindings_tag", "alarm_state_tag"}
         rows = db._query("SELECT tag, plc, message, search FROM alarm_events ORDER BY id")
         assert [r["message"] for r in rows] == ["Højt NIVEAU i brønd", "SCADA: ÆØÅ-test", "Stoppet"]        # data bevaret uændret
@@ -404,7 +404,7 @@ def test_migration_23_to_24_adds_the_column_backfills_and_keeps_the_data(tmp_pat
         db.close()
     db = Database(path)                                            # en ny start gentager hverken ALTER eller backfill (idempotent)
     try:
-        assert len(db.list_alarm_events(10)) == 3 and db.get_meta("schema_version") == "24"
+        assert len(db.list_alarm_events(10)) == 3 and db.get_meta("schema_version") == str(SCHEMA_VERSION)
     finally:
         db.close()
 

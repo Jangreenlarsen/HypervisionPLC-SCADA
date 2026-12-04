@@ -3,14 +3,16 @@
   import { onDestroy, onMount } from 'svelte';
   import uPlot from 'uplot';
   import 'uplot/dist/uPlot.min.css';
-  import { colorOf, dashOf, dividerTimes, isolatedPoints, stepDecimals, type Divider } from './trendData';
+  import { bandExtent, bandFill, bandRuns, colorOf, dashOf, dividerTimes, isolatedPoints, stepDecimals, type Divider } from './trendData';
   import type { Issue } from './trendAnalysis';
   import { lastVisible, needsArrow, spreadLabels } from './lineLabels';
 
   export interface ChartSeries { name: string; label: string; colorIndex: number; isBool: boolean; decimals: number | null;
     /** Middelværdi-kurven: tegnes stiplet, uden prikker, i en kontrastfarve (`color`). */ dashed?: boolean; color?: string;
     /** Kunstige (interpolerede) tidspunkter — tegnes blinkende, så de ikke forveksles med målte data. */ synthetic?: Set<number>;
-    /** Fundne uregelmæssigheder (tilvalg) — tegnes som ring om punktet. */ issues?: Issue[] }
+    /** Fundne uregelmæssigheder (tilvalg) — tegnes som ring om punktet. */ issues?: Issue[];
+    /** Min/max-bånd (nedsamplet gammel historik), på samme tidsakse som `data` — tegnes som svagt udfyldt bånd bag kurven. */
+    band?: { lo: (number | null | undefined)[]; hi: (number | null | undefined)[] } }
 
   let { title, unit, series, data, xRange, height = 260, expanded = false, ondblclick, onclose, divider = 'none', linked = false, view = null, onview, resetTick = 0 }: {
     title: string;
@@ -129,6 +131,29 @@
       ctx.fillText(text, Math.min(x + 4 * dpr, left + width - w - 2 * dpr), top + 2 * dpr);
       lastRight = x + 4 * dpr + w + 6 * dpr;
     }
+    ctx.restore();
+  }
+
+  /** Min/max-bånd bag kurverne (kun serier med rollup-data): udfyldt område mellem min og max pr. tidsspand, så toppe ses i lange perioder. */
+  function drawBands(u: uPlot): void {
+    if (!series.some((s) => s.band)) return;
+    const xs = u.data[0] as number[];
+    const ctx = u.ctx;
+    const { left, top, width, height: h } = u.bbox;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(left, top, width, h); ctx.clip();
+    series.forEach((s, k) => {
+      if (!s.band || s.isBool) return;
+      const scale = u.series[k + 1].scale ?? 'y';
+      ctx.fillStyle = bandFill(s.color ?? colorOf(s.colorIndex));
+      for (const run of bandRuns(xs, s.band.lo, s.band.hi)) {
+        ctx.beginPath();
+        run.forEach(([x, , mx], i) => { const px = u.valToPos(x, 'x', true), py = u.valToPos(mx, scale, true); if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); });
+        for (let i = run.length - 1; i >= 0; i--) ctx.lineTo(u.valToPos(run[i][0], 'x', true), u.valToPos(run[i][1], scale, true));
+        ctx.closePath();
+        ctx.fill();
+      }
+    });
     ctx.restore();
   }
 
@@ -275,6 +300,18 @@
     ctx.restore();
   }
 
+  /** y-aksen: uPlots standard — men med min/max-bånd (nedsamplet historik) rummer den også båndets top og bund, så en kort top ses. */
+  function yRange(u: uPlot, dmin: number, dmax: number): uPlot.Range.MinMax {
+    let lo = dmin, hi = dmax;
+    const xs = u.data[0] as number[];
+    const xmin = u.scales.x.min ?? -Infinity, xmax = u.scales.x.max ?? Infinity;
+    for (const s of series) {
+      const ext = s.band ? bandExtent(xs, s.band.lo, s.band.hi, xmin, xmax) : null;
+      if (ext) { lo = Math.min(lo, ext[0]); hi = Math.max(hi, ext[1]); }
+    }
+    return uPlot.rangeNum(lo, hi, 0.1, true);
+  }
+
   function options(width: number): uPlot.Options {
     const isBool = series.every((s) => s.isBool);
     return {
@@ -288,7 +325,7 @@
         bind: { dblclick: () => () => { if (ondblclick) ondblclick(); else showFull(); return null; } },
       },
       hooks: {
-        drawAxes: [drawDividers],
+        drawAxes: [drawDividers, drawBands],
         draw: [drawFilled, drawDayLabels, drawIssues, drawLabels],
         setCursor: [showTip],
         setScale: [(u: uPlot, key: string) => {
@@ -299,7 +336,7 @@
         }],
       },
       legend: { live: true },
-      scales: { x: { time: true }, y: isBool ? { range: [-0.1, 1.1] } : {} },
+      scales: { x: { time: true }, y: isBool ? { range: [-0.1, 1.1] } : { range: yRange } },
       axes: [
         { stroke: '#52514e', grid: { stroke: '#e5e4e0', width: 1 }, ticks: { stroke: '#d6d5d0' }, space: 80, values: timeTicks },
         {
@@ -458,6 +495,7 @@
   let span = 0;
   $effect(() => {
     const sig = series.map((s) => `${s.name}:${s.colorIndex}${s.dashed ? 'd' + s.color : ''}`).join('|') + unit;
+    void series.map((s) => s.band);   // båndet kom/forsvandt (kilden skiftede) → tegn om
     void series.map((s) => s.synthetic?.size);   // udfyldning slået til/fra → tegn om og start/stop blink
     syncBlink();
     void xRange; // ny periode → effekten skal også køre

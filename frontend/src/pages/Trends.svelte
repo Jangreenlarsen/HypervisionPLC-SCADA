@@ -6,7 +6,7 @@
   import { createLatestOnly } from '../lib/latestOnly';
   import { availableHeight, onLayoutChange } from '../lib/canvas';
   import TrendChart, { type ChartSeries } from '../lib/TrendChart.svelte';
-  import { align, AVERAGE_CHOICES, assignColors, colorOf, contrastColor, dashOf, groupTags, MAX_SERIES, movingAverage, type Divider, RANGES, type Point } from '../lib/trendData';
+  import { align, AVERAGE_CHOICES, assignColors, bandColumns, usesRollup, colorOf, contrastColor, dashOf, groupTags, MAX_SERIES, movingAverage, type Divider, RANGES, type Point } from '../lib/trendData';
   import { FROZEN_DEFAULT_S, affectedPoints, analyze, fillGaps, formatShare, hideSpikes, irregularShare, ISSUE_LABEL, type Issue, type IssueKind } from '../lib/trendAnalysis';
   import { byDrawing, keyFromRoute, symbolKey, symbolSeries, type TrendSymbol } from '../lib/trendSymbols';
   import { applyView, sameView, viewFrom, type TrendView } from '../lib/trendViews';
@@ -15,10 +15,11 @@
 
   interface InfoTag { name: string; unit: string; description: string; plc: string; trend: boolean;
     trend_interval_s: number; samples: number; oldest: number | null; is_bool: boolean }
-  interface Info { retention_days: number; db_size: number; tags: InfoTag[] }
+  interface Info { retention_days: number; db_size: number; rollup_10m_days?: number; rollup_hour_days?: number; tags: InfoTag[] }
   interface DataResp { start: number; end: number; series: Record<string, Point[]>;
     meta: Record<string, { unit: string; description: string; decimals: number | null }>;
-    /** Middelværdi-kurver (kun når de vises som stiplet linje ved siden af de rå kurver). */ avg?: Record<string, Point[]> }
+    /** Middelværdi-kurver (kun når de vises som stiplet linje ved siden af de rå kurver). */ avg?: Record<string, Point[]>;
+    /** Kilder pr. tag: ["1h", "10m", "raw"] — med en rollup-kilde (nedsamplet gammel historik) tegnes et min/max-bånd. */ source?: Record<string, string[]> }
 
   let info = $state<Info | null>(null);
   let selected = $state<string[]>(loadSelection());
@@ -624,7 +625,12 @@
       pts.push(m);
       flags.push(false);
     }
-    return { series, data: align(pts, flags) };
+    const data = align(pts, flags);
+    // Nedsamplet gammel historik: min/max-bånd bag kurven, så en kort top ses i en lang periode (korte perioder er uændrede)
+    names.forEach((t, i) => {
+      if (!t.isBool && usesRollup(resp?.source?.[t.name])) series[i].band = bandColumns(pts[i], data[0]);
+    });
+    return { series, data };
   }
 
   onMount(async () => {
@@ -810,6 +816,7 @@
     {#if info}
       <p class="muted small">
         Historik gemmes i {info.retention_days} dage · {Math.round(info.db_size / 1024 / 1024 * 10) / 10} MB.
+        {#if info.rollup_hour_days}Ældre perioder vises nedsamplet (10 min i {info.rollup_10m_days} dage, 1 time i {info.rollup_hour_days} dage) med et bånd for min/max.{/if}
         {#if canEdit}Slå historik til pr. tag under <a href="#tags">Tags</a>; <em>Administrér</em> giver kurverne navne.{/if}
       </p>
     {/if}

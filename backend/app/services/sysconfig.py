@@ -120,11 +120,16 @@ def network_status() -> dict[str, Any]:
 # ---------------------------------------------------------------- trend-indstillinger (overstyrer miljøvariablerne)
 # Gemmes i <data>/config/settings.json; miljøvariablerne (SCADA_TREND_DAYS …) er standarden, når intet er gemt.
 TREND_LIMITS: dict[str, tuple[float, float, str]] = {
-    "retention_days": (1.0, 365.0, "Opbevaring"),
+    "retention_days": (2.0, 365.0, "Opbevaring"),    # (mindst 2: nedsamplingen rulles op til afskæring + 1 døgn)
     "flush_s": (1.0, 300.0, "Skriveinterval"),
     "energy_days": (30.0, 3650.0, "Opbevaring af energi"),
+    # NY-5: nedsamplet historik (valgfri i anmodningen; mangler de, beholdes de nuværende)
+    "rollup_10m_days": (7.0, 3650.0, "Opbevaring af 10-minuts-historik"),
+    "rollup_hour_days": (30.0, 7300.0, "Opbevaring af 1-times-historik"),
 }
-_SETTINGS_ATTR = {"retention_days": "trend_days", "flush_s": "trend_flush_s", "energy_days": "energy_days"}
+_OPTIONAL_TREND = ("rollup_10m_days", "rollup_hour_days")
+_SETTINGS_ATTR = {"retention_days": "trend_days", "flush_s": "trend_flush_s", "energy_days": "energy_days",
+                  "rollup_10m_days": "trend_rollup_10m_days", "rollup_hour_days": "trend_rollup_hour_days"}
 _write_lock = threading.Lock()
 
 
@@ -183,10 +188,12 @@ def validate_trusted_proxies(raw: Any) -> str:
 
 
 def validate_trend_settings(values: dict[str, Any]) -> dict[str, float]:
-    """Kontrollér alle tre felter. Afviser med en specifik besked (400)."""
+    """Kontrollér felterne (rollup-felterne er valgfri). Afviser med en specifik besked (400)."""
     out: dict[str, float] = {}
     for key, (lo, hi, label) in TREND_LIMITS.items():
         v = values.get(key)
+        if v is None and key in _OPTIONAL_TREND and key not in values:
+            continue
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             raise ServiceError(400, f"{label}: skriv et tal")
         if not lo <= v <= hi:
@@ -194,6 +201,8 @@ def validate_trend_settings(values: dict[str, Any]) -> dict[str, float]:
         out[key] = float(v)
     if out["energy_days"] < out["retention_days"]:
         raise ServiceError(400, "Opbevaring af energi må ikke være kortere end opbevaring af anden historik")
+    if "rollup_10m_days" in out and "rollup_hour_days" in out and out["rollup_hour_days"] < out["rollup_10m_days"]:
+        raise ServiceError(400, "Opbevaring af 1-times-historik må ikke være kortere end opbevaring af 10-minuts-historik")
     return out
 
 

@@ -111,6 +111,16 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.counter("scada_trend_rows_written_total", "Trend-rækker skrevet siden start", t.get("rows"))
     x.counter("scada_trend_flushes_total", "Trend-skrivninger til disk siden start", t.get("flushes"))
     x.gauge("scada_trend_db_bytes", "Trend-databasens størrelse", t.get("db_bytes"))
+    ru = t.get("rollup") or {}
+    x.gauge("scada_trend_rollup_lag_seconds", "Rå trend-historik, der endnu ikke er rullet op (største rest i sekunder, 0 = à jour)", ru.get("lag_s"))
+    x.gauge("scada_trend_rollup_last_ok_timestamp_seconds", "Seneste vellykkede nedsampling (Unix-tid)", ru.get("last_ok"))
+    x.counter("scada_trend_rollup_runs_total", "Nedsamplings-kørsler siden start", ru.get("runs"))
+    x.counter("scada_trend_rollup_errors_total", "Fejlede nedsamplings-kørsler siden start", ru.get("errors"))
+    x.gauge("scada_trend_rollup_max_tx_seconds", "Længste skrivetransaktion under nedsampling siden start", ru.get("max_tx_s"))
+    x.metric("scada_trend_rollup_rows", "gauge", "Rækker i rollup-tabellerne",
+             [({"tier": "10m"}, ru.get("rows_10m")), ({"tier": "1h"}, ru.get("rows_1h"))])
+    x.metric("scada_trend_rollup_bytes", "gauge", "Rollup-tabellernes størrelse på disken",
+             [({"tier": "10m"}, ru.get("bytes_10m")), ({"tier": "1h"}, ru.get("bytes_1h"))])
     b = d.get("backup", {})
     x.gauge("scada_last_backup_age_seconds", "Sekunder siden seneste automatiske backup", b.get("last_age_s"))
     x.gauge("scada_backups_stored", "Gemte automatiske backups", b.get("count"))
@@ -184,6 +194,14 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.metric("scada_notifications_failed_total", "counter", "Notifikationer der ikke kunne sendes (efter forsøg igen) pr. kanal",
              [({"channel": c}, v) for c, v in (n.get("failed") or {}).items()])
     x.counter("scada_notifications_dropped_total", "Notifikationer kasseret, fordi køen var fuld", n.get("dropped"))
+    es = d.get("escalation") or {}
+    x.counter("scada_escalation_alarms_total", "Ikke-kvitterede alarme eskaleret (alarm x trin) siden start", es.get("alarms"))
+    x.counter("scada_escalation_messages_total", "Eskaleringsbeskeder sendt siden start (flere alarme i samme trin = én besked)", es.get("messages"))
+    x.counter("scada_escalation_failed_total", "Eskaleringsbeskeder der ikke kunne sendes (efter forsøg igen)", es.get("failed"))
+    x.counter("scada_escalation_deferred_total", "Tick hvor loftet pr. time holdt eskaleringer tilbage", es.get("deferred"))
+    x.counter("scada_escalation_clears_total", "Ophørt-beskeder efter eskalering sendt siden start", es.get("clears"))
+    x.counter("scada_escalation_cancelled_total", "Eskaleringsafsendelser afbrudt af nedlukning (prøves igen efter genstart)", es.get("cancelled"))
+    x.gauge("scada_escalation_waiting", "Ukvitterede alarme med et eskaleringstrin tilbage", es.get("waiting"))
     ta = d.get("tls_admin") or {}
     x.metric("scada_tls_operations_total", "counter", "Certifikat-handlinger fra System › Certifikater pr. handling og resultat",
              [({"action": k.split("|")[0], "result": k.split("|")[1]}, v) for k, v in (ta.get("ops") or {}).items()])

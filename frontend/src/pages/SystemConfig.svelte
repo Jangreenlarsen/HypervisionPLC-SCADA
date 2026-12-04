@@ -4,12 +4,16 @@
   import { api, get } from '../lib/api';
   import { checkLines, confirmBody, needsAck, type NetChecks } from '../lib/netChecks';
   import TimeConfig from '../lib/TimeConfig.svelte';
+  import { rollupDeleteText, rollupLowered, type RollupImpact } from '../lib/trendRollup';
 
   interface Nic { name: string; mac: string; state: string; addresses: { ip: string; prefix: number | null }[] }
   interface Config {
     storage: { path: string; files: { name: string; size: number }[]; folders: { name: string; size: number }[];
       disk: { total: number; used: number; free: number } | null };
-    trends: { retention_days: number; flush_s: number; energy_days: number; overridden: boolean;
+    trends: { retention_days: number; flush_s: number; energy_days: number; rollup_10m_days: number; rollup_hour_days: number;
+      rollup: { lag_s: number | null; complete: boolean | null; runs: number; errors: number; last_error: string; last_ok: number | null;
+        max_tx_s: number; rows_10m: number | null; rows_1h: number | null; bytes_10m: number | null; bytes_1h: number | null };
+      overridden: boolean;
       limits: Record<string, { min: number; max: number }>;
       storage: { path: string; configured: string; warning: string; roots: string[] }; tags: number; samples: number;
       write: { since: number; uptime_s: number; rows: number; flushes: number; rows_per_day: number | null; flushes_per_day: number | null } };
@@ -29,6 +33,8 @@
   let retention = $state(30);
   let flush = $state(5);
   let energy = $state(400);
+  let rollupMin = $state(365);
+  let rollupHour = $state(1825);
   let saving = $state(false);
   let saved = $state('');
   let saveError = $state('');
@@ -57,9 +63,12 @@
     retention = t.retention_days;
     flush = t.flush_s;
     energy = t.energy_days;
+    rollupMin = t.rollup_10m_days;
+    rollupHour = t.rollup_hour_days;
   }
 
-  const dirty = $derived(!!cfg && (retention !== cfg.trends.retention_days || flush !== cfg.trends.flush_s || energy !== cfg.trends.energy_days));
+  const dirty = $derived(!!cfg && (retention !== cfg.trends.retention_days || flush !== cfg.trends.flush_s || energy !== cfg.trends.energy_days
+    || rollupMin !== cfg.trends.rollup_10m_days || rollupHour !== cfg.trends.rollup_hour_days));
 
   // ---- Placering af trend-databasen
   let moveDir = $state('');
@@ -194,8 +203,19 @@
     saveError = '';
     saved = '';
     try {
+      // Kortere opbevaring af nedsamplet historik sletter data: vis serverens skøn og bed om bekræftelse
+      let confirmed = false;
+      if (cfg && rollupLowered(cfg.trends, { min: Number(rollupMin), hour: Number(rollupHour) })) {
+        const impact = await get<RollupImpact>(`/api/system/config/trends/impact?rollup_10m_days=${Number(rollupMin)}&rollup_hour_days=${Number(rollupHour)}`);
+        const text = rollupDeleteText(impact);
+        if (text) {
+          if (!await ask(text)) return;
+          confirmed = true;
+        }
+      }
       const t = await api<Config['trends']>('PUT', '/api/system/config/trends',
-        { retention_days: Number(retention), flush_s: Number(flush), energy_days: Number(energy) });
+        { retention_days: Number(retention), flush_s: Number(flush), energy_days: Number(energy),
+          rollup_10m_days: Number(rollupMin), rollup_hour_days: Number(rollupHour), confirm_rollup_delete: confirmed });
       if (cfg) cfg.trends = t;
       fillForm(t);
       saved = 'Gemt — gælder straks.';
@@ -329,6 +349,12 @@
       <label>Opbevaring af energi (dage)
         <input type="number" bind:value={energy} min={cfg.trends.limits.energy_days.min} max={cfg.trends.limits.energy_days.max} step="1" />
       </label>
+      <label>Opbevaring af 10-minuts-historik (dage)
+        <input type="number" bind:value={rollupMin} min={cfg.trends.limits.rollup_10m_days.min} max={cfg.trends.limits.rollup_10m_days.max} step="1" />
+      </label>
+      <label>Opbevaring af 1-times-historik (dage)
+        <input type="number" bind:value={rollupHour} min={cfg.trends.limits.rollup_hour_days.min} max={cfg.trends.limits.rollup_hour_days.max} step="1" />
+      </label>
       <div class="row">
         <button class="primary" type="submit" disabled={saving || !dirty}>{saving ? 'Gemmer …' : 'Gem'}</button>
         {#if dirty}<button type="button" onclick={() => cfg && fillForm(cfg.trends)}>Fortryd</button>{/if}
@@ -336,7 +362,14 @@
         {#if cfg.trends.overridden && !dirty && !saved}<span class="muted small">Værdierne er sat her (overstyrer standarden fra serverens opsætning).</span>{/if}
       </div>
       {#if saveError}<div class="error">{saveError}</div>{/if}
-      <p class="muted small">Et længere skriveinterval giver færre skrivninger til disken, men ved strømsvigt kan op til så mange sekunder af de nyeste værdier gå tabt. Ældre historik end opbevaringstiden slettes hver time.</p>
+      <p class="muted small">Et længere skriveinterval giver færre skrivninger til disken, men ved strømsvigt kan op til så mange sekunder af de nyeste værdier gå tabt. Rå historik ældre end opbevaringstiden rulles op i baggrunden til 10-minuts- og 1-times-værdier (min, max, gennemsnit, antal) og slettes først bagefter, så toppe ses i lange grafer; de nedsamplede værdier opbevares så længe, som der er valgt her. Ældre historik slettes hver time.</p>
+      {#if cfg.trends.rollup}
+        {@const ru = cfg.trends.rollup}
+        <p class="muted small">Nedsampling: {ru.complete === null ? 'ikke kørt endnu' : ru.complete ? 'à jour' : `rest ${fmtUp(ru.lag_s ?? 0)}`}
+          · {fmtNum(ru.rows_10m ?? 0)} 10-minuts- og {fmtNum(ru.rows_1h ?? 0)} 1-times-rækker{#if ru.bytes_10m !== null || ru.bytes_1h !== null} (ca. {fmtBytes((ru.bytes_10m ?? 0) + (ru.bytes_1h ?? 0))}){/if}
+          {#if ru.errors} · {ru.errors} fejl siden start{/if}</p>
+        {#if ru.last_error}<div class="error">Nedsampling fejler: {ru.last_error}</div>{/if}
+      {/if}
     </form>
     <h4>Placering af trend-databasen</h4>
     <p>Ligger i: <code>{cfg.trends.storage.path}</code></p>
