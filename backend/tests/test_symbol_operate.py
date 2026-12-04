@@ -31,11 +31,11 @@ def _client(tmp_path, timeout_s=5.0):
     return TestClient(create_app(settings))
 
 
-def _setup(c, mock_plc, config=None, element=V1, pin=None):
+def _setup(c, mock_plc, config=None, element=V1, pin=None, extra_tags=()):
     c.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW})
     c.post("/api/plcs", json={"key": "plc1", "base_url": mock_plc.url, "username": "scada",
                               "password": "scada123", "sse_enabled": False})
-    for t in TAGS:
+    for t in (*TAGS, *extra_tags):
         c.post("/api/tags", json=t)
     did = c.post("/api/drawings", json={"name": "Anlæg", "svg": SVG}).json()["drawing"]["id"]
     body = {"config": config or dec_bin(display="remote")}
@@ -43,7 +43,7 @@ def _setup(c, mock_plc, config=None, element=V1, pin=None):
         body["pin"] = pin
     r = c.put(f"/api/drawings/{did}/symbols/{element}/config", json=body)
     assert r.status_code == 200, r.text
-    names = [t["name"] for t in TAGS]
+    names = [t["name"] for t in (*TAGS, *extra_tags)]
     _wait(lambda: all(v["quality"] == "good" for v in c.get(f"/api/live?tags={','.join(names)}").json()["values"].values()))
     c.did = did
     return did

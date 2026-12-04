@@ -109,7 +109,7 @@ describe('buildHoverInfo — indhold', () => {
     expect(c.alarms[0].unacked).toBe(true);
     expect(c.moreAlarms).toBeGreaterThan(0);
     const one = buildHoverInfo(input({ bindings: [bind('pumpe', 'temp')], tags: { temp: meta() }, alarms: [alarm('temp', { state: 'active_ack', priority: 'high', level: 'HH' })] }));
-    expect(one.alarms).toEqual([{ tag: 'temp', level: 'HH', type: 'HH', priority: 'Høj', stateText: 'aktiv, kvitteret', unacked: false, message: 'temp høj' }]);
+    expect(one.alarms).toEqual([{ key: 'temp:H', tag: 'temp', level: 'HH', type: 'HH', priority: 'Høj', stateText: 'aktiv, kvitteret', unacked: false, message: 'temp høj' }]);
   });
 
   it('positionssymbol: viser position og tilstand', () => {

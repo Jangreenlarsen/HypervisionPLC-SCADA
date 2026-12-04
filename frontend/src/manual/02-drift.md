@@ -76,6 +76,25 @@ Et symbol kan vise tre tilstande efter en positionsændring: **bekræftet** (PLC
 
 > Betjening kræver rollen **Operatør** eller højere, og at tegningen er sat op til det af en tekniker. Ser du ingen dialog, når du klikker, er elementet kun til visning.
 
+### Faceplate: alt om ét udstyr i én dialog
+
+![Faceplate for en pumpe i auto: driftsart øverst, signaler, alarm med Kvittér, trend og positionsknapperne grå med forklaring](../../public/manual/drift-faceplate.png)
+
+Dialogen, der åbnes af et klik på et symbol (position, trykknap, setpunkt), er en **faceplate** med samme opbygning for alt udstyr. Fra toppen:
+
+- **Navn og status** — symbolets navn og, for positioner, den viste position og tilstand (*Bekræftet*, *Venter*, *Afvigelse*).
+- **Driftsart** (kun hvis en tekniker har sat den op, se *Symboler og guiden*) — **Auto** eller **Manuel** i en neutral boks øverst. Er værdien ikke frisk, står der **Ukendt**. Med knapperne **Auto** og **Manuel** skifter du driftsart: vælg, og bekræft med **Skift til auto/manuel** nederst (markøren står på **Annullér**). Dialogen bliver åben, så du kan fortsætte, når skiftet er sket.
+- **Signaler** — symbolets kommando-, tilbagemeldings- og fejl-tags med **værdi**, **kvalitet** og **alder** (*frisk · for 3 s siden*). Værdierne følger live, mens dialogen er åben.
+- **Alarmer** — de aktive alarmer på udstyrets tags (type, prioritet, om de er kvitteret). En ukvitteret alarm har **Kvittér**, hvis du er operatør; den kvitterer netop den alarm.
+- **Trend, seneste time** — en lille kurve for de vigtigste tags (først tilbagemeldingerne). Kun tags, du har adgang til at se trend for, vises; ellers står *ingen adgang til trend*.
+- **Betjening** — positionerne, indtastningsfeltet eller *Send puls*, med al den sikkerhed, der er beskrevet ovenfor (bekræftelse, kode, *du så …*-kontrol, audit). Indholdet ruller, hvis vinduet er lavt; knapperne står fast nederst.
+
+Et almindeligt klik på et symbol med to positioner uden bekræftelse skifter som før direkte. Hold **Shift** nede, når du klikker, for at åbne faceplaten i stedet. Symboler med en driftsart åbner altid faceplaten.
+
+**Manuel og auto (ISA-101):** står udstyret i **auto**, er **positionsknapperne grå**, og teksten *Udstyret kører i auto — skift til manuel først* står under dem. Det er ikke kun visning: **serveren afviser** et positionsskift i auto med samme tekst (409), før koden tjekkes og før noget skrives, og afvisningen står i audit-loggen. Er driftsarten **ukendt** (tagget har ikke en frisk værdi), er positioner også spærret, til den kendes. **Skift af driftsart** er aldrig spærret af driftsarten eller af et fejl/låst-signal, så udstyret aldrig kan sidde fast i auto; det kræver rollen operatør og adgang til tegningen. **Nøglelåsen gælder dog:** har symbolet *kode for at forlade*, og den **viste position er låst** (eller ukendt, mens en position er låst), skal du også indtaste koden for at skifte driftsart (ellers kunne et driftsskift omgå den låste position); koden tæller og spærrer som ved et positionsskift. Beder serveren om koden, selv om dialogen ikke viste feltet, dukker det op med fejlen. Når du skifter, sender SCADA den driftsart, du så; er den ændret imens, afvises skiftet (*Driftsarten er ændret til … — tjek og prøv igen*), og der skrives intet. Skiftet står i audit-loggen som *symbol.mode* (tegning#element, fra og til; selve tag-skrivningen som *symbol.mode_write*). Setpunkter og trykknapper (fx *nulstil fejl*) påvirkes ikke af driftsarten.
+
+**Driftsarten er friskt aflæst:** er tagget ikke hentet inden for de seneste sekunder (ca. 3 gange pollingen, mindst 5 s) eller har ikke god kvalitet, står der *Ukendt*, og positioner er spærret, til den kendes — et tag, der holder op med at blive læst, bliver aldrig stående som *Manuel*. **Bemærk:** spærringen i SCADA er et **ekstra lag**; det egentlige interlock mod, at udstyret styres i den forkerte driftsart, skal ligge i **PLC'en**.
+
 ## Alarmer og Trends
 
 Alarmer og kurver har hver sit kapitel: se *Alarmer* og *Trends*.

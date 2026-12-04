@@ -30,7 +30,7 @@ import { AVERAGE_CHOICES } from './trendData';
   import {
     ALARM_TXT, ANIM_TXT, FLOW, LEVEL, flowOfRef, parseFlowOf, ON, VAL_TYPES, WHEN_TYPES, parseValRef, valRef, alarmRef, parseAlarmRef, BLINK_TXT, CMP_TXT, MAX_ANIMS, MAX_LOGIC, MAX_LOGIC_INPUTS, MAX_PLANES, MAX_POSITIONS, OP_TXT, POS, STEPS,
     activeAt, hasFeedback, keepsOnly, animDefaults, keepSuggestion, GLIDE_SPEEDS, glideSeconds, cycleCell, describeBlock, emptyConfig, evalLogic, feedbackMismatch, foundPosition, isLogicRef, newBlock, newSignal, partLabel,
-    ALL_OPS, BY_VALUE_TYPES, allowedOps, opChoices, flickerPalette, offersSelectorExample, isValveType, libraryDefault, preset, removeBlock, resize, setOp, setPassive, tagKind, template, typesFor, valveFromTag,
+    ALL_OPS, BY_VALUE_TYPES, allowedOps, opChoices, flickerPalette, offersSelectorExample, isValveType, libraryDefault, modeChoices, preset, removeBlock, resize, setOp, setPassive, tagKind, template, typesFor, valveFromTag,
     type Anim, type AnimType, type LogicBlock, type Op, type PoolBlock, type Signal, type SrcKind, type SymbolConfig, type SymbolInfo,
   } from './symbolConfig';
 
@@ -436,10 +436,11 @@ import { AVERAGE_CHOICES } from './trendData';
         !(await askUser(`${id} bruges af en kontaktplan (trin 3). Fjern signalet og dets plan?`, { ok: 'Fjern', danger: true }))) return;
     cfg.signals.splice(i, 1);
     cfg.planes = cfg.planes.filter((p) => p.signal !== id);
+    if (cfg.mode_signal === id) cfg.mode_signal = '';
   }
   function addPlane(): void {
     if (cfg.planes.length >= MAX_PLANES) return;
-    const free = cfg.signals.find((s) => !cfg.planes.some((p) => p.signal === s.id)) ?? newSignal(cfg);
+    const free = cfg.signals.find((s) => s.id !== cfg.mode_signal && !cfg.planes.some((p) => p.signal === s.id)) ?? newSignal(cfg);
     if (!cfg.signals.includes(free)) cfg.signals.push(free);
     cfg.planes.push({ signal: free.id, values: cfg.positions.map(() => (sigKind(free.id) === 'num' ? null : 0)) });
   }
@@ -820,6 +821,27 @@ import { AVERAGE_CHOICES } from './trendData';
             <label class="field-row">Fejlsignal (valgfrit — betjening spærres når det er sat)
               <TagSelect bind:value={cfg.fault} {tags} placeholder="— intet —" />
             </label>
+          {/if}
+          {#if cfg.op === 'positions' && !passive}
+            <!-- NY-7: fælles driftsart (manuel/auto) — vises øverst i faceplate; positionsskift spærres i auto -->
+            <div class="field-row mode-cfg">
+              <label>Driftsart (valgfrit — positioner kan kun skiftes i manuel)
+                <select value={cfg.mode_signal ?? ''} aria-label="Signal der er driftsart"
+                  onchange={(e) => (cfg.mode_signal = e.currentTarget.value)}>
+                  <option value="">— ingen driftsart —</option>
+                  {#each modeChoices(cfg) as s (s.id)}<option value={s.id}>{s.id}{s.tag ? ` (${s.tag})` : ''}</option>{/each}
+                </select>
+              </label>
+              {#if cfg.mode_signal}
+                <label class="small">Værdien 1 betyder
+                  <select value={cfg.mode_auto_high === false ? 'manual' : 'auto'} aria-label="Hvad værdien 1 betyder"
+                    onchange={(e) => (cfg.mode_auto_high = e.currentTarget.value !== 'manual')}>
+                    <option value="auto">Auto</option><option value="manual">Manuel</option>
+                  </select>
+                </label>
+                <p class="small muted">Signalet skal være et til/fra-tag og må ikke indgå i en kontaktplan. Tilbagemeldingen (ellers kommandoen) viser driftsarten; kommandoen skiftes fra faceplaten, og i auto afviser serveren positionsskift.</p>
+              {/if}
+            </div>
           {/if}
         {:else if step === 2 && isPos}
           <div class="row wrap">

@@ -410,6 +410,10 @@ class SymbolConfig(_M):
     alarm: Literal["", "low", "medium", "high"] = "medium"
     confirm: bool = True
     badge: bool = True   # v2.12.0: tilstandsmærket (✓ … ! ?) på Overview — kan fravælges
+    # NY-7: driftsart (manuel/auto). Id på ét af symbolets signaler (uden for kontaktplanerne): dets værdi (tilbagemelding, ellers
+    # kommando) er driftsarten, og det skrives, når operatøren skifter driftsart. Kun for positioner. `mode_auto_high`: 1 = auto.
+    mode_signal: str = Field(default="", max_length=10)
+    mode_auto_high: bool = True
     click: Literal["dialog", "step"] = "dialog"   # v1.11.0: "step" = tryk venstre/højre side af symbolet for at skifte position
     pulse_ms: int = 500
     lock: Lock = Field(default_factory=Lock)
@@ -784,6 +788,46 @@ def signal_tags(cfg: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
+def mode_info(cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """NY-7: symbolets driftsart-signal → {signal, read (tagget der aflæses: tilbagemelding, ellers kommando), write (kommando-tagget),
+    auto_high (1 = auto)}. None = symbolet har ingen driftsart (eller signalet findes ikke). Valideringen kræver et kommando-tag på
+    driftsart-signalet, så `write` er altid sat; en opsætning uden (manipuleret) giver ingen driftsart i stedet for et skift, der ikke kan udføres."""
+    sid = cfg.get("mode_signal")
+    if not sid or cfg.get("op") != "positions" or cfg.get("passive"):
+        return None
+    sig = next((s for s in cfg.get("signals", []) if s.get("id") == sid), None)
+    if sig is None:
+        return None
+    write = str(sig.get("tag") or "")
+    read = str(sig.get("fb") or write)
+    if not write or not read:
+        return None
+    return {"signal": str(sid), "read": read, "write": write, "auto_high": cfg.get("mode_auto_high", True) is not False}
+
+
+def mode_of(info: dict[str, Any], value: Any, quality: str, age_s: float | None = None, max_age_s: float | None = None) -> str:
+    """'auto', 'manual' eller 'unknown' (ingen frisk værdi). Til/fra: sandt = auto, hvis `auto_high`. Er `age_s` og `max_age_s`
+    givet, er en værdi ældre end `max_age_s` (eller uden tidspunkt) heller ikke frisk — et tag der ikke længere polles, må ikke
+    blive stående som "manuel"."""
+    if quality != "good" or value is None:
+        return "unknown"
+    if max_age_s is not None and (age_s is None or age_s > max_age_s):
+        return "unknown"
+    return "auto" if bool(value) == info["auto_high"] else "manual"
+
+
+def needs_pin_mode(cfg: dict[str, Any], shown: int | None) -> bool:
+    """NY-7: skift af driftsart kræver koden, når symbolet har "kode for at forlade" og den VISTE position er låst — samme regel som
+    når positionen forlades. Er den viste position ukendt, kræves koden, hvis nogen position er låst (fail-closed). Driftsarten og fejl/låst-tagget blokerer aldrig skiftet; koden er den eneste ekstra betingelse."""
+    lock = cfg.get("lock") or {}
+    locked = lock.get("positions") or []
+    if not lock.get("leave"):
+        return False
+    if shown is None:   # fail-closed: kendes den viste position ikke (komm.fejl, mellemstilling), kan den være en låst — koden kræves
+        return any(bool(x) for x in locked)
+    return 0 <= shown < len(locked) and bool(locked[shown])
+
+
 def symbol_view(drawing_id: str, element: str, cfg: dict[str, Any], has_pin: bool) -> dict[str, Any]:
     """Det Overview behøver om et konfigureret symbol (afsnit 6) — aldrig koden, kun om den er sat."""
     view = {"op": cfg.get("op"), "labels": [p["label"] for p in cfg.get("positions", [])],
@@ -794,6 +838,8 @@ def symbol_view(drawing_id: str, element: str, cfg: dict[str, Any], has_pin: boo
             "click": cfg.get("click") if cfg.get("op") == "positions" and cfg.get("click") == "step" else "dialog",
             "passive": bool(cfg.get("passive")), "badge": cfg.get("badge", True) is not False}
     view["signal_tags"] = signal_tags(cfg)
+    if (mode := mode_info(cfg)) is not None:
+        view["mode"] = {"signal": mode["signal"], "tag": mode["read"], "auto_high": mode["auto_high"]}
     if cfg.get("op") == "positions":
         view["pseudo"] = {k: pseudo_tag(drawing_id, element, k) for k in PSEUDO_KINDS}
     if cfg.get("op") in ("pulse", "entry") and cfg.get("signals"):
@@ -972,6 +1018,9 @@ def validate_config(raw: Any, element: dict[str, Any], tags: dict[str, dict[str,
             s.tag, s.write, s.rest = "", "set", None
     if cfg.op == "view":
         cfg.signals = []
+    if cfg.mode_signal and not (P and not cfg.passive):   # NY-7: driftsart kun for et betjent symbol med positioner
+        res.warnings.append("Driftsart bruges kun på et symbol med positioner, der kan betjenes — den er fjernet.")
+        cfg.mode_signal = ""
     if cfg.op in ("pulse", "entry"):
         if len(cfg.signals) != 1:
             res.err("2", "Vælg præcis ét signal.")
@@ -1056,8 +1105,27 @@ def validate_config(raw: Any, element: dict[str, Any], tags: dict[str, dict[str,
                                         "kontaktplanen (et statusord med flere bit gør positionen ukendt).")
             if t.is_bool:
                 s.write, s.rest = "set", None   # til/fra-signaler sættes altid
-            if not any(p.signal == s.id for p in cfg.planes):
+            if not any(p.signal == s.id for p in cfg.planes) and s.id != cfg.mode_signal:
                 res.warnings.append(f"{s.id} ({s.tag}) bruges ikke af nogen kontaktplan.")
+    if cfg.mode_signal:   # NY-7: driftsart-signalet (kun positioner, ikke passiv — se ovenfor)
+        ms = next((s for s in cfg.signals if s.id == cfg.mode_signal), None)
+        if ms is None:
+            res.err("2", f"Driftsart: signalet '{cfg.mode_signal}' findes ikke.")
+        else:
+            if any(p.signal == ms.id for p in cfg.planes):
+                res.err("3", f"Driftsart: {ms.id} må ikke indgå i en kontaktplan — driftsarten skiftes for sig, ikke som en position.")
+            ms.write, ms.rest = "set", None
+            for what, name in (("kommandoen", ms.tag), ("tilbagemeldingen", ms.fb)):
+                mt = tag_of(name) if name else None
+                if mt is not None and mt.known and not mt.is_bool:
+                    res.err("2", f"Driftsart: {what} {mt.name} skal være et til/fra-tag (1 = {'auto' if cfg.mode_auto_high else 'manuel'}).")
+                elif mt is not None and not mt.known:
+                    # ST-variablens type kendes først live (som for andre tilbagemeldinger)
+                    res.warnings.append(f"Driftsart: {what} {mt.name} er en ST-variabel — kontrollér, at den giver Til/Fra (0/1).")
+            if cfg.display != "remote":
+                # I auto flytter PLC'en selv udstyret: med "Valgt position" ville hver af PLC'ens egne skift give en afvigelsesalarm
+                res.err("4", "Driftsart kræver, at Vis er \"PLC'ens position\" (med tilbagemelding på signalerne i kontaktplanerne, trin 2) "
+                             "— i auto flytter PLC'en selv udstyret, og \"Valgt position\" ville give falske afvigelser.")
     if cfg.op == "positions" and feedback_coverage(cfg) == "mixed":
         res.err("2", "Enten skal alle signaler i kontaktplanerne have en tilbagemelding, eller ingen af dem — ellers er "
                      "PLC'ens position kun delvis kontrolleret.")

@@ -29,7 +29,7 @@ from .auth import CurrentUser, verify_password
 from .errors import ServiceError
 from .operate import UNCERTAIN_STATUS, OperateService
 from .symbol_runtime import SymbolRuntime
-from .symbols import needs_pin, positions_between, write_plan
+from .symbols import mode_info, mode_of, needs_pin, needs_pin_mode, positions_between, write_plan
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +98,30 @@ class SymbolOperateService:
         for s in cfg.get("signals", []) if quality else []:
             if s.get("tag") and self.cache.get(s["tag"]).quality != "good":
                 raise ServiceError(503, f"Ingen forbindelse til {s['tag']} — intet er skrevet")
+
+    def _mode_now(self, info: dict[str, Any]) -> str:
+        """Driftsarten lige nu: 'auto', 'manual' eller 'unknown'. En værdi er kun frisk, når kvaliteten er god og `ts` er nyere end
+        max(3 × langsom polling, 3 × ekstern polling, 10 s). NB: `ts` opdateres, hver gang pollingen udgiver tagget (også uændret) —
+        grænsen måler altså, om runtimen stadig udgiver værdien, ikke hvor gammel selve prøven i PLC'en er. Et tag der ikke længere
+        polles, må ikke blive stående som "manuel"."""
+        lv = self.cache.get(info["read"])
+        st = self.operate.manager.settings
+        max_age = max(3 * float(st.poll_slow_s), 3 * float(st.poll_ext_s), 10.0)
+        return mode_of(info, lv.value, lv.quality, time.time() - lv.ts if lv.ts > 0 else None, max_age)
+
+    def _mode_gate(self, cfg: dict[str, Any]) -> None:
+        """NY-7: positionsskift er manuel betjening. Står udstyret i auto (eller kendes driftsarten ikke), afvises før noget
+        skrives. Symboler uden driftsart påvirkes ikke. Skift af driftsart selv (`operate_mode`) går aldrig gennem denne kontrol.
+        Et ekstra lag: det egentlige interlock hører hjemme i PLC'en."""
+        info = mode_info(cfg)
+        if info is None:
+            return
+        mode = self._mode_now(info)
+        if mode == "auto":
+            raise ServiceError(409, "Udstyret kører i auto — skift til manuel først. Intet er skrevet")
+        if mode == "unknown":
+            raise ServiceError(503, f"Driftsarten kan ikke aflæses ({info['read']} har ikke en frisk værdi) — "
+                                    "skift til manuel kan ikke kontrolleres. Intet er skrevet")
 
     def _lock(self, key: tuple[str, str]) -> asyncio.Lock:
         lock = self._locks.setdefault(key, asyncio.Lock())
@@ -283,6 +307,7 @@ class SymbolOperateService:
                 shown = st.pos if st else None
                 if shown is not None:
                     detail["from"] = labels[shown]
+                self._mode_gate(cfg)                               # NY-7: auto → 409 før kode og forventning tælles
                 if expected is not None:
                     self._check_expected(cfg, labels, key, st, expected, position, actor, detail)
                 else:
@@ -296,6 +321,9 @@ class SymbolOperateService:
                     detail["pin"] = True
                     await asyncio.to_thread(self._check_pin, actor, ip, key, pin, label)   # scrypt i en tråd (G1)
                 self._blocked(cfg)
+                # Igen lige før skrivningen: driftsarten kan være skiftet, mens koden blev tjekket (scrypt), eller af et andet
+                # symbol, der deler driftsart-tag (hvert symbol har sin egen lås)
+                self._mode_gate(cfg)
             except ServiceError as exc:
                 self._record(actor, ip, "symbol.operate", key, detail, exc)
                 raise
@@ -394,6 +422,69 @@ class SymbolOperateService:
         async with lock:
             result = await self.operate.write(actor, ip, cfg["signals"][0]["tag"], value, action="symbol.entry")
         return {"element": element, **result}
+
+    async def operate_mode(self, actor: CurrentUser, ip: str, drawing_id: str, element: str, mode: str,
+                           pin: str | None = None, expected: str | None = None) -> dict[str, Any]:
+        """NY-7: skift driftsart (`auto`/`manual`) ved at skrive symbolets driftsart-signal. Kræver rollen operatør og tegningens
+        adgang. Driftsarten selv og fejl/låst-tagget blokerer aldrig skiftet (ellers kunne udstyret blive stående i auto uden udvej).
+
+        Nøglelåsen gælder dog: har symbolet "kode for at forlade", og den VISTE position er låst, kræves koden (samme kontrol,
+        tæller og spærring som et positionsskift — beslutning NY-7). Ellers kunne driftsskiftet omgå en låst position.
+
+        `expected`: driftsarten klienten så ('auto'/'manual'); afviger den aflæste (BET-2-mønstret), afvises med 409 uden at skrive.
+        Uden `expected` (eller når klienten så 'ukendt') ingen kontrol. Auditeres som `symbol.mode` på tegning#element med
+        fra-/til-driftsart; selve tag-skrivningen står som `symbol.mode_write` på kommando-tagget."""
+        key = (drawing_id, element)
+        detail: dict[str, Any] = {"to": mode}
+        try:
+            if mode not in ("auto", "manual"):
+                raise ServiceError(400, "Driftsarten skal være 'auto' eller 'manual'")
+            if expected not in (None, "auto", "manual"):
+                raise ServiceError(400, "Forventet driftsart skal være 'auto' eller 'manual'")
+            cfg = self._config(drawing_id, element, "positions")
+            info = mode_info(cfg)
+            if info is None:
+                raise ServiceError(409, f"'{element}' har ingen driftsart sat op")
+            detail["tag"] = info["write"]
+            lock = self._lock(key)
+        except ServiceError as exc:
+            self._record(actor, ip, "symbol.mode", key, detail, exc)
+            raise
+        async with lock:
+            try:
+                now_mode = self._mode_now(info)          # læst under låsen
+                detail["from"] = now_mode
+                if expected is not None:
+                    detail["expected"] = expected
+                    if now_mode != expected:
+                        txt = {"auto": "auto", "manual": "manuel", "unknown": "ukendt"}
+                        raise ServiceError(409, f"Driftsarten er ændret til {txt[now_mode]}, siden du åbnede dialogen "
+                                                f"(du så {txt[expected]}) — tjek og prøv igen. Intet er skrevet")
+                st = self.runtime.state(drawing_id, element)
+                shown = st.pos if st else None
+                if needs_pin_mode(cfg, shown):
+                    labels = [p["label"] for p in cfg["positions"]]
+                    detail["pin"] = True
+                    label = f'"{labels[shown]}"' if shown is not None else "Symbolet (den viste position er ukendt)"
+                    await asyncio.to_thread(self._check_pin, actor, ip, key, pin, label)
+                value = 1 if (mode == "auto") == info["auto_high"] else 0
+                result = await self.operate.write(actor, ip, info["write"], value, action="symbol.mode_write")
+            except ServiceError as exc:
+                self._record(actor, ip, "symbol.mode", key, detail, exc)
+                raise
+            except asyncio.CancelledError:   # afbrudt midt i skiftet: udfaldet er ukendt (som ved positionsskift)
+                self._record(actor, ip, "symbol.mode", key, detail, result=UNCERTAIN)
+                raise
+            except Exception as exc:
+                detail["internal_error"] = str(exc)
+                self._record(actor, ip, "symbol.mode", key, detail, result=UNCERTAIN)
+                raise
+        detail["written"] = result.get("written")
+        if result.get("warning"):
+            detail["warning"] = result["warning"]
+        self._record(actor, ip, "symbol.mode", key, detail)
+        log.info("Symbol %s#%s: driftsart %s → %s valgt af %s", drawing_id, element, now_mode, mode, actor.username)
+        return {"element": element, "mode": mode, **result}
 
     def accept(self, actor: CurrentUser, ip: str, drawing_id: str, element: str) -> dict[str, Any]:
         """Kvittér en afvigelse ved at acceptere PLC'ens position (der skrives intet til PLC'en)."""

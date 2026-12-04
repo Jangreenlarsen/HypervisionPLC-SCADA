@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -40,6 +40,13 @@ class OperateBody(_Model):
 
 class EntryBody(_Model):
     value: bool | int | float
+
+
+class ModeBody(_Model):
+    mode: Literal["auto", "manual"]
+    pin: str | None = Field(default=None, max_length=8)   # kræves, når den viste position er låst med "kode for at forlade"
+    # Driftsarten klienten så; afviger den aflæste, afvises med 409 (som `expected` ved positionsskift). Udeladt = ingen kontrol.
+    expected: Literal["auto", "manual"] | None = None
 
 
 class CopyBody(_Model):
@@ -190,6 +197,15 @@ async def entry(drawing_id: str, element: str, body: EntryBody, request: Request
                 user: CurrentUser = Depends(OPERATOR)) -> dict[str, Any]:
     _check(request, drawing_id)
     return await _ops(request).entry(user, client_ip(request), drawing_id, element, body.value)
+
+
+@router.post("/{drawing_id}/symbols/{element}/mode")
+async def mode(drawing_id: str, element: str, body: ModeBody, request: Request,
+               user: CurrentUser = Depends(OPERATOR)) -> dict[str, Any]:
+    """NY-7: skift driftsart (auto/manual) — operatør; ikke blokeret af driftsarten selv, men koden kræves ved låst vist position."""
+    _check(request, drawing_id)
+    return await _ops(request).operate_mode(user, client_ip(request), drawing_id, element, body.mode, body.pin,
+                                            expected=body.expected)
 
 
 @router.post("/{drawing_id}/symbols/{element}/accept")

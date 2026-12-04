@@ -11,8 +11,10 @@
   import MessageSlot from '../lib/MessageSlot.svelte';
   import ChartBig from '../lib/ChartBig.svelte';
   import type { Msg } from '../lib/messages';
-  import { get, post as apiPost, type Alarm, type Binding, type DrawingView, type LiveValue, type PlcSummary } from '../lib/api';
+  import { ApiError, get, post as apiPost, type Alarm, type Binding, type DrawingView, type LiveValue, type PlcSummary } from '../lib/api';
   import HoverInfo from '../lib/HoverInfo.svelte';
+  import Faceplate from '../lib/Faceplate.svelte';
+  import { modeBlock, modeOf, sparkTags, switchLabel } from '../lib/faceplate';
   import { boundElements, buildHoverInfo, pickHoverElement, type HoverContent } from '../lib/hoverInfo';
   import { hoverEnabled, hoverPointerAllowed, setHoverEnabled } from '../lib/hoverInfoPref';
   import { TitleHider } from '../lib/hoverTitles';
@@ -21,7 +23,7 @@
   import { byTag as indexByTag, fitSvg, mountSvg, onLayoutChange, renderAll, renderBinding } from '../lib/canvas';
   import { LiveHandle } from '../lib/liveHub';
   import { clearOverlays, drawOverlay, markPassive } from '../lib/symbolOverlay';
-  import { clickAction, clickSide, isOperable, showsBadge, lockedPosition, needsPin, operateLabel, pickAction, STATE_TXT, stepTarget, type SymbolState, type SymbolView } from '../lib/symbolUi';
+  import { clickAction, clickSide, isOperable, showsBadge, lockedPosition, needsPin, needsPinMode, operateLabel, pickAction, STATE_TXT, stepTarget, type SymbolState, type SymbolView } from '../lib/symbolUi';
   import { panBy, pickDrawing, zoomAt, zoomLevel, type View } from '../lib/viewport';
   import { breadcrumb, childrenOf, flatOrder, indentedName } from '../lib/drawingTree';
   import { plcChip } from '../lib/topbar';
@@ -42,10 +44,13 @@
 
   interface Dialog { binding: Binding; step: 'input' | 'confirm'; input: string; value: number | null; error: string; busy: boolean }
   interface Toast { kind: 'ok' | 'warn' | 'error'; text: string }
-  /** Dialog for et symbol efter symbolstandarden (positioner, trykknap eller setpunkt). */
+  /** Faceplate-dialog for et symbol efter symbolstandarden (positioner, trykknap eller setpunkt) — NY-7. `modePick`: driftsarten
+   *  operatøren er ved at skifte til (bekræftes nederst); den er uafhængig af `pick` (positionen). */
   interface SymDialog {
     element: string; name: string; sym: SymbolView; pick: number | null; pin: string; entry: string;
-    writes: { tag: string; value: number; pulse: boolean }[] | null; error: string; busy: boolean;
+    writes: { tag: string; value: number; pulse: boolean }[] | null; error: string; busy: boolean; modePick?: 'auto' | 'manual' | null;
+    /** Serveren har bedt om koden til driftsskiftet, selv om visningen ikke troede, den var nødvendig — feltet vises så alligevel */
+    pinForced?: boolean;
   }
 
   interface DrawingRow { id: string; name: string; start?: boolean; disabled?: boolean; parent_id?: string | null; active_version?: number; updated_at?: unknown }
@@ -738,6 +743,13 @@
       return;
     }
     if (!isOperable(s)) return;   // kun visning (passiv): intet klik betjener — også selv om en ældre opsætning mangler server-normaliseringen
+    // NY-7: faceplate — altid for et symbol med driftsart (så den ses, og skiftet ikke sker blindt), og med Shift+klik for alle betjenbare symboler
+    if (s.mode || e?.shiftKey) {
+      const v = s.tag ? lv(s.tag)?.value : undefined;
+      symDialog = { element, name: symName(element), sym: s, pick: null, pin: '', entry: typeof v === 'number' ? String(v) : '',
+        writes: null, error: '', busy: false, modePick: null };
+      return;
+    }
     if (e && s.op === 'positions' && s.click === 'step') {
       await stepSymbol(element, s, e);
       return;
@@ -771,7 +783,9 @@
 
   async function pickPosition(j: number): Promise<void> {
     if (!symDialog) return;
+    if (symModeBlock) return;          // NY-7: i auto er positionerne grå — serveren afviser alligevel (409)
     symDialog.error = '';
+    symDialog.modePick = null;
     if (pickAction(symDialog.sym, shownPos(symDialog.element), j) === 'operate') {
       await submitSymbol(j);
       return;
@@ -780,6 +794,44 @@
     symDialog.pin = '';
     symDialog.writes = null;
     await loadPlan(j);
+  }
+
+  /** NY-7: vælg driftsart at skifte til; selve skiftet bekræftes nederst (fokus på Annullér, som ved andre bekræftelser). */
+  async function pickMode(to: 'auto' | 'manual'): Promise<void> {
+    if (!symDialog || symDialog.busy) return;
+    symDialog.error = '';
+    symDialog.pick = null;
+    symDialog.pin = '';
+    symDialog.writes = null;
+    symDialog.modePick = to;
+    await tick();
+    // Koden først, hvis skiftet kræver den (den viste position er låst); ellers Annullér — et enkelt Enter skriver aldrig til PLC'en
+    (document.querySelector<HTMLElement>('.faceplate input[data-pin]') ?? document.querySelector<HTMLElement>('.faceplate [data-autofocus]'))?.focus();
+  }
+
+  /** NY-7: skift driftsart. Dialogen bliver åben, så operatøren kan fortsætte med at betjene udstyret i den nye driftsart. */
+  async function submitMode(): Promise<void> {
+    const d = symDialog;
+    if (!d || !d.modePick || d.busy || symBlock) return;
+    const to = d.modePick;
+    d.busy = true;
+    d.error = '';
+    try {
+      // `expected`: den driftsart operatøren ser — afviger den aflæste, afvises skiftet (409) uden at skrive. Ukendt: ingen kontrol
+      const body: { mode: 'auto' | 'manual'; pin?: string; expected?: 'auto' | 'manual' } = { mode: to };
+      if ((needsPinMode(d.sym, shownPos(d.element)) || d.pinForced) && d.pin.trim()) body.pin = d.pin.trim();
+      if (symMode === 'auto' || symMode === 'manual') body.expected = symMode;
+      const r = await post<{ matches: boolean; warning: string }>(symUrl(d.element, 'mode'), body);
+      if (r.matches) showToast('ok', `${d.name}: driftsart ${to === 'auto' ? 'auto' : 'manuel'}`);
+      else showToast('warn', r.warning);
+      if (symDialog === d) { d.modePick = null; d.pin = ''; d.pinForced = false; }
+    } catch (e) {
+      d.error = (e as Error).message;
+      // Serveren bad om koden (403) eller har spærret den (429), selv om visningen ikke troede, den skulle bruges: vis feltet, så operatøren ikke sidder fast
+      if (e instanceof ApiError && (e.status === 403 || e.status === 429) && /kode/i.test(e.message)) d.pinForced = true;
+    } finally {
+      d.busy = false;
+    }
   }
 
   /** `expected`: den position operatøren regner fra (null = ukendt, sendes ikke). Serveren afviser med 409, hvis den er ændret. */
@@ -815,6 +867,7 @@
   async function submitSymbol(position: number | null = null): Promise<void> {
     if (!symDialog || !view || symDialog.busy) return;   // en kommando afventer allerede svar (Enter to gange, dobbeltklik)
     if (symBlock) return;                                // spærret — årsagen vises i dialogen
+    if (symModeBlock) return;                            // NY-7: positioner kun i manuel (kun positioner har en symModeBlock)
     const d = symDialog;
     d.busy = true;
     d.error = '';
@@ -864,12 +917,17 @@
 
   let destroyed = false;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  function noShiftSelect(e: MouseEvent): void {
+    if (e.shiftKey) e.preventDefault();   // forhindrer kun browserens tekstmarkering; klikket (og dermed faceplaten) kommer stadig
+  }
+
   onMount(async () => {
     stopLayout = onLayoutChange(fit, container);
     container.addEventListener('wheel', onWheel, { passive: false }); // passive:false — ellers kan siden ikke forhindres i at scrolle
     container.addEventListener('pointerover', onHoverOver);
     container.addEventListener('pointerleave', hideHover);
     container.addEventListener('pointerdown', hideHover);
+    container.addEventListener('mousedown', noShiftSelect);   // Shift+klik åbner faceplate — må ikke markere sidens tekst
     container.addEventListener('focusin', onHoverFocus);
     container.addEventListener('focusout', hideHover);
     window.addEventListener('scroll', hideHover, true);
@@ -903,6 +961,7 @@
     container?.removeEventListener('pointerover', onHoverOver);
     container?.removeEventListener('pointerleave', hideHover);
     container?.removeEventListener('pointerdown', hideHover);
+    container?.removeEventListener('mousedown', noShiftSelect);
     container?.removeEventListener('focusin', onHoverFocus);
     container?.removeEventListener('focusout', hideHover);
     window.removeEventListener('scroll', hideHover, true);
@@ -961,6 +1020,21 @@
     const tag = symDialog.sym.op === 'entry' ? symDialog.sym.tag : undefined;
     return tag ? operateBlock(connected, lv(tag)) : connectionBlock(connected);
   });
+  // NY-7: driftsart (manuel/auto) og faceplatens indhold. I auto er positionsknapperne grå med forklaring; skift af driftsart selv er aldrig spærret af den.
+  const symMode = $derived(symDialog ? modeOf(symDialog.sym, lv(symDialog.sym.mode?.tag ?? '')) : null);
+  const symModeBlock = $derived(symDialog ? modeBlock(symDialog.sym, symMode) : '');
+  const faceContent = $derived.by((): HoverContent | null => {
+    if (!symDialog || !view) return null;
+    void liveRev;   // værdier og alarmer i faceplaten følger live-opdateringerne
+    const el = symDialog.element;
+    return buildHoverInfo({
+      element: el, name: symDialog.name, description: view.symbols[el] ?? '',
+      members: Array.from(svgRoot?.querySelector(`#${CSS.escape(el)}`)?.querySelectorAll('[id]') ?? [], (e) => e.id),
+      bindings: view.bindings, tags: view.tags, values, alarms: activeAlarms, plcs, symbol: symDialog.sym,
+      canOperate, connected, drawingDisabled: !!view.disabled, now: Date.now(),
+    });
+  });
+  const faceTrend = $derived(symDialog && view ? sparkTags(symDialog.sym).filter((t) => t in view!.tags) : []);
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -1067,9 +1141,9 @@
   {@const st = symState(d.element)}
   {@const remote = lv(d.sym.pseudo?.remote ?? '')?.value}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => !d.busy && (symDialog = null)}>
+  <div class="backdrop fp-back" onclick={() => !d.busy && (symDialog = null)}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="panel dialog" role="dialog" aria-modal="true" use:trapFocus aria-label={d.name} tabindex="-1" onclick={(e) => e.stopPropagation()}>
+    <div class="panel dialog faceplate" role="dialog" aria-modal="true" use:trapFocus aria-label={d.name} tabindex="-1" onclick={(e) => e.stopPropagation()}>
       <h2>{d.name}</h2>
       {#if d.sym.op === 'positions'}
         <p class="muted small">
@@ -1081,14 +1155,23 @@
           <div class="notice">PLC'en viser <strong>{d.sym.labels[remote]}</strong>.
             <button class="small" onclick={acceptPlc} disabled={d.busy}>Acceptér {d.sym.labels[remote]}</button></div>
         {/if}
+      {:else if d.sym.op === 'entry'}
+        <p class="muted small">Nu: <strong>{formatValue(lv(d.sym.tag ?? '')?.value, view?.tags[d.sym.tag ?? ''])}</strong></p>
+      {/if}
+      {#if faceContent}
+        <Faceplate content={faceContent} sym={d.sym} mode={symMode} {canOperate} {connected} modePick={d.modePick ?? null} busy={d.busy}
+          trendTags={faceTrend} meta={view?.tags ?? {}} onpickmode={pickMode} />
+      {/if}
+      {#if d.sym.op === 'positions'}
         <div class="positions" role="group" aria-label="Vælg position">
           {#each d.sym.labels as label, j}
             <button class:primary={d.pick === j} aria-pressed={d.pick === j} class:current={shown === j}
-              onclick={() => pickPosition(j)} disabled={d.busy || !!symBlock}>
+              onclick={() => pickPosition(j)} disabled={d.busy || !!symBlock || !!symModeBlock}>
               {#if lockedPosition(d.sym, j)}<span aria-label="låst">🔒 </span>{/if}{label}
             </button>
           {/each}
         </div>
+        {#if d.sym.mode}<p class="small mode-why" role="note">{symModeBlock}</p>{/if}
         {#if d.pick !== null}
           {#if needsPin(d.sym, shown, d.pick)}
             <label class="field">Kode (4 cifre)
@@ -1103,7 +1186,6 @@
           {/if}
         {/if}
       {:else if d.sym.op === 'entry'}
-        <p class="muted small">Nu: <strong>{formatValue(lv(d.sym.tag ?? '')?.value, view?.tags[d.sym.tag ?? ''])}</strong></p>
         <label class="field">Ny værdi
           <!-- svelte-ignore a11y_autofocus -->
           <input bind:value={d.entry} inputmode="decimal" autofocus onkeydown={(e) => e.key === 'Enter' && submitSymbol()} />
@@ -1112,17 +1194,23 @@
       {:else}
         <p>Send en puls på {d.sym.pulse_ms ?? 500} ms?</p>
       {/if}
+      {#if d.modePick && (needsPinMode(d.sym, shown) || d.pinForced)}
+        <label class="field">Kode (4 cifre) — den viste position er låst, og koden kræves også for at skifte driftsart
+          <input data-pin bind:value={d.pin} inputmode="numeric" maxlength="4" autocomplete="off" onkeydown={(e) => e.key === 'Enter' && submitMode()} />
+        </label>
+      {/if}
       {#if symBlock}<div class="error" role="alert">{symBlock}</div>{/if}
       {#if d.error}<div class="error" role="alert">{d.error}</div>{/if}
-      <div class="row">
-        {#if d.sym.op === 'positions'}
-          {#if d.pick !== null}
-            <button class="primary" onclick={() => submitSymbol()} disabled={d.busy || !!symBlock}>{operateLabel(d.sym, shown, d.pick)}</button>
-          {/if}
+      <!-- Fast plads (regel 9): bekræftelsesknappen fylder resten af rækken og er grå uden valg; Annullér står altid på samme sted -->
+      <div class="row fp-actions">
+        {#if d.modePick}
+          <button class="primary act" onclick={submitMode} disabled={d.busy || !!symBlock}>{switchLabel(d.modePick)}</button>
+        {:else if d.sym.op === 'positions'}
+          <button class="primary act" onclick={() => submitSymbol()} disabled={d.pick === null || d.busy || !!symBlock || !!symModeBlock}>{d.pick !== null ? operateLabel(d.sym, shown, d.pick) : d.sym.mode ? 'Vælg position eller driftsart' : 'Vælg position'}</button>
         {:else}
-          <button class="primary" onclick={() => submitSymbol()} disabled={d.busy || !!symBlock}>{d.sym.op === 'entry' ? 'OK' : 'Send puls'}</button>
+          <button class="primary act" onclick={() => submitSymbol()} disabled={d.busy || !!symBlock}>{d.sym.op === 'entry' ? 'OK' : 'Send puls'}</button>
         {/if}
-        <button data-autofocus onclick={() => (symDialog = null)} disabled={d.busy}>Annullér</button>
+        <button class="cancel" data-autofocus onclick={() => (symDialog = null)} disabled={d.busy}>Annullér</button>
       </div>
     </div>
   </div>
@@ -1258,6 +1346,14 @@
     z-index: 10;
   }
   .dialog { width: 100%; max-width: 380px; box-shadow: 0 8px 30px rgba(0, 0, 0, .25); }
+  /* Faceplate (NY-7): samme bredde i alle tilstande; indholdet ruller, betjeningsknapperne ligger fast nederst */
+  .backdrop.fp-back { padding-top: 4vh; }
+  .dialog.faceplate { max-width: 640px; max-height: 90vh; overflow-y: auto; }
+  .faceplate h2 { margin-top: 0; }
+  .fp-actions { display: flex; gap: .5rem; align-items: stretch; position: sticky; bottom: -1rem; padding: .5rem 0 .25rem; background: var(--panel); border-top: 1px solid var(--line); }
+  .fp-actions .act { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fp-actions .cancel { flex: none; width: 7rem; }
+  .mode-why { min-height: 1.4em; margin: 0 0 .5rem; color: var(--muted); }
   .field { display: flex; flex-direction: column; gap: .25rem; font-size: .9rem; color: var(--muted); }
   .field input { font-size: 1.3rem; }
 </style>

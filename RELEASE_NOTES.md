@@ -2,6 +2,11 @@
 
 ---
 
+## v6.49.0 — 2026-12-04 — Faceplate og driftsart manuel/auto
+
+- **Klik på et udstyr** åbner en dialog med alt om det: driftsart, kommando og tilbagemeldinger, aktive alarmer (kan kvitteres), en trendkurve for den seneste time og betjeningen.
+- **Driftsart manuel/auto**: et symbol kan få et driftsart-signal. I auto er manuel betjening spærret (også i serveren) med en forklaring; skift af driftsart kræver koden, hvis udstyret står i en kodelåst position.
+
 ## v6.48.0 — 2026-12-04 — Rapporter og hurtigere flowberegning
 
 - **Ny side: Drift › Rapporter.** Driftstid for pumper og motorer (driftstimer, antal starter, længste og korteste kørsel) og drift for målinger (min, max, gennemsnit og antal alarmer) pr. dag, uge eller måned. Kan hentes som CSV og udskrives.
