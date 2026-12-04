@@ -24,7 +24,7 @@ def suspended_tags(db: Any, drawings: Any, symbols: Any) -> set[str]:
     candidates = used_off - used_on
     if not candidates:
         return set()
-    keep = {s["tag"] for s in db.list_schedules()}
+    keep = {s["tag"] for s in db.list_schedules()} | db.remote_lock_signal_tags()   # NY-12: lokal-signalet pollas altid
     for t in db.list_tags():
         has_alarm = t.get("alarm_on") is not None or any(t.get(f"alarm_{k}") is not None for k in ("hh", "h", "l", "ll"))
         if has_alarm or t.get("trend") or t.get("energy"):

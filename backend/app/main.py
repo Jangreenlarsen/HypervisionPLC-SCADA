@@ -53,6 +53,7 @@ from .api.system import router as system_router
 from .api.system_config import router as system_config_router
 from .api.system_power import router as system_power_router
 from .api.system_time import router as system_time_router
+from .api.remote_lock import router as remote_lock_router
 from .api.assist import router as assist_router
 from .api.routes import router
 from .config import Settings, read_version
@@ -385,6 +386,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
     app.include_router(system_config_router)
     app.include_router(system_power_router)
     app.include_router(system_time_router)
+    app.include_router(remote_lock_router)
     app.include_router(assist_router)
     app.include_router(alarms_router)
     app.include_router(trends_router)

@@ -20,6 +20,7 @@ from ..storage.secrets import SecretStore
 from .live_cache import LiveCache, LiveValue
 from .plc_runtime import PlcRuntime, RuntimeTag
 from .tagsource import TagSourceError, parse_source
+from .write_guard import WriteGuard
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,8 @@ class PlcManager:
         self.settings = settings
         self._transport_factory = transport_factory
         self.runtimes: dict[str, PlcRuntime] = {}
+        # NY-12: lokal/fjern-spærring — den fælles vagt for alle skrivestier til en PLC (operate, symbolbetjening, ugeprogrammer, NTP)
+        self.write_guard = WriteGuard(db, cache, settings)
         self._not_started: dict[str, str] = {}
         self._attention: set[str] = set()
         # Lås pr. PLC: to samtidige genindlæsninger (dobbeltklik på Gem) ville ellers kunne efterlade en forældreløs

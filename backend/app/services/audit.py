@@ -15,6 +15,7 @@ log = logging.getLogger("scada.audit")
 KEEP_ROWS = 50_000
 ATTEMPT = "attempt"        # skrivning sendt, udfaldet endnu ukendt
 UNCERTAIN = "uncertain"    # PLC'en svarede ikke (eller requesten blev afbrudt): skrivningen kan være udført
+REJECTED = "rejected"      # afvist før noget blev sendt til PLC'en, fordi fjernbetjening er spærret (NY-12, lokal/fjern)
 _SECRET_KEYS = {"password", "old_password", "new_password", "token", "password_hash"}
 
 

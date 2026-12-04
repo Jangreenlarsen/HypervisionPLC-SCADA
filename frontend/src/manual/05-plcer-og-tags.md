@@ -41,6 +41,25 @@ Tryk **Fjern** ud for PLC'en (kun admin). Dialogen viser først, hvad der hører
 
 En PLC uden tags fjernes direkte.
 
+### Fjernbetjening: lokal/fjern-spærring
+
+![Fjernbetjening: spær pr. PLC eller for alle, og vælg et lokal-signal](../../public/manual/plc-fjernbetjening.png)
+
+Øverst på siden **PLC'er** (tekniker og admin) kan du **spærre fjernbetjeningen**, når anlægget betjenes lokalt — fx en tekniker ved tavlen. Er en PLC spærret, afviser SCADA **alle** skrivninger til den, og intet sendes: betjening fra Overview (skriv, skift, puls), symbolernes positioner, driftsart, setpunkt og trykknapper, ugeprogrammer og PLC'ens tidsopsætning (NTP). Afvisningen står i **Log** som *rejected* med teksten, og alt kan stadig **læses**. Der er ingen undtagelser for operatører.
+
+Enhver af to kilder spærrer:
+
+- **Manuel spærring**: skriv en begrundelse (påkrævet) og tryk **Spær** — for hele anlægget (*Alle PLC'er*) eller for én PLC. Spærringen overlever en genstart af serveren. Tekniker og admin kan altid hæve den igen med **Ophæv spærring**, så ingen kan blive låst ude.
+- **Lokal-signal fra PLC'en**: vælg et til/fra-tag på PLC'en (høj = lokal betjening, fx en vælgekontakt Lokal/Fjern). Så længe signalet er højt, er PLC'en spærret, og det kan ikke hæves fra SCADA — det er PLC'ens valg. Kan signalet ikke aflæses (tagget slettet, forbindelsen tabt eller værdien for gammel), regnes PLC'en for **lokal** (sikker side). Tagget kan ikke slettes, så længe det er lokal-signal.
+
+Det ses sådan: en neutral indikator i topbjælken (*Fjern spærret* eller *Lokal betjening*) og en besked i Overview; betjening er grå med forklaringen i dialogen og i faceplaten; ugeprogrammer viser *sprunget over*. **System › Status** viser spærrede PLC'er og antal afviste skrivninger.
+
+**Undtagelser (hvileværdi efter en puls):** er en puls allerede startet, skrives dens hvileværdi alligevel (ellers kunne en udgang blive stående tændt). Er SCADA genstartet midt i en puls, skrives hvileværdien efter genstarten **ikke**, mens PLC'ens lokal-signal er højt eller ukendt (en tekniker ved tavlen kan have overtaget udgangen): alarmen *ikke nulstillet* står, afgørelsen står i **Log**, og hvileværdien skrives, når PLC'en igen er i fjernbetjening. En manuel spærring i SCADA holder ikke en tændt udgang tændt. Ugeprogrammer springer kun et mål over ved en **endelig** spærring (manuel, alle, eller lokal-signal højt og friskt); kan signalet ikke aflæses, venter programmet og prøver igen.
+
+**Dette er ikke et sikkerhedsinterlock.** Spærringen i SCADA er en ekstra beskyttelse mod fjernbetjening, ikke en sikkerhedsfunktion: det egentlige lokal/fjern-interlock skal ligge i PLC'en (og i anlæggets hardware). Lokal-signalet læses fra SCADA's seneste opdatering, så der er et vindue på nogle sekunder (op til ca. 10 s eller tre pollinger), før en ændring af signalet slår igennem — en skrivning, der allerede er sendt til PLC'en, kan ikke tilbagekaldes. Bag en spærring står PLC'ens egen logik stadig for, hvad der må ske.
+
+**Nedgradering:** den ældre SCADA-version kender ikke spærringen (tabellen `remote_lock` ignoreres), så en nedgradering **ophæver alle spærringer** — noter dem, og kontrollér lokal/fjern-valget på PLC'en, før du nedgraderer.
+
 ## Tags
 
 ![Siden Tags: alle tags med kilde, værdi og knapper til at redigere](../../public/manual/tags.png)

@@ -109,6 +109,11 @@
           <strong>{health.flow.flowing} elementer med flow</strong>
           <div class="muted small">{health.flow.runs} beregninger · seneste {health.flow.last_ms} ms{health.flow.errors ? ` · ${health.flow.errors} fejl (se loggen)` : ''}{Object.keys(health.flow.notes).length ? ` · beskeder på ${Object.keys(health.flow.notes).join(', ')}` : ''}</div></div>
       {/if}
+      {#if health.remote_lock && (health.remote_lock.locked_plcs.length || health.remote_lock.rejected)}
+        <div class="card"><div class="muted small">Fjernbetjening (lokal/fjern)</div>
+          <strong>{health.remote_lock.locked_plcs.length ? `${health.remote_lock.locked_plcs.length} PLC${health.remote_lock.locked_plcs.length === 1 ? '' : "'er"} spærret` : 'ingen spærret'}</strong>
+          <div class="muted small">{health.remote_lock.rejected} skrivninger afvist og {health.remote_lock.schedule_skipped} ugeprogram-mål sprunget over siden start{health.remote_lock.locked_plcs.length ? ` · ${health.remote_lock.locked_plcs.map((p) => p.plc).join(', ')}` : ''}</div></div>
+      {/if}
       <div class="card"><div class="muted small">Seneste backup</div>
         <strong>{health.backup.last_age_s === null ? 'ingen' : `${fmtDuration(health.backup.last_age_s)} siden`}</strong>
         <div class="muted small">{health.backup.interval_h > 0 ? `automatisk hver ${health.backup.interval_h}. time · ${health.backup.count} gemt` : 'automatisk backup er slået fra'}</div>

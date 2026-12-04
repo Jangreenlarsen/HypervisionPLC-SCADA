@@ -128,6 +128,41 @@ describe('SCADA røgtest', { concurrency: false }, () => {
     assert.match(dl.suggestedFilename(), /^rapport-drift-day-\d{8}-\d{4}\.csv$/);
   });
 
+  test('Fjernbetjening (NY-12): spærringen vises i topbjælken uden at flytte versionen, kan hæves på PLC-siden, og forsvinder igen', async () => {
+    await go('overview');
+    await page.locator('.canvas svg #tank').waitFor({ state: 'attached' });
+    const ver = page.locator('header .ver');
+    const right = async () => { const b = await ver.boundingBox(); return Math.round(b.x + b.width); };
+    const before = await right();
+    assert.equal(await page.locator('.lockchip').count(), 0, 'ingen indikator, når intet er spærret');
+    await env.api.call('PUT', '/api/remote-lock/plc/plc1', { locked: true, reason: 'e2e vedligehold' });
+    await page.locator('.lockchip').waitFor();
+    assert.match(await page.locator('.lockchip').innerText(), /Fjern spærret|Lokal betjening/);
+    assert.equal(await right(), before, 'versionen yderst til højre flytter sig ikke, når indikatoren kommer');
+    // smalle topbjælker: indikatoren må heller ikke skubbe versionen ud over kanten (800 og 945 px)
+    await env.api.call('PUT', '/api/remote-lock/plc/plc1', { locked: false, reason: '' });
+    await page.locator('.lockchip').waitFor({ state: 'detached' });
+    for (const width of [800, 945]) {
+      await page.setViewportSize({ width, height: 900 });
+      const free = await right();
+      await env.api.call('PUT', '/api/remote-lock/plc/plc1', { locked: true, reason: 'e2e smal' });
+      await page.locator('.lockchip').waitFor();
+      assert.equal(await right(), free, `versionen flytter sig ved ${width} px`);
+      assert.ok((await right()) <= width, `versionen ligger uden for skærmen ved ${width} px`);
+      await env.api.call('PUT', '/api/remote-lock/plc/plc1', { locked: false, reason: '' });
+      await page.locator('.lockchip').waitFor({ state: 'detached' });
+    }
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await env.api.call('PUT', '/api/remote-lock/plc/plc1', { locked: true, reason: 'e2e vedligehold' });
+    await page.locator('.lockchip').waitFor();
+    await go('plcs');
+    await page.getByRole('heading', { name: /Fjernbetjening \(lokal\/fjern\)/ }).waitFor();
+    await page.getByRole('button', { name: 'Ophæv spærring' }).waitFor();
+    await env.api.call('PUT', '/api/remote-lock/plc/plc1', { locked: false, reason: '' });
+    await page.locator('.lockchip').waitFor({ state: 'detached' });
+    assert.equal(await right(), before);
+  });
+
   test('log ud: sessionen afsluttes og login-siden vises igen', async () => {
     await page.locator('.menu.user .top').click();
     await page.getByRole('menuitem', { name: /Log ud/ }).click();

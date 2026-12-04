@@ -28,6 +28,7 @@
   import { breadcrumb, childrenOf, flatOrder, indentedName } from '../lib/drawingTree';
   import { plcChip } from '../lib/topbar';
   import { createLoadGuard, drawingPrint, shouldLoadFromHash } from '../lib/loadGuard';
+  import { lockedPlcs, remoteBlock } from '../lib/remoteLock';
   import { SEND_TIMEOUT_MS, bindingBlock, connectionBlock, createSendGuard, enterSubmits, expectedOf, operateBlock, recentStep, type LastStep } from '../lib/safeOperate';
 
   // Betjening afbrydes efter samme tid som spærren mod dobbeltklik varer. Serveren kan have udført et afbrudt kald; toggle og
@@ -645,7 +646,7 @@
     const meta = view?.tags[b.tag];
     const name = b.params.title || meta?.description || b.tag;
     try {
-      const block = bindingBlock(b.anim, connected, lv(b.tag));   // også ved direkte klik (uden dialog): intet sendes mod en forældet visning
+      const block = remoteBlock(plcs, view?.tags ?? {}, [b.tag]) || bindingBlock(b.anim, connected, lv(b.tag));   // (NY-12: lokal/fjern-spærring først) også ved direkte klik (uden dialog): intet sendes mod en forældet visning
       if (block) throw new Error(block);
       if (b.anim === 'click:write' || b.anim === 'click:select') {
         const r = await post<{ written: number; matches: boolean; warning: string }>(`/api/tags/${tag}/write`, { value });
@@ -718,7 +719,7 @@
       return;
     }
     if (pickAction(s, shown, r.to) === 'operate') {
-      const blocked = connectionBlock(connected);
+      const blocked = symRemoteBlock(s) || connectionBlock(connected);
       if (blocked) {
         showToast('error', blocked);
         return;
@@ -756,7 +757,7 @@
     }
     const action = clickAction(s, shownPos(element));
     if (action.kind === 'pulse' || action.kind === 'operate') {
-      const blocked = connectionBlock(connected);
+      const blocked = symRemoteBlock(s) || connectionBlock(connected);
       if (blocked) {
         showToast('error', blocked);
         return;
@@ -988,6 +989,8 @@
       out.push({ id: `plc:${key}`, kind: 'error', text: `PLC ${p.name || key}: ${p.message || 'ingen forbindelse — kontakt en tekniker'}`,   // (fejlteksten sendes kun til tekniker/admin, SIK-7)
         action: { label: 'Kvittér', run: () => ackPlc(key), title: "Skjul fejlen her, til PLC'en har været i orden igen (gælder kun denne browser)" } });
     }
+    // NY-12: fjernbetjening spærret (manuelt eller lokal betjening): neutral besked — betjeningen er grå med den samme forklaring
+    for (const key of lockedPlcs(plcs)) out.push({ id: `remote:${key}`, kind: 'info', text: `PLC ${plcs[key]?.name || key}: ${plcs[key]?.remote?.text ?? ''}` });
     if (liveError && connected) out.push({ id: 'live-error', kind: 'warn', text: `Live-værdier: ${liveError}` });
     if (!connected) out.push({ id: 'offline', kind: 'warn', text: `Forbindelsen til SCADA-serveren er afbrudt — værdierne er ikke opdaterede${staleSince ? ` (data fra ${staleTime(staleSince)})` : ''}. Forsøger igen …` });
     if (view?.disabled) {
@@ -1014,9 +1017,15 @@
   const dName = $derived(dialog ? dialog.binding.params.title || dMeta?.description || dialog.binding.tag : '');
   const dLive = $derived(dialog ? lv(dialog.binding.tag) : undefined);
   // Betjening spærres i dialogen ved tabt forbindelse eller en værdi uden frisk kvalitet (F-01); knapperne deaktiveres, og årsagen vises
-  const dBlock = $derived(dialog ? bindingBlock(dialog.binding.anim, connected, dLive) : '');
+  const dBlock = $derived(dialog ? (remoteBlock(plcs, view?.tags ?? {}, [dialog.binding.tag]) || bindingBlock(dialog.binding.anim, connected, dLive)) : '');
+  // NY-12: lokal/fjern-spærring — de tags et symbol skriver til (signaler, setpunkt, driftsart); spærret PLC → grå betjening med forklaring
+  function symRemoteBlock(sym: SymbolView): string {
+    return remoteBlock(plcs, view?.tags ?? {}, [sym.tag, sym.mode?.tag, ...(sym.signal_tags ?? []).map((t) => t.tag)]);
+  }
   const symBlock = $derived.by(() => {
     if (!symDialog) return '';
+    const locked = symRemoteBlock(symDialog.sym);
+    if (locked) return locked;
     const tag = symDialog.sym.op === 'entry' ? symDialog.sym.tag : undefined;
     return tag ? operateBlock(connected, lv(tag)) : connectionBlock(connected);
   });

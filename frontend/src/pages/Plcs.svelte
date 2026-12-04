@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { get, patch, post } from '../lib/api';
   import PlcRemove from '../lib/PlcRemove.svelte';
+  import RemoteLock from '../lib/RemoteLock.svelte';
 
   let { isAdmin = false }: { isAdmin?: boolean } = $props();
 
@@ -75,6 +76,8 @@
 {#if removing}
   <PlcRemove plc={removing} onclose={() => (removing = null)} ondone={(m) => { removing = null; info = m; void refresh(); }} />
 {/if}
+
+{#if plcs.length}<RemoteLock />{/if}
 
 {#each plcs as p (p.key)}
   <section class="panel">

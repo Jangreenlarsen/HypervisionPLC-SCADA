@@ -15,6 +15,7 @@ from app.services.auth import CurrentUser
 from app.services.errors import ServiceError
 from app.services.live_cache import LiveCache
 from app.services.operate import OperateService
+from app.services.write_guard import WriteGuard
 from app.storage.db import Database
 
 ACTOR = CurrentUser("op", "operator", False, "")
@@ -60,6 +61,7 @@ class _Manager:
         self.db = db
         self.runtimes = {"plc1": _Runtime(client)}
         self.cache = LiveCache()
+        self.write_guard = WriteGuard(db, self.cache)   # NY-12: alle skrivestier går gennem vagten (ingen spærring sat her)
 
     def status(self, key):
         return {"message": ""}

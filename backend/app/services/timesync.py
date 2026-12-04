@@ -835,10 +835,25 @@ class TimeService:
                 stop = exc.status == 429
         return {"results": results}
 
+    def _remote_gate(self, key: str, new: dict[str, Any], persist: bool, actor: str, ip: str, via: str) -> None:
+        """NY-12: lokal/fjern-spærring gælder også PLC'ens NTP-opsætning (og "gem varigt"). Afvist (423) før noget sendes; auditeres som
+        `rejected`. Uden manager/vagt (en test af tiden alene) er der intet at tjekke."""
+        guard = getattr(self.manager, "write_guard", None) if self.manager is not None else None
+        if guard is None:
+            return
+        try:
+            guard.check(key)
+        except ServiceError as exc:
+            self.writes["error"] += 1
+            if self.audit:
+                self.audit.record(actor, ip, "plc.ntp", key, {"new": new, "persist": persist, "via": via}, "rejected", exc.message)
+            raise
+
     async def set_plc_ntp(self, key: str, new: dict[str, Any], persist: bool, actor: str, ip: str, *, via: str = "manual") -> dict[str, Any]:
         """Skriv en NTP-opsætning til en PLC (og gem den varigt på PLC'en, hvis `persist`). Læser den gamle først (audit: gammel → ny),
         skriver spor FØR kaldet (audit.begin), læser tilbage og sammenligner. Returnerer old/new/persisted/verified/warning."""
         clean = validate_plc_ntp(new)
+        self._remote_gate(key, clean, persist, actor, ip, via)
         runtime = self._runtime(key)
         if runtime is None:
             raise ServiceError(409, f"PLC '{key}' kører ikke (deaktiveret eller uden adgangskode) — tidsopsætningen kan ikke skrives")
@@ -848,6 +863,7 @@ class TimeService:
                 before = await wait_for(runtime.client.get_ntp(), timeout=15)
             except (PlcError, asyncio.TimeoutError) as exc:
                 raise (_plc_error(exc, what) if isinstance(exc, PlcError) else ServiceError(504, f"{what}: tidsgrænse")) from None
+            self._remote_gate(key, clean, persist, actor, ip, via)   # NY-12: igen UNDER låsen og efter læsningen (kan være sat imens)
             old = before.config()
             detail: dict[str, Any] = {"old": old, "new": clean, "persist": persist, "via": via}
             if old == clean:

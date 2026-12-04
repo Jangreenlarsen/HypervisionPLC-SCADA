@@ -17,6 +17,7 @@ from app.services.plc_runtime import PlcRuntime, RuntimeTag
 from app.services.schedule_engine import TZ
 from app.services.schedules import ScheduleService
 from app.services.tagsource import parse_source
+from app.services.write_guard import WriteGuard
 from app.storage.db import Database
 
 
@@ -116,6 +117,7 @@ class _Manager:
         self.db = db
         self.runtimes = runtimes or {}
         self.cache = LiveCache()
+        self.write_guard = WriteGuard(db, self.cache)   # NY-12: ingen spærring sat
 
     def status(self, key):
         return {"message": "stoppet"}

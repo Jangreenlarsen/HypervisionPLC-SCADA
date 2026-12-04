@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.50.0 build 0516] — 2026-12-04 — Lokal/fjern-spærring for hele anlægget (NY-12)
+
+Ny `services/write_guard.py` (ejet af `PlcManager`): spærret = manuel spærring (pr. PLC eller alle, med begrundelse) ELLER lokal-signal-tag (til/fra, høj = lokal; fail-closed ved slettet/fremmed/ukendt/dårlig/gammel værdi). Alle skrivestier går gennem vagten — `OperateService._prepare` (skriv, skift, puls, `write_value`, `pulse_value`; dermed symbolpositioner, driftsart, setpunkt, trykknap og ugeprogram) og `TimeService.set_plc_ntp` — og den tjekkes igen under tag-/PLC-låsen lige før afsendelsen; afvisning = 423, audit `rejected`, intet sendt. Undtagelse: pulsens hvileværdi (fast hvile-/0-værdi); genopretning efter genstart skriver ikke hvileværdien mens kilden er lokal (alarmen står med forklaring). Ugeprogram: endelig spærring = ét overspring (last_seen gemmes, ingen opsamling efter genstart), ellers ventes og prøves igen. Persistens: `remote_lock` (skema 26, additiv; slettes med PLC'en i én transaktion; forældreløse ryddes). API `/api/remote-lock` (tekniker/admin, audit gammel→ny; signal-tag skal være til/fra; `reload_tags` efter skift). Generiske tekster under tekniker (SIK-7). UI: neutral indikator i topbjælken (kun ikon under 940 px; versionen bliver yderst til højre), grå betjening med forklaring, panel på PLC'er-siden, Status og metrics `scada_remote_lock_*`. Arkitekturtest fanger skrivninger uden for operate/timesync. Manual 05/12 + billede, `ARCHITECTURE.md`.
+
 ## [6.49.1 build 0515] — 2026-12-04 — CI: OTA-testens gamle version installeres med låste versioner
 
 OTA-testen installerer den gamle version 6.29.0 (fra før de låste afhængigheder) med dens egen `install.sh`, som henter fra PyPI inden for brede grænser. En ny fastapi med en uforenelig opentelemetry-api gav `TypeError: get_logger()` og 500 i `/api/health` i trin 1e. Den gamle version installeres nu med den nye pakkes låste versioner som `PIP_CONSTRAINT`. Ingen ændring i selve pakken. `.github/ci/ota-test.sh`.

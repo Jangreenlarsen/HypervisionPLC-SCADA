@@ -2,6 +2,12 @@
 
 ---
 
+## v6.50.0 — 2026-12-04 — Lokal/fjern-spærring
+
+- **Fjernbetjening kan spærres** pr. PLC eller for hele anlægget — manuelt (PLC'er-siden, tekniker/admin, med begrundelse) og/eller automatisk fra et lokal-signal i PLC'en. Mens der er spærret, sender SCADA intet til PLC'en: betjening, symboler, ugeprogrammer og PLC'ens tidsopsætning afvises med en forklaring, og topbjælken viser spærringen.
+- Spærringen i SCADA er et ekstra lag — det egentlige sikkerhedsinterlock er PLC'ens egen lokal/fjern-logik.
+- Nedgradering fra v6.50.0 (skema 26): en ældre version kender ikke spærringen, så alle spærringer ophæves — noter dem, og kontrollér lokal/fjern-valget på PLC'en, før du nedgraderer.
+
 ## v6.49.0 — 2026-12-04 — Faceplate og driftsart manuel/auto
 
 - **Klik på et udstyr** åbner en dialog med alt om det: driftsart, kommando og tilbagemeldinger, aktive alarmer (kan kvitteres), en trendkurve for den seneste time og betjeningen.

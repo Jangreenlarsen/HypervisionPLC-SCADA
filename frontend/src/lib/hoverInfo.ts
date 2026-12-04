@@ -6,6 +6,7 @@ import { formatValue } from './animate';
 import { alarmPriorityText, alarmTypeText } from './alarmType';
 import { bindingTags } from './canvas';
 import type { Alarm, Binding, LiveValue, PlcSummary, TagMeta } from './api';
+import { remoteReason } from './remoteLock';
 import { bindingBlock, connectionBlock, operateBlock } from './safeOperate';
 import { isOperable, STATE_TXT, type SignalTag, type SymbolState, type SymbolView } from './symbolUi';
 
@@ -34,7 +35,7 @@ export interface HoverPlc { key: string; name: string; stateText: string; ok: bo
 
 /** Hvorfor symbolet ikke kan betjenes (null = kan betjenes eller åbner noget). */
 export type NoOperateReason =
-  | 'drawing-disabled' | 'passive' | 'no-operation' | 'no-right' | 'server-offline' | 'plc-offline' | 'tag-readonly' | 'bad-quality';
+  | 'drawing-disabled' | 'passive' | 'no-operation' | 'no-right' | 'server-offline' | 'remote-locked' | 'plc-offline' | 'tag-readonly' | 'bad-quality';
 export interface HoverOperation { can: boolean; reason: NoOperateReason | null; text: string }
 
 export interface HoverContent {
@@ -169,6 +170,10 @@ export function operationOf(input: HoverInput, binds: Binding[]): HoverOperation
   if (!input.connected) return no('server-offline', 'Kan ikke betjenes: forbindelsen til SCADA-serveren er afbrudt');
   // Tags der skrives til: klik-bindingernes, og et setpunkt-symbols eget tag
   const opTags = uniq([...clicks.map((b) => b.tag), ...(symOp && sym?.op === 'entry' && sym.tag ? [sym.tag] : [])].filter(Boolean));
+  // NY-12: lokal/fjern-spærring — hele symbolets skrivetags (signaler og driftsart med), ikke kun de viste
+  const locked = remoteReason(input.plcs, input.tags,
+    [...opTags, ...(symOp ? [sym?.tag, sym?.mode?.tag, ...(sym?.signal_tags ?? []).map((t) => t.tag)] : [])]);
+  if (locked) return no('remote-locked', `Kan ikke betjenes: ${locked}`);
   for (const t of opTags) {
     const plc = input.tags[t]?.plc;
     if (plc && input.plcs[plc] && !plcOk(plc, input.plcs)) {
