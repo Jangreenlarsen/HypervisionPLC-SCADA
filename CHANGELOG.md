@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.49.1 build 0514] — 2026-12-04 — fix: Shift+klik på et symbol markerede sidens tekst
+
+Shift+klik åbner faceplaten (NY-7), men browseren markerede samtidig tekst på siden (set på scada.laces.dk). `mousedown` med Shift forhindrer nu kun tekstmarkeringen; klikket kommer stadig. `frontend/src/pages/Overview.svelte`.
+
 ## [6.49.0 build 0513] — 2026-12-04 — Faceplate pr. udstyr og fælles driftsart manuel/auto (NY-7)
 
 Klik på et betjenbart symbol (symboler med driftsart altid; ellers Shift+klik/hvor bekræftelse kræves) åbner en faceplate: driftsart øverst, signaler (kommando, tilbagemelding, fejl) med værdi/kvalitet/alder, aktive alarmer med Kvittér (inden for scope), sparkline for seneste time, betjeningsknapper med uændret sikkerhed (bekræftelse, expected, kode, audit). Ny symbolopsætning `mode_signal`/`mode_auto_high` (til/fra-tag; ikke i kontaktplan; kræver `display="remote"`). `symbol_operate`: positionsskift i auto → 409 "Udstyret kører i auto — skift til manuel først" (tjekket før kode og igen lige før `write_plan`); driftsart skal være god og udgivet inden for max(3×poll_slow, 3×poll_ext, 10 s), ellers 503. Nyt `POST …/symbols/{el}/mode`: altid muligt uanset driftsart og fejl-tag, men kræver koden når den viste position er låst med 'kode for at forlade' (ukendt position: kræves hvis nogen position er låst); `expected` → 409; audit `symbol.mode` (from/to/tag/expected, pin kun som bool) + `symbol.mode_write`; afbrudt → uncertain. Frontend: `lib/Faceplate.svelte`, `lib/faceplate.ts`, Overview (grå knapper med forklaring, fast knapplads, kodefelt også efter 403/429), guiden. Manual 02/10 + billede. Filer: `backend/app/services/{symbols,symbol_operate,symbol_runtime}.py`, `backend/app/api/symbols.py`, tests (`test_symbol_mode.py`), frontend som nævnt.

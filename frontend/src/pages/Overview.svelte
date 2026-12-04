@@ -917,12 +917,17 @@
 
   let destroyed = false;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  function noShiftSelect(e: MouseEvent): void {
+    if (e.shiftKey) e.preventDefault();   // forhindrer kun browserens tekstmarkering; klikket (og dermed faceplaten) kommer stadig
+  }
+
   onMount(async () => {
     stopLayout = onLayoutChange(fit, container);
     container.addEventListener('wheel', onWheel, { passive: false }); // passive:false — ellers kan siden ikke forhindres i at scrolle
     container.addEventListener('pointerover', onHoverOver);
     container.addEventListener('pointerleave', hideHover);
     container.addEventListener('pointerdown', hideHover);
+    container.addEventListener('mousedown', noShiftSelect);   // Shift+klik åbner faceplate — må ikke markere sidens tekst
     container.addEventListener('focusin', onHoverFocus);
     container.addEventListener('focusout', hideHover);
     window.addEventListener('scroll', hideHover, true);
@@ -956,6 +961,7 @@
     container?.removeEventListener('pointerover', onHoverOver);
     container?.removeEventListener('pointerleave', hideHover);
     container?.removeEventListener('pointerdown', hideHover);
+    container?.removeEventListener('mousedown', noShiftSelect);
     container?.removeEventListener('focusin', onHoverFocus);
     container?.removeEventListener('focusout', hideHover);
     window.removeEventListener('scroll', hideHover, true);
