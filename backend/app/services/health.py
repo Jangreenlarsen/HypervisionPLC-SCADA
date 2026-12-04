@@ -330,6 +330,8 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     if (proc.get("oom_kills") or 0) > 0:
         n = proc["oom_kills"]
         problems.append(_problem("warn", "server", f"SCADA er blevet genstartet pga. hukommelsesloftet {n} gang{'e' if n != 1 else ''}", "oom"))
+    for did, why in ((d.get("flow") or {}).get("limited") or {}).items():    # PERF-5: en tegning over flow-grænsen (vises, til den er rettet)
+        problems.append(_problem("warn", "server", f"Flowberegning, tegningen '{did}': {why}. Det sidste flow-resultat bevares", "flow_limit"))
     env = d.get("env_warnings") or []
     if env:        # DRI-9: tastefejl i miljøfilen — vises, aldrig tavst
         problems.append(_problem("warn", "server", f"Miljøfilen /etc/hypervisionplc-scada.env har {len(env)} advarsel{'er' if len(env) != 1 else ''}: "

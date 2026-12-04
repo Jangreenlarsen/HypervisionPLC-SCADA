@@ -35,7 +35,7 @@ Faseplan og detaljer: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.md#4-
 - [x] done v6.37.0 P2 — **Alarm-KPI på Status: alarmrate pr. 10 min, stående alarmer, top-N (EEMUA 191)** (opgave NY-1; fund -; kriterier B7).
 - [x] done v6.37.0 P2 — **Valgfri lyd ved ny ukvitteret alarm og aria-live; prioritet ikke kun som farve** (opgave NY-2; fund F-18; kriterier B9, A3).
 - [x] done v6.37.0 P2 — **Gammel og ny værdi i audit ved ændring af alarmgrænser** (opgave NY-3; fund -; kriterier B10).
-- [ ] planned P3 — **Flowberegning med grænser i live og hurtigere pivotvalg** (opgave PERF-5; fund P-20; kriterier F6).
+- [x] done v6.47.0 P3 — **Flowberegning med grænser i live og hurtigere pivotvalg** (opgave PERF-5; fund P-20; kriterier F6). Pivotvalg med heap (O(n²) → O(n log n), samme valg — bit-identisk golden-test); live-grænser 2000 forbundne elementer / 50 pumper / 2,0 s pr. beregning (sidste resultat bevares, hvile 60 s, én advarsel, Status `flow_limit`, metrics). Ikke målt på Pi.
 - [x] done v6.44.2 b0507 P3 — **Arkitekturtest for lag og udgående HTTP; API-laget uden direkte DB-kald; delte testvektorer for backend/frontend-regler** (opgave QA-5; fund Q-10, Q-11, Q-16; kriterier G3).
 - [ ] planned P3 — **Split gud-moduler: db.py, symbols.py, DrawEditor.svelte, SymbolGuide.svelte** (opgave QA-6; fund Q-12, Q-13; kriterier G3).
 - [x] done 2026-12-04 P3 — **Trusselsmodel og procedure for sikkerhedsopdateringer** (opgave DOK-4; fund -; kriterier E11). `docs/TRUSSELSMODEL.md` (aktiver, trusler pr. grænse, modforanstaltninger med kodehenvisninger, restrisici, procedure for sikkerhedsopdateringer).

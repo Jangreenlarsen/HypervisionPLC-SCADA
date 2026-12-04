@@ -67,6 +67,16 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.metric("scada_health_problems", "gauge", "Antal aktuelle problemer pr. niveau",
              [({"level": lv}, sum(1 for p in d.get("problems", []) if p["level"] == lv)) for lv in ("warn", "error")])
 
+    fl = d.get("flow") or {}
+    if fl:        # PERF-5: flowberegningen — tid og grænser
+        x.counter("scada_flow_runs_total", "Flowberegninger siden start", fl.get("runs"))
+        x.gauge("scada_flow_last_seconds", "Sidste flowberegnings varighed", None if fl.get("last_ms") is None else fl["last_ms"] / 1000)
+        x.gauge("scada_flow_max_seconds", "Længste flowberegning siden start", None if fl.get("max_ms") is None else fl["max_ms"] / 1000)
+        x.counter("scada_flow_over_limit_total", "Tegninger sprunget over, fordi de er over grænsen for live-flow (elementer/pumper)",
+                  fl.get("over_limit"))
+        x.counter("scada_flow_over_budget_total", "Flowberegninger afbrudt, fordi de tog længere end tidsgrænsen", fl.get("over_budget"))
+        x.gauge("scada_flow_limited_drawings", "Tegninger uden live-flow lige nu pga. grænserne", len(fl.get("limited") or {}))
+
     loop = d.get("loop", {})
     x.gauge("scada_event_loop_lag_seconds", "Event-loop-lag lige nu (tid serveren var optaget uden at kunne svare)", loop.get("lag_last_s"))
     x.gauge("scada_event_loop_lag_max_seconds", "Største event-loop-lag seneste minut", loop.get("lag_max_s"))
