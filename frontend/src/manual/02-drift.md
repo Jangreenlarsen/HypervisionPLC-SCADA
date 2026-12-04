@@ -46,6 +46,23 @@ Boksen ligger **ved siden af** symbolet (til højre, ellers til venstre, under e
 
 Hover-info er **slået til som standard for tekniker og admin** og **fra for operatør og viewer** (og på driftpanelet). Skift det med knappen **Hover-info: til/fra** i værktøjslinjen over tegningen, eller med afkrydsningsfeltet **Hover-info på tegningen** på siden **Alarmer** (ved *Lyd ved ny alarm*). Valget gemmes for dit brugernavn i denne browser. Er browserens lokale lagring slået fra, gælder valget kun, til siden genindlæses, og du får besked om det.
 
+### Natvisning (mørk visning)
+
+I **Brugermenuen** (øverst til højre) vælger du under **Visning**, om skærmen skal være i dagvisning eller i en dæmpet **natvisning**: lav lysstyrke, gråtoner, og farve kun hvor noget afviger. Alarmer, advarsler og *ok* har samme betydning som om dagen (rød, orange, grøn), og deres kontrast mod den mørke baggrund er målt og overholder WCAG AA (mindst 4,5:1). Fire valg findes:
+
+- **Dag** — altid lys (standard).
+- **Nat** — altid mørk.
+- **Automatisk efter tid (22–06)** — mørk om natten, lys om dagen (efter computerens ur).
+- **Automatisk efter systemet** — følger enhedens eller browserens *mørk tilstand* (prefers-color-scheme).
+
+Valget gemmes for dit brugernavn i denne browser (som hover-info og alarmlyden). Er browserens lokale lagring slået fra, gælder det kun, til siden genindlæses, og du får besked. Natvisningen virker på alle sider, også i trend-graferne, og på driftpanelet (knappen *Dag/Nat/Auto* øverst til højre).
+
+**Tegningen:** tegninger er typisk lavet med mørke streger og tekst til lys baggrund. Derfor får tegningsfladen i natvisning som standard en **dæmpet lys flade** (selve SVG-tegningen ændres aldrig, kun laget omkring den dæmpes). Er din tegning lavet til mørk baggrund, så slå **Mørk tegningsflade i natvisning** til i Brugermenuen.
+
+### Driftpanelet som kiosk
+
+Til en skærm i produktionen, der kun skal vise tegningen, kan driftpanelet (rollen *driftpanel*) åbnes i **kiosk-tilstand** ved at føje `?kiosk=1` til adressen, fx `https://scada.example/?kiosk=1&theme=auto`. Tilstanden huskes i browseren; `?kiosk=0` slår den fra igen. I kiosk-tilstand vises kun tegningen, **Log ud** (med bekræftelse), **alarmklokken** med antal alarmer, den installerede **version** og AGPL-linket til kildekoden. Knapperne til at skifte tegning og knappen til visning er skjult. Desuden kan teksten ikke markeres, og højreklik/langt tryk åbner ingen kontekstmenu (indtastningsfelter i dialoger virker som normalt), og skærmen **holdes vågen**, hvis browseren understøtter det (*Wake Lock*; findes den ikke, sker der intet). Visningen kan sættes i adressen: `theme=day|night|auto|system` og `dark=1` (mørk tegningsflade). Selve opsætningen af en Chromium-kiosk på Raspberry Pi (autostart) hører til installationen og er ikke en del af programmet endnu.
+
 ### Betjening
 
 ![Betjeningsdialogen for en omskifter: den låste position har 🔒, og koden skal indtastes, før der skiftes](../../public/manual/drift-dialog.png)

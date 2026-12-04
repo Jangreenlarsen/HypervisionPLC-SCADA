@@ -163,6 +163,31 @@ describe('SCADA røgtest', { concurrency: false }, () => {
     assert.equal(await right(), before);
   });
 
+  test('Natvisning (NY-10): valgt i brugermenuen, gemmes pr. bruger, flytter ikke versionen og kan slås fra igen', async () => {
+    await go('overview');
+    await page.locator('.canvas svg #tank').waitFor({ state: 'attached' });
+    const ver = page.locator('header .ver');
+    const right = async () => { const b = await ver.boundingBox(); return Math.round(b.x + b.width); };
+    const before = await right();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme ?? 'day'), 'day');
+    await page.locator('.menu.user .top').click();
+    await page.getByLabel('Visning (dag, nat eller automatisk)').selectOption('night');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'night');
+    assert.equal(await page.evaluate(() => localStorage.getItem('scada.theme.admin')), 'night');
+    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert.notEqual(bg, 'rgb(217, 217, 217)', 'baggrunden er stadig dagens grå');
+    assert.equal(await right(), before, 'versionen yderst til højre flytter sig ved temaskift');
+    await page.reload();
+    await page.locator('.canvas svg #tank').waitFor({ state: 'attached' });
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'night', 'valget huskes efter genindlæsning');
+    // tegningens SVG er ikke filtreret (kun laget omkring den dæmpes)
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.canvas svg')).filter), 'none');
+    await page.locator('.menu.user .top').click();
+    await page.getByLabel('Visning (dag, nat eller automatisk)').selectOption('day');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme ?? 'day'), 'day');
+    await page.keyboard.press('Escape');
+  });
+
   test('log ud: sessionen afsluttes og login-siden vises igen', async () => {
     await page.locator('.menu.user .top').click();
     await page.getByRole('menuitem', { name: /Log ud/ }).click();

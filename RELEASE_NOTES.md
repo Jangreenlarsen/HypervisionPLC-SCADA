@@ -2,6 +2,12 @@
 
 ---
 
+## v6.51.0 — 2026-12-04 — Natvisning og kiosk
+
+- **Natvisning**: et dæmpet mørkt tema til kontrolrum om natten — vælg Dag, Nat eller Automatisk (efter klokken eller computerens indstilling) i brugermenuen. Alarmfarverne beholder deres betydning.
+- **Driftpanel som kiosk**: med `?kiosk=1` i adressen viser panelet kun tegningen, alarmklokken og Log ud, og skærmen holdes vågen.
+- Bedre visning på smalle skærme.
+
 ## v6.50.0 — 2026-12-04 — Lokal/fjern-spærring
 
 - **Fjernbetjening kan spærres** pr. PLC eller for hele anlægget — manuelt (PLC'er-siden, tekniker/admin, med begrundelse) og/eller automatisk fra et lokal-signal i PLC'en. Mens der er spærret, sender SCADA intet til PLC'en: betjening, symboler, ugeprogrammer og PLC'ens tidsopsætning afvises med en forklaring, og topbjælken viser spærringen.

@@ -1393,7 +1393,7 @@ import { AVERAGE_CHOICES } from './trendData';
   .anim-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; }
   .anim-layout .anim-list { min-width: 0; }
   @media (min-width: 720px) { .anim-layout { grid-template-columns: minmax(0, 1fr) 210px; } }
-  .steps button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .steps button.active { background: var(--accent-bg); color: #fff; border-color: var(--accent); }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--alarm); margin-left: .35rem; vertical-align: middle; }
   .body { overflow: auto; flex: 1; min-height: 240px; min-width: 0; padding-right: .3rem; }
   .body h4 { margin: .8rem 0 .3rem; }

@@ -162,7 +162,7 @@
   .txt { display: flex; flex-direction: column; min-width: 0; }
   .txt .t { line-height: 1.25; }
   .txt .b { font-size: .74rem; color: var(--muted); line-height: 1.25; }
-  li.current > a.ch { background: var(--accent); color: #fff; }
+  li.current > a.ch { background: var(--accent-bg); color: #fff; }
   li.current > a.ch svg, li.current > a.ch .b { color: rgba(255, 255, 255, .85); }
   .secs { margin: .2rem 0 .35rem 1.15rem; border-left: 2px solid var(--line); }
   .secs a { display: block; font-size: .82rem; padding: .16rem .55rem; color: var(--muted); text-decoration: none; border-left: 2px solid transparent; margin-left: -2px; }
