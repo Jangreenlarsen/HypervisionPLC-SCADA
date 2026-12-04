@@ -29,7 +29,7 @@ export interface HoverTag {
 const ROLE_LABEL: Record<SignalTag['role'], string> = {
   cmd: 'PLC tag kommando', fb: 'PLC tag kommando tilbagemelding', fault: 'PLC tag fejl tilbagemelding',
 };
-export interface HoverAlarm { tag: string; level: string; type: string; priority: string; stateText: string; unacked: boolean; message: string }
+export interface HoverAlarm { key: string; tag: string; level: string; type: string; priority: string; stateText: string; unacked: boolean; message: string }
 export interface HoverPlc { key: string; name: string; stateText: string; ok: boolean }
 
 /** Hvorfor symbolet ikke kan betjenes (null = kan betjenes eller åbner noget). */
@@ -223,7 +223,7 @@ export function buildHoverInfo(input: HoverInput): HoverContent {
     .filter((a) => a.tag && alarmTags.has(a.tag))
     .sort((a, b) => Number(b.state === 'active_unack') - Number(a.state === 'active_unack') || (PRIO_RANK[a.priority] ?? 3) - (PRIO_RANK[b.priority] ?? 3));
   const alarms = hits.slice(0, MAX_ALARMS).map((a): HoverAlarm => ({
-    tag: a.tag, level: a.level, type: alarmTypeText(a.level), priority: alarmPriorityText(a.priority),
+    key: a.key, tag: a.tag, level: a.level, type: alarmTypeText(a.level), priority: alarmPriorityText(a.priority),
     stateText: ALARM_STATE_TEXT[a.state] ?? a.state, unacked: a.state === 'active_unack' || a.state === 'rtn_unack', message: a.message,
   }));
 

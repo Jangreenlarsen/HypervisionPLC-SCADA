@@ -42,6 +42,8 @@ Et **signal** er én ting, symbolet styrer — fx *Start* eller *Mode*. For hver
 
 Et valgfrit **Fejlsignal** (et til/fra-tag) **spærrer betjeningen**, så længe det er Til — fx motorværn udløst. Har en position brug for at skrive til flere tags, får symbolet flere signaler (én række pr. signal).
 
+En valgfri **Driftsart** (kun symboler med positioner, kun teknikere) gør symbolets signal til *Auto/Manuel*: tilføj et ekstra signal (fx `AUTO`) med et **til/fra-kommando-tag** (og gerne en tilbagemelding) og vælg det under *Driftsart — Signal der er driftsart*. Det må **ikke** indgå i en kontaktplan; det skiftes for sig fra faceplaten. Tilbagemeldingen (ellers kommandoen) viser driftsarten. Vælg, om værdien **1 betyder Auto** (standard) eller **Manuel**. Symbolet skal vise **PLC'ens position** (*Vis*, trin 4, med tilbagemelding på signalerne i kontaktplanerne): i auto flytter PLC'en selv udstyret, og *Valgt position* ville give falske afvigelsesalarmer — guiden afviser det med en forklaring. Er driftsarten en ST-variabel, advarer guiden om at kontrollere, at den giver Til/Fra. Driftsarten vises øverst i faceplaten (se *Drift*), og i auto afviser serveren positionsskift med *Udstyret kører i auto — skift til manuel først*. Er signalet slettet, eller bliver symbolet kun passiv visning, fjernes driftsarten.
+
 **✦ Foreslå tags med hjælperen:** er hjælperen slået til, står en boks under signalerne. Skriv evt. kort, hvad symbolet skal (fx *"Pumpe P1: start/stop og driftmelding fra motorværnet"*), og tryk **Foreslå tags**. Hjælperen vælger ud fra symbolets navn, din beskrivelse og tagenes beskrivelser:
 
 - **Kommando** — kun blandt de skrivbare tags;

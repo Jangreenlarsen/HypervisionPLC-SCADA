@@ -33,6 +33,10 @@ export interface SymbolConfig {
   passive?: boolean;
   /** Tilstandsmærket (✓ … ! ?) på Overview (v2.12.0); false = vises ikke */
   badge?: boolean;
+  /** NY-7: id på det signal (uden for kontaktplanerne) hvis værdi er driftsarten; tom/udeladt = ingen driftsart. Kun for positioner. */
+  mode_signal?: string;
+  /** NY-7: 1 betyder auto (standard); false = 1 betyder manuel */
+  mode_auto_high?: boolean;
   /** v6.7.0 (design B): `state` = typens tilstand, positionen er; `label` = navnet på tegningen. Har typen tilstande, skal hver position have en (v6.13.1); typer uden tilstande har kun et navn. */
   positions: { label: string; state?: string | null }[]; signals: Signal[]; planes: Plane[]; fault: string;
   display: 'remote' | 'local'; validate_s: number; alarm: '' | 'low' | 'medium' | 'high'; confirm: boolean; pulse_ms: number;
@@ -395,6 +399,10 @@ export function newSignal(cfg: SymbolConfig, tag = '', fb = ''): Signal {
   return { id: `S${i}`, tag, fb, write: 'set', ms: 500, rest: null };
 }
 
+/** NY-7: signaler der kan være driftsart — dem uden for kontaktplanerne (driftsarten skiftes for sig, ikke som en position). */
+export const modeChoices = (cfg: Pick<SymbolConfig, 'signals' | 'planes'>): Signal[] =>
+  cfg.signals.filter((s) => !cfg.planes.some((p) => p.signal === s.id));
+
 export const CMP_TXT: Record<string, string> = { ge: '≥', le: '≤', eq: '=' };
 
 /** `@L1` — animationens kilde er en logikblok (`@pos` er positionen). */
@@ -663,6 +671,7 @@ export function setOp(cfg: SymbolConfig, op: Op): void {
     if (!cfg.planes.length) cfg.planes = [{ signal: cfg.signals[0].id, values: cfg.positions.map((_, j) => (j === 0 ? 0 : 1)) }];
     cfg.lock.positions = cfg.positions.map((_, j) => cfg.lock.positions[j] ?? false);
   } else {
+    cfg.mode_signal = '';   // driftsart (NY-7) hører kun til positioner
     cfg.positions = [];
     cfg.planes = [];
     cfg.lock = { positions: [], leave: false };
@@ -679,6 +688,7 @@ export function setPassive(cfg: SymbolConfig, on: boolean): void {
   if (!on) { setOp(cfg, 'view'); return; }
   setOp(cfg, 'positions');
   cfg.passive = true;
+  cfg.mode_signal = '';   // passiv visning kan ikke betjenes — ingen driftsart
   for (const s of cfg.signals) { s.fb = s.fb || s.tag; s.tag = ''; s.write = 'set'; s.rest = null; }
   cfg.display = 'remote';
   cfg.click = 'dialog';

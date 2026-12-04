@@ -24,6 +24,8 @@ export interface SymbolView {
   /** PLC-tags symbolets signaler skriver til og læser tilbagemelding fra (til hover-info) */
   signal_tags?: SignalTag[];
   pseudo?: { pos: string; remote: string; state: string; locked: string };
+  /** NY-7: fælles driftsart (manuel/auto): `tag` aflæses, `signal` er signalets id; `auto_high`: 1 = auto */
+  mode?: { signal: string; tag: string; auto_high: boolean };
   /** Trendgraf (v0.91.0). */
   chart?: import('./chartGraphic').ChartCfg | null;
 }
@@ -42,6 +44,10 @@ export function needsPin(s: SymbolView, shown: number | null, to: number): boole
 }
 
 export const lockedPosition = isLocked;
+
+/** NY-7: kræver skift af DRIFTSART koden? Kun med "kode for at forlade", når den viste position er låst (som serveren: needs_pin_mode). */
+export const needsPinMode = (s: SymbolView, shown: number | null): boolean =>
+  s.lock_leave && (shown === null ? s.lock_positions.some(Boolean) : isLocked(s, shown));   // ukendt position: fail-closed, som serveren
 
 export type StepResult =
   | { kind: 'to'; to: number }
