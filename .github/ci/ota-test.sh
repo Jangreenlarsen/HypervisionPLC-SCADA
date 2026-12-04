@@ -185,10 +185,15 @@ NV=$(ver_of "$T/new.json"); NB=$(build_of "$T/new.json")
 tar -tf "$NEW" | grep -q '^scada/wheels/.*\.whl$' || die "den nye pakke har ingen hjul (wheels/)"
 echo "Gammel: $OV build $OB — ny: $NV build $NB"
 
+# Den gamle version (fra før de låste afhængigheder) henter fra PyPI inden for brede grænser — ikke deterministisk: en ny fastapi
+# sammen med en uforenelig opentelemetry-api gav 500 i /api/health (CI 2026-12-04). Den installeres derfor med den nye pakkes
+# låste versioner som constraints (de ligger inden for den gamle versions grænser).
+tar -xOf "$NEW" scada/backend/requirements.lock | tr -d '\r' | grep -oE '^[A-Za-z0-9][A-Za-z0-9._-]*==[^ \\;]+' > "$T/old-constraints.txt"
 install_old() {
     mkdir -p "$T/old"
     tar -xf "$OLD" -C "$T/old"
-    sh "$T/old/scada/deploy/install.sh" > "$T/install-old.log" 2>&1 || { cat "$T/install-old.log"; die "den gamle install.sh fejlede"; }
+    PIP_CONSTRAINT="$T/old-constraints.txt" sh "$T/old/scada/deploy/install.sh" > "$T/install-old.log" 2>&1 \
+        || { cat "$T/install-old.log"; die "den gamle install.sh fejlede"; }
     health_is "$OV" "$OB" || die "den gamle version svarer ikke"
     [ -d "$APP" ] && [ ! -L "$APP" ] || die "forventede en almindelig programmappe"
 }

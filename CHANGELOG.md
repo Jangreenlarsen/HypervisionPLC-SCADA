@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.49.1 build 0515] — 2026-12-04 — CI: OTA-testens gamle version installeres med låste versioner
+
+OTA-testen installerer den gamle version 6.29.0 (fra før de låste afhængigheder) med dens egen `install.sh`, som henter fra PyPI inden for brede grænser. En ny fastapi med en uforenelig opentelemetry-api gav `TypeError: get_logger()` og 500 i `/api/health` i trin 1e. Den gamle version installeres nu med den nye pakkes låste versioner som `PIP_CONSTRAINT`. Ingen ændring i selve pakken. `.github/ci/ota-test.sh`.
+
 ## [6.49.1 build 0514] — 2026-12-04 — fix: Shift+klik på et symbol markerede sidens tekst
 
 Shift+klik åbner faceplaten (NY-7), men browseren markerede samtidig tekst på siden (set på scada.laces.dk). `mousedown` med Shift forhindrer nu kun tekstmarkeringen; klikket kommer stadig. `frontend/src/pages/Overview.svelte`.
