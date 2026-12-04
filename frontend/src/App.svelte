@@ -288,7 +288,7 @@
     {:else if panelPage === 'trends'}
       <Lazy load={() => import('./pages/Trends.svelte')} canEdit={false} {route} />
     {:else}
-      <Overview {route} canOperate={true} panel sourceUrl={info?.source_url ?? ''} onlogout={logout} />
+      <Overview {route} canOperate={true} panel role="panel" username={me?.username ?? ''} sourceUrl={info?.source_url ?? ''} onlogout={logout} />
     {/if}
   </main>
 {:else}
@@ -386,7 +386,7 @@
   {:else if page === 'trends'}
     <Lazy load={() => import('./pages/Trends.svelte')} {canEdit} {route} />
   {:else if page === 'alarms'}
-    <Lazy load={() => import('./pages/Alarms.svelte')} canAck={roleAtLeast(me.role, 'operator')} />
+    <Lazy load={() => import('./pages/Alarms.svelte')} canAck={roleAtLeast(me.role, 'operator')} role={me.role} username={me.username} />
   {:else if page === 'draw'}
     <Lazy load={() => import('./pages/DrawEditor.svelte')} {route} />
   {:else if page === 'editor'}
@@ -426,7 +426,7 @@
   {:else if page === 'users'}
     <Lazy load={() => import('./pages/Users.svelte')} {me} />
   {:else}
-    <Overview {route} {canEdit} canOperate={roleAtLeast(me.role, 'operator')} />
+    <Overview {route} {canEdit} canOperate={roleAtLeast(me.role, 'operator')} role={me.role} username={me.username} />
   {/if}
 </main>
 

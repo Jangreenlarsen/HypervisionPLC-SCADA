@@ -1,0 +1,189 @@
+import { describe, expect, it } from 'vitest';
+import type { Alarm, Binding, LiveValue, PlcSummary, TagMeta } from './api';
+import { ageText, boundElements, buildHoverInfo, MAX_ALARMS, MAX_TAGS, pickHoverElement, type HoverInput } from './hoverInfo';
+import type { SymbolView } from './symbolUi';
+
+const NOW = 1_000_000_000_000;   // ms
+const live = (value: unknown, quality: LiveValue['quality'] = 'good', ageS = 3): LiveValue => ({ value, quality, ts: NOW / 1000 - ageS, error: null });
+const meta = (o: Partial<TagMeta> = {}): TagMeta => ({ unit: '', decimals: null, description: '', plc: 'plc1', writable: true, ...o });
+const bind = (element: string, tag: string, anim: Binding['anim'] = 'text', extra: Partial<Binding> = {}): Binding => ({ element, tag, anim, params: {}, ...extra });
+const plcs = (state = 'ok'): Record<string, PlcSummary> => ({ plc1: { name: 'Varme', state, message: '', sse: null } });
+const alarm = (tag: string, o: Partial<Alarm> = {}): Alarm => ({
+  key: `${tag}:H`, tag, plc: 'plc1', kind: 'high', level: 'H', priority: 'medium', state: 'active_unack', raised_at: 1, value: 1,
+  message: `${tag} høj`, acked_by: null, acked_at: null, ...o,
+});
+const sym = (o: Partial<SymbolView> = {}): SymbolView => ({
+  op: 'positions', labels: ['Fra', 'Auto'], display: 'remote', confirm: false, lock_positions: [false, false], lock_leave: false, has_pin: false, fault: '', ...o,
+});
+
+function input(o: Partial<HoverInput> = {}): HoverInput {
+  return {
+    element: 'pumpe', name: 'Pumpe 1', description: '', members: ['pumpe'], bindings: [], tags: {}, values: {}, alarms: [], plcs: plcs(),
+    canOperate: true, connected: true, drawingDisabled: false, now: NOW, ...o,
+  };
+}
+
+describe('buildHoverInfo — indhold', () => {
+  it('ubundet symbol: kun navn og forklaring, ingen tags, og siger at det ikke kan betjenes', () => {
+    const c = buildHoverInfo(input({ description: ' Cirkulationspumpe ', bindings: [bind('andet', 'x')] }));
+    expect(c.title).toBe('Pumpe 1');
+    expect(c.description).toBe('Cirkulationspumpe');
+    expect(c.tags).toEqual([]);
+    expect(c.plcs).toEqual([]);
+    expect(c.alarms).toEqual([]);
+    expect(c.operation).toMatchObject({ can: false, reason: 'no-operation' });
+  });
+
+  it('uden navn vises elementets id', () => {
+    expect(buildHoverInfo(input({ name: '  ' })).title).toBe('pumpe');
+  });
+
+  it('bundet symbol: tag, beskrivelse, værdi med enhed og decimaler, kvalitet og alder samt PLC', () => {
+    const c = buildHoverInfo(input({
+      bindings: [bind('pumpe', 'temp')], tags: { temp: meta({ unit: '°C', decimals: 1, description: 'Fremløb' }) }, values: { temp: live(21.456, 'good', 3) },
+    }));
+    expect(c.tags).toEqual([{ name: 'temp', description: 'Fremløb', value: '21.5 °C', quality: 'good', qualityText: 'frisk', age: 'for 3 s siden' }]);
+    expect(c.plcs).toEqual([{ key: 'plc1', name: 'Varme', stateText: 'ok', ok: true }]);
+  });
+
+  it('værdi 0 og false vises (ikke som manglende værdi)', () => {
+    const c = buildHoverInfo(input({
+      bindings: [bind('pumpe', 'n'), bind('pumpe', 'k', 'fill')], tags: { n: meta({ unit: 'bar' }), k: meta() }, values: { n: live(0), k: live(false) },
+    }));
+    expect(c.tags.map((t) => t.value)).toEqual(['0 bar', 'Fra']);
+  });
+
+  it('ingen live-værdi endnu: tankestreg, ukendt kvalitet, ingen alder', () => {
+    const c = buildHoverInfo(input({ bindings: [bind('pumpe', 'temp')], tags: { temp: meta() } }));
+    expect(c.tags[0]).toMatchObject({ value: '—', quality: 'unknown', qualityText: 'ukendt', age: null });
+  });
+
+  it('dårlig kvalitet vises som tekst og med den sidst kendte værdi', () => {
+    const c = buildHoverInfo(input({ bindings: [bind('pumpe', 'temp')], tags: { temp: meta() }, values: { temp: live(5, 'comm_error', 120) } }));
+    expect(c.tags[0]).toMatchObject({ value: '5', qualityText: 'kommunikationsfejl', age: 'for 2 min siden' });
+  });
+
+  it('flere tags: hver kun én gang, i rækkefølge, med positionsnavn for en vælger; flere end MAX_TAGS tælles', () => {
+    const many = Array.from({ length: MAX_TAGS + 3 }, (_, i) => `t${i}`);
+    const c = buildHoverInfo(input({
+      bindings: [...many.map((t) => bind('pumpe', t)), bind('pumpe', 't0', 'fill')], tags: {}, values: {},
+    }));
+    expect(c.tags.map((t) => t.name)).toEqual(many.slice(0, MAX_TAGS));
+    expect(c.moreTags).toBe(3);
+    const sel = buildHoverInfo(input({
+      bindings: [{ ...bind('pumpe', 'mode', 'click:select'), params: { positions: [{ value: 0, label: 'Hånd' }, { value: 1, label: 'Auto' }] } }],
+      tags: { mode: meta() }, values: { mode: live(1) },
+    }));
+    expect(sel.tags[0].value).toBe('Auto');
+  });
+
+  it('bindinger på symbolets dele og symbol-konfigurationens bindinger hører til symbolet; andre symbolers gør ikke', () => {
+    const c = buildHoverInfo(input({
+      members: ['pumpe', 'tekst'], tags: { a: meta(), b: meta(), c: meta() },
+      bindings: [bind('tekst', 'a'), bind('del', 'b', 'fill', { symbol: 'pumpe' }), bind('nabo', 'c')],
+    }));
+    expect(c.tags.map((t) => t.name)).toEqual(['a', 'b']);
+  });
+
+  it('PLC: tag fra to PLC\'er giver to linjer; en PLC uden status er "ukendt" og navnet falder tilbage til nøglen', () => {
+    const c = buildHoverInfo(input({
+      bindings: [bind('pumpe', 'a'), bind('pumpe', 'b')], tags: { a: meta({ plc: 'plc1' }), b: meta({ plc: 'plc2' }) }, plcs: plcs('error'),
+    }));
+    expect(c.plcs).toEqual([{ key: 'plc1', name: 'Varme', stateText: 'fejl', ok: false }, { key: 'plc2', name: 'plc2', stateText: 'ukendt', ok: false }]);
+  });
+
+  it('alarme: kun på symbolets tags (og symbolets egne pseudo-tags), ukvitterede og høj prioritet først, begrænset', () => {
+    const s = sym({ fault: 'pumpe.fejl', pseudo: { pos: 'p.pos', remote: 'p.rem', state: 'p.state', locked: 'p.lock' } });
+    const c = buildHoverInfo(input({
+      symbol: s, bindings: [bind('pumpe', 'temp')], tags: { temp: meta() },
+      alarms: [
+        alarm('temp', { state: 'active_ack', priority: 'high', level: 'HH' }),
+        alarm('anden', { priority: 'high' }),
+        alarm('temp', { key: 'temp:H2', state: 'active_unack', priority: 'low', level: 'H' }),
+        alarm('p.state', { key: 'sym', kind: 'symbol', level: 'AFV', message: 'Afvigelse' }),
+        ...Array.from({ length: MAX_ALARMS }, (_, i) => alarm('temp', { key: `x${i}`, priority: 'low' })),
+      ],
+    }));
+    expect(c.alarms.length).toBe(MAX_ALARMS);
+    expect(c.alarms.every((a) => a.tag !== 'anden')).toBe(true);
+    expect(c.alarms[0].unacked).toBe(true);
+    expect(c.moreAlarms).toBeGreaterThan(0);
+    const one = buildHoverInfo(input({ bindings: [bind('pumpe', 'temp')], tags: { temp: meta() }, alarms: [alarm('temp', { state: 'active_ack', priority: 'high', level: 'HH' })] }));
+    expect(one.alarms).toEqual([{ tag: 'temp', level: 'HH', type: 'HH', priority: 'Høj', stateText: 'aktiv, kvitteret', unacked: false, message: 'temp høj' }]);
+  });
+
+  it('positionssymbol: viser position og tilstand', () => {
+    const s = sym({ pseudo: { pos: 'p.pos', remote: 'p.rem', state: 'p.state', locked: 'p.lock' } });
+    const c = buildHoverInfo(input({ symbol: s, values: { 'p.pos': live(1), 'p.state': live('mismatch') } }));
+    expect(c.symbolStatus).toBe('Auto · Afvigelse');
+    expect(buildHoverInfo(input({ symbol: s })).symbolStatus).toBe('ingen position · Ukendt');
+    expect(buildHoverInfo(input()).symbolStatus).toBeNull();
+  });
+});
+
+describe('buildHoverInfo — kan det betjenes?', () => {
+  const toggle = [bind('pumpe', 'run', 'click:toggle')];
+  const base = (o: Partial<HoverInput> = {}) => input({ bindings: toggle, tags: { run: meta() }, values: { run: live(true) }, ...o });
+
+  it('kan betjenes: operatør, forbindelse oppe, frisk værdi', () => {
+    expect(buildHoverInfo(base()).operation).toMatchObject({ can: true, reason: null });
+  });
+  it('en symbol-konfiguration der kan betjenes, kan betjenes', () => {
+    expect(buildHoverInfo(input({ symbol: sym() })).operation).toMatchObject({ can: true });
+  });
+  it('passivt symbol: kun visning', () => {
+    expect(buildHoverInfo(input({ symbol: sym({ passive: true }) })).operation).toMatchObject({ can: false, reason: 'passive' });
+    expect(buildHoverInfo(input({ symbol: sym({ op: 'view' }) })).operation.reason).toBe('no-operation');
+  });
+  it('manglende rettighed (viewer)', () => {
+    expect(buildHoverInfo(base({ canOperate: false })).operation).toMatchObject({ can: false, reason: 'no-right' });
+  });
+  it('deaktiveret tegning går forud for alt andet', () => {
+    expect(buildHoverInfo(base({ drawingDisabled: true, canOperate: false })).operation.reason).toBe('drawing-disabled');
+  });
+  it('forbindelsen til SCADA-serveren er væk', () => {
+    expect(buildHoverInfo(base({ connected: false })).operation).toMatchObject({ can: false, reason: 'server-offline' });
+  });
+  it('PLC offline: navngiver PLC og tilstand', () => {
+    const o = buildHoverInfo(base({ plcs: plcs('error') })).operation;
+    expect(o).toMatchObject({ can: false, reason: 'plc-offline' });
+    expect(o.text).toContain('Varme');
+    expect(o.text).toContain('fejl');
+  });
+  it('tagget kan ikke skrives', () => {
+    expect(buildHoverInfo(base({ tags: { run: meta({ writable: false }) } })).operation).toMatchObject({ can: false, reason: 'tag-readonly' });
+  });
+  it('værdi uden frisk kvalitet spærrer; en puls kræver kun forbindelsen', () => {
+    expect(buildHoverInfo(base({ values: { run: live(true, 'bad') } })).operation).toMatchObject({ can: false, reason: 'bad-quality' });
+    expect(buildHoverInfo(base({ values: {} })).operation.reason).toBe('bad-quality');
+    const pulse = input({ bindings: [bind('pumpe', 'reset', 'click:pulse')], tags: { reset: meta() }, values: { reset: live(false, 'bad') } });
+    expect(buildHoverInfo(pulse).operation).toMatchObject({ can: true });
+  });
+  it('navigation og trendgraf er ikke betjening, men må åbnes af en viewer', () => {
+    const goto = input({ bindings: [bind('pumpe', '', 'click:goto')], canOperate: false });
+    expect(buildHoverInfo(goto).operation).toMatchObject({ can: true });
+    const chart = input({ symbol: sym({ op: 'view', chart: { tags: ['a'] } as SymbolView['chart'] }), canOperate: false });
+    expect(buildHoverInfo(chart).operation).toMatchObject({ can: true });
+  });
+});
+
+describe('pickHoverElement og ageText', () => {
+  const symbols = { grp: sym() };
+  const bound = boundElements([bind('del', 't'), bind('x', 't', 'fill', { symbol: 'sym2' })]);
+  it('vælger det nærmeste led med symbol, binding, navn eller forklaring — ellers intet', () => {
+    expect(pickHoverElement([{ id: 'ren', name: '' }, { id: 'grp', name: '' }], bound, symbols, {})).toBe('grp');
+    expect(pickHoverElement([{ id: 'del', name: '' }, { id: 'grp', name: '' }], bound, symbols, {})).toBe('del');
+    expect(pickHoverElement([{ id: 'a', name: 'Navn' }], bound, {}, {})).toBe('a');
+    expect(pickHoverElement([{ id: 'a', name: '' }], bound, {}, { a: 'Forklaring' })).toBe('a');
+    expect(pickHoverElement([{ id: 'sym2', name: '' }], bound, {}, {})).toBe('sym2');
+    expect(pickHoverElement([{ id: 'a', name: ' ' }, { id: '', name: 'x' }], bound, {}, {})).toBeNull();
+  });
+  it('alder', () => {
+    expect(ageText(undefined, NOW)).toBeNull();
+    expect(ageText(0, NOW)).toBeNull();
+    expect(ageText(NOW / 1000 - 1, NOW)).toBe('lige nu');
+    expect(ageText(NOW / 1000 - 30, NOW)).toBe('for 30 s siden');
+    expect(ageText(NOW / 1000 - 7200, NOW)).toBe('for 2 t siden');
+    expect(ageText(NOW / 1000 + 50, NOW)).toBe('lige nu');   // serverens ur lidt forud
+  });
+});

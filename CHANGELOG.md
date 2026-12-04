@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.41.0 build 0501] — 2026-12-04 — Hover-info på tegningens symboler (NY-14)
+
+Når musen holdes over et symbol på Overview (400 ms), vises en boks ved siden af symbolet med navn, bundne tags (værdi, enhed, kvalitet/alder), PLC-tilstand, aktive alarmer og om symbolet kan betjenes (og hvorfor ikke). Kun data Overview allerede har (scope uændret). Standard til for tekniker/admin, fra for operatør/viewer, altid fra for driftpanelet og ved berøring; valget gemmes pr. bruger i browseren. Hurtigknap i Overview (fast bredde) og afkrydsning på Alarmer. SVG-`<title>` undertrykkes mens boksen er slået til. `frontend/src/lib/{hoverInfo,hoverInfoPref,hoverPlace,hoverTitles}.ts`, `HoverInfo.svelte`, `pages/Overview.svelte`, `pages/Alarms.svelte`, `App.svelte`, `manual/02-drift.md`, `e2e/smoke.test.mjs`.
+
 ## [6.40.0 build 0500] — 2026-12-04 — CI: vitest springer e2e/ over; OTA-testen tillader at den nye version migrerer skemaet
 
 vitest forsøgte at køre `e2e/smoke.test.mjs` (node:test) — `e2e/**` er nu undtaget. OTA-testen sammenlignede fra trin 4 med den gamle versions schema_version (23), men den nye version migrerer lovligt til 24; skemaet aflæses igen efter trin 3. `frontend/vite.config.ts`, `.github/ci/ota-test.sh`.

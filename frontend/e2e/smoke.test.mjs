@@ -71,6 +71,31 @@ describe('SCADA røgtest', { concurrency: false }, () => {
     assert.match(live, /%/);
   });
 
+  test('Overview: hover-info (NY-14) vises ved siden af symbolet, aldrig over det, og skjules med Escape', async () => {
+    const txt = page.locator('.canvas svg #niveau_txt');
+    await txt.hover();
+    const tip = page.getByRole('tooltip');
+    await tip.waitFor();
+    const text = await tip.innerText();
+    assert.match(text, new RegExp(TAG_LEVEL));
+    assert.match(text, /Kan ikke betjenes/);
+    const [t, s, vp] = [await tip.boundingBox(), await txt.boundingBox(), page.viewportSize()];
+    assert.ok(t.x >= 0 && t.y >= 0 && t.x + t.width <= vp.width && t.y + t.height <= vp.height, 'boksen ligger inden for vinduet');
+    assert.ok(t.x >= s.x + s.width || t.x + t.width <= s.x || t.y >= s.y + s.height || t.y + t.height <= s.y, 'boksen dækker ikke symbolet');
+    await page.keyboard.press('Escape');
+    await tip.waitFor({ state: 'detached' });
+    // hurtigknappen: fast bredde, skifter ikke størrelse ved klik
+    const btn = page.locator('button.hover-toggle');
+    const w1 = (await btn.boundingBox()).width;
+    await btn.click();
+    assert.equal((await btn.boundingBox()).width, w1);
+    assert.equal(await btn.getAttribute('aria-pressed'), 'false');
+    await txt.hover();
+    await page.waitForTimeout(700);
+    assert.equal(await page.getByRole('tooltip').count(), 0, 'slået fra: ingen boks');
+    await btn.click();   // tilbage til til (valget gemmes pr. bruger i browseren)
+  });
+
   test('Alarmer: grænsealarmen for niveauet er aktiv og vises i tabellen og i klokken', async () => {
     await go('alarms');
     const row = page.locator('.t-active tbody tr', { hasText: TAG_LEVEL }).first();
