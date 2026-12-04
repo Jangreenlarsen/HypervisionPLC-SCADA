@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.43.0 build 0503] — 2026-12-04 — Tid: SCADA's adresse set fra PLC'erne kan angives (opfølgning på TID-3)
+
+Valgfrit felt "Adresse til PLC'erne" under System › Konfiguration › Tid (`PUT /api/system/time/scada-address`, kun admin, audit gammel → ny kun ved ændring, bruger i loggen). Tom = udled fra ruten til PLC'en som før. *Brug SCADA som tidsserver* (enkelt og alle) bruger den angivne adresse; forudsætningerne (tilbyd tid, tilladte net, chrony, ur) gælder uændret. Validering som tidsserverne, højst 47 tegn; værtsnavne hvis sidste label er numerisk eller hex (fx `0x7f000001`, `127.1`) afvises — også for tidsserverne — da inet_aton-resolvere læser dem som IP. En ugyldig gemt værdi ignoreres med én advarsel. `backend/app/services/timesync.py`, `backend/app/api/system_time.py`, `frontend/src/lib/{TimeConfig.svelte,timeConfig.ts}`, `manual/13-system.md`, tests.
+
 ## [6.42.0 build 0502] — 2026-12-04 — Driftpanel: knapper mindst 44 px og bekræftelse på Log ud (BET-7)
 
 Panel-rollen får klassen `panel-ui` på `<body>`; under den har knapper, links-som-knapper, valglister, tekstfelter og afkrydsningsetiketter mindst 44×44 px klikflade (WCAG 2.5.5), også i dialoger. Øvrige roller uændret. Log ud fra driftpanelet kræver bekræftelse (fokus på Annullér, Esc annullerer). Målt i browser: mindste 44 px. `frontend/src/lib/panelUi.ts` (+test), `App.svelte`, `app.css`, `manual/01-kom-i-gang.md`.

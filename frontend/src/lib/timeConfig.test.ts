@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bulkSummary, canRestore, configDirty, confirmUseScada, fmtAge, fmtOffsetMs, fmtOffsetS, parseList, plcClockLevel, plcClockText, suggestNets,
+  addressDirty, addressUsage, bulkSummary, canRestore, configDirty, confirmUseScada, fmtAge, fmtOffsetMs, fmtOffsetS, parseList, plcClockLevel, plcClockText, suggestNets,
   type PlcClock, type TimeConfigValues,
 } from './timeConfig';
 
@@ -111,5 +111,24 @@ describe('sæt tilbage', () => {
     expect(canRestore({ enabled: false, server: 's', timezone: ' ', sync_interval_min: 60 })).toBe(false);
     expect(canRestore({ enabled: true, server: 's', timezone: 'UTC0', sync_interval_min: null })).toBe(false);
     expect(canRestore(undefined)).toBe(false);
+  });
+});
+
+describe("adresse til PLC'erne", () => {
+  it('viser den angivne adresse som fælles, ellers den udledte pr. PLC', () => {
+    const plcs = [{ name: 'A', scada_address: '10.1.1.2' }, { name: 'B', scada_address: '' }];
+    expect(addressUsage('192.168.140.50', plcs)).toBe("Bruges til alle PLC'er: 192.168.140.50 (angivet)");
+    expect(addressUsage('', plcs)).toContain('A: 10.1.1.2');
+    expect(addressUsage('', plcs)).not.toContain('B:');
+    expect(addressUsage('', [])).toContain('Udledes');
+  });
+  it('ændring ignorerer blanktegn og store bogstaver', () => {
+    expect(addressDirty(' 192.168.140.50 ', '192.168.140.50')).toBe(false);
+    expect(addressDirty('SCADA.dk', 'scada.dk')).toBe(false);
+    expect(addressDirty('', '192.168.140.50')).toBe(true);
+  });
+  it('dialogen nævner en angivet adresse', () => {
+    expect(confirmUseScada('P', undefined, { server: '1.2.3.4', timezone: 'UTC', interval: 60, source: 'given' }, true)).toContain('(angivet adresse)');
+    expect(confirmUseScada('P', undefined, { server: '1.2.3.4', timezone: 'UTC', interval: 60, source: 'derived' }, true)).not.toContain('(angivet adresse)');
   });
 });

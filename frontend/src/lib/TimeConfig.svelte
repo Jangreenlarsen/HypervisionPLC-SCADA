@@ -4,7 +4,7 @@
   import { ask } from './ask';
   import { api, get } from './api';
   import {
-    APPLY_TEXT, bulkSummary, canRestore, configDirty, confirmUseScada, fmtAge, fmtOffsetMs, fmtOffsetS, parseList, plcClockLevel, plcClockText, suggestNets,
+    APPLY_TEXT, addressDirty, addressUsage, bulkSummary, canRestore, configDirty, confirmUseScada, fmtAge, fmtOffsetMs, fmtOffsetS, parseList, plcClockLevel, plcClockText, suggestNets,
     type PlcBulkResult, type PlcNtp, type PlcNtpChange, type TimeConfigValues, type TimePlcRow, type TimeStatus,
   } from './timeConfig';
 
@@ -32,6 +32,13 @@
   let aError = $state('');
   let aSaved = $state('');
   let aFilled = false;
+
+  // SCADA's adresse set fra PLC'erne (bag NAT)
+  let adrField = $state('');
+  let adrSaving = $state(false);
+  let adrError = $state('');
+  let adrSaved = $state('');
+  let adrFilled = false;
 
   // PLC'er
   let persist = $state(true);
@@ -68,6 +75,7 @@
       st = await get<TimeStatus>(`/api/system/time${refresh ? '?refresh=1' : ''}`);
       error = '';
       if (!filled) { fill(st.config); filled = true; }
+      if (!adrFilled) { adrField = st.scada_address; adrFilled = true; }
       if (!aFilled) { aEnabled = st.alarm.enabled; aDrift = st.alarm.drift_s; aFilled = true; }
       setFast(st.apply.busy);
     } catch (e) {
@@ -117,8 +125,21 @@
     }
   }
 
-  function planned(row: TimePlcRow): { server: string; timezone: string; interval: number } {
-    return { server: row.scada_address, timezone: 'SCADA\'s tidszone (' + (st?.clock.tz_scada ?? '') + ')', interval: 60 };
+  async function saveAddress(): Promise<void> {
+    adrSaving = true; adrError = ''; adrSaved = '';
+    try {
+      st = await api<TimeStatus>('PUT', '/api/system/time/scada-address', { address: adrField });
+      adrField = st.scada_address;
+      adrSaved = st.scada_address ? 'Gemt — bruges næste gang en PLC sættes til SCADA som tidsserver.' : 'Gemt — adressen udledes igen.';
+    } catch (e) {
+      adrError = (e as Error).message;
+    } finally {
+      adrSaving = false;
+    }
+  }
+
+  function planned(row: TimePlcRow): { server: string; timezone: string; interval: number; source: string } {
+    return { server: row.scada_address, timezone: 'SCADA\'s tidszone (' + (st?.clock.tz_scada ?? '') + ')', interval: 60, source: row.address_source };
   }
 
   async function useScada(row: TimePlcRow): Promise<void> {
@@ -320,6 +341,17 @@
 
     <h4>PLC'ernes ur</h4>
     <p class="muted small">Måles {pollText(st.plc_poll_s)} via PLC'ens <code>/api/ntp</code>. Afvigelsen er PLC'ens ur minus SCADA's (svartiden er trukket fra); PLC'ens ur har kun sekund-opløsning, så tallet er ca. ±1 s.</p>
+    <form class="settings" onsubmit={(e) => { e.preventDefault(); void saveAddress(); }}>
+      <label>Adresse til PLC'erne (valgfri: SCADA's adresse set fra PLC'erne)
+        <input bind:value={adrField} placeholder="tom = udled den fra ruten til PLC'en, fx 192.168.140.50" maxlength="47" disabled={adrSaving} />
+      </label>
+      <p class="muted small hint">Den adresse, PLC'erne skal bruge som NTP-server. Kun nødvendig, når SCADA står bag NAT eller en proxy, så PLC'erne ser en anden adresse end SCADA selv. IPv4-adresse eller værtsnavn.</p>
+      <p class="small usage" role="status">{addressUsage(st.scada_address, st.plcs)}</p>
+      <div class="row"><button class="primary" type="submit" disabled={adrSaving || !addressDirty(adrField, st.scada_address)}>{adrSaving ? 'Gemmer …' : 'Gem'}</button>
+        {#if addressDirty(adrField, st.scada_address)}<button type="button" onclick={() => { adrField = st?.scada_address ?? ''; adrError = ''; }}>Fortryd</button>{/if}
+        {#if adrSaved}<span class="muted small">{adrSaved}</span>{/if}</div>
+      {#if adrError}<div class="error">{adrError}</div>{/if}
+    </form>
     <div class="scroll">
       <table class="grid plc" aria-label="PLC'ernes ur">
         <thead><tr><th>PLC</th><th>Status</th><th>Server</th><th class="num">Afvigelse</th><th class="num">Sidst synk.</th><th>Handling</th></tr></thead>
@@ -386,6 +418,7 @@
   .settings label.check, label.check { display: flex; gap: .5rem; align-items: center; }
   label.check.inline { display: inline-flex; font-size: .9rem; margin-left: .5rem; }
   .hint { margin: -.25rem 0 0; }
+  .usage { margin: 0; }
   .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr)); gap: .5rem; margin: .4rem 0; }
   .fact { border: 1px solid var(--line); background: var(--panel-2); border-radius: var(--radius); padding: .45rem .65rem; display: grid; gap: .1rem; }
   .fact strong { font-size: 1.05rem; overflow-wrap: anywhere; }

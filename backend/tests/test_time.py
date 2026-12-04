@@ -843,3 +843,97 @@ def test_noedkilde_kraever_altid_kvittering_paa_en_raspberry_pi(monkeypatch):
     monkeypatch.setattr(timesync, "has_rtc", lambda: False)
     monkeypatch.setattr(timesync, "is_raspberry_pi", lambda: False)
     assert timesync.rtc_ack_needed() is True
+
+
+# ---------------------------------------------------------------- SCADA's adresse set fra PLC'erne (bag NAT)
+def test_scada_adresse_valideres_strengt():
+    assert timesync.validate_scada_address(None) == "" and timesync.validate_scada_address("  ") == ""
+    assert timesync.validate_scada_address(" 192.168.140.50 ") == "192.168.140.50"
+    assert timesync.validate_scada_address("SCADA.Anlaeg.DK") == "scada.anlaeg.dk"
+    for bad in ["127.0.0.1", "0.0.0.0", "169.254.1.1", "224.0.0.1", "999.1.1.1", "localhost", "a b", "a,b", "a;b", "10.1.1.2\nx", "-x.dk", "ø.dk",
+                "ntp:123", "x" * 50 + ".dk", 5, ["10.1.1.2"]]:
+        with pytest.raises(ServiceError) as e:
+            timesync.validate_scada_address(bad)
+        assert e.value.status == 400 and "Adresse til PLC'erne" in e.value.message, bad
+
+
+def test_scada_adresse_gemmes_og_auditeres_gammel_til_ny(api):
+    assert api.get("/api/system/time").json()["scada_address"] == ""
+    r = api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"})
+    assert r.status_code == 200 and r.json()["scada_address"] == "192.168.140.50"
+    assert api.put("/api/system/time/scada-address", json={"address": ""}).json()["scada_address"] == ""
+    audited = [e for e in api.get("/api/audit?limit=20").json() if e["action"] == "system.config.time.scada_address"]
+    assert [(e["detail"]["old"], e["detail"]["new"]) for e in reversed(audited)] == [("", "192.168.140.50"), ("192.168.140.50", "")]
+    assert audited[0]["username"] == "admin"
+    bad = api.put("/api/system/time/scada-address", json={"address": "127.0.0.1"})
+    assert bad.status_code == 400 and "Adresse til PLC'erne" in bad.json()["error"]
+    assert api.put("/api/system/time/scada-address", json={"address": "1.2.3.4", "x": 1}).status_code == 422
+    assert api.get("/api/system/time").json()["scada_address"] == ""      # en afvist værdi ændrer intet
+
+
+def test_kun_admin_maa_angive_scada_adressen(api):
+    _login(api, "eng", "engineer")
+    assert api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"}).status_code == 403
+    _login(api, "op", "operator")
+    assert api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"}).status_code == 403
+    api.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW})
+    assert api.get("/api/system/time").json()["scada_address"] == ""
+    assert not [e for e in api.get("/api/audit?limit=20").json() if e["action"] == "system.config.time.scada_address"]
+
+
+def test_brug_scada_bruger_den_angivne_adresse_i_stedet_for_den_udledte(api):
+    _serve_config(api)
+    row = api.get("/api/system/time").json()["plcs"][0]
+    assert row["scada_address"] == "10.1.1.2" and row["address_source"] == "derived"
+    assert api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"}).status_code == 200
+    row = api.get("/api/system/time").json()["plcs"][0]
+    assert row["scada_address"] == "192.168.140.50" and row["address_source"] == "given" and row["can_use_scada"] is True
+    res = api.post("/api/system/time/plc/plc1/use-scada", json={"persist": False}).json()
+    assert res["new"]["server"] == "192.168.140.50" and api.mock.state.ntp["server"] == "192.168.140.50"
+    plc_audit = [e for e in api.get("/api/audit?limit=30").json() if e["action"] == "plc.ntp"]
+    assert plc_audit[0]["detail"]["new"]["server"] == "192.168.140.50"
+    # tom igen: udledt som før
+    api.put("/api/system/time/scada-address", json={"address": ""})
+    assert api.get("/api/system/time").json()["plcs"][0]["address_source"] == "derived"
+    assert api.post("/api/system/time/plc/plc1/use-scada", json={"persist": False}).json()["new"]["server"] == "10.1.1.2"
+
+
+def test_den_angivne_adresse_omgaar_ikke_forudsaetningerne(api):
+    api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"})
+    r = api.post("/api/system/time/plc/plc1/use-scada", json={})      # SCADA tilbyder ikke tid
+    assert r.status_code == 409 and "tilbyder ikke tid" in r.json()["error"] and api.mock.state.ntp["server"] == "pool.ntp.org"
+
+
+def test_angivet_adresse_omgaar_ikke_de_tilladte_net(api, monkeypatch):
+    _serve_config(api)
+    api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"})
+    monkeypatch.setattr(timesync, "local_address_for", lambda host, port: ("192.168.9.2", "192.168.9.20"))
+    r = api.post("/api/system/time/plc/plc1/use-scada", json={})
+    assert r.status_code == 409 and "192.168.9.20" in r.json()["error"] and api.mock.state.ntp["server"] == "pool.ntp.org"
+    monkeypatch.setattr(timesync, "local_address_for", lambda host, port: ("10.1.1.2", "10.1.1.34"))
+    r = api.post("/api/system/time/plcs/use-scada", json={})             # samlet kørsel bruger også den angivne adresse
+    assert r.status_code == 200, r.text
+    assert api.mock.state.ntp["server"] == "192.168.140.50"
+
+
+def test_ip_i_uventet_talform_afvises_som_vaertsnavn():
+    for bad in ["0x7f000001", "0x7f.0.0.1", "127.1", "a.0x1", "ntp.123", "0x7f.0x1"]:
+        with pytest.raises(ServiceError):
+            timesync.validate_scada_address(bad)
+        with pytest.raises(ServiceError):
+            timesync.validate_servers([bad])
+    assert timesync.validate_scada_address("ntp1.anlaeg.dk") == "ntp1.anlaeg.dk"
+    assert timesync.validate_servers(["0xff.example.dk"]) == ["0xff.example.dk"]   # kun et numerisk/hex SIDSTE label afvises
+
+
+def test_uaendret_adresse_giver_ingen_ny_audit(api):
+    api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"})
+    api.put("/api/system/time/scada-address", json={"address": "192.168.140.50"})
+    audited = [e for e in api.get("/api/audit?limit=20").json() if e["action"] == "system.config.time.scada_address"]
+    assert len(audited) == 1
+    assert api.put("/api/system/time/scada-address", json={"address": "x" * 300}).status_code == 422
+
+
+def test_ugyldig_gemt_scada_adresse_ignoreres(api):
+    sysconfig.save_section(api.svc.data_dir, "time_scada_address", {"address": "127.0.0.1"})
+    assert api.svc.scada_address() == ""
