@@ -2,6 +2,11 @@
 
 ---
 
+## v6.48.0 — 2026-12-04 — Rapporter og hurtigere flowberegning
+
+- **Ny side: Drift › Rapporter.** Driftstid for pumper og motorer (driftstimer, antal starter, længste og korteste kørsel) og drift for målinger (min, max, gennemsnit og antal alarmer) pr. dag, uge eller måned. Kan hentes som CSV og udskrives.
+- Flowberegningen er hurtigere på store tegninger, og en meget stor tegning kan ikke længere bremse serveren (v6.47.0).
+
 ## v6.46.0 — 2026-12-04 — Lang trend-historik
 
 - **Trend-historik ældre end opbevaringen** (standard 30 dage) rulles nu op til 10-minuts- og timeværdier med min og max, så toppe stadig ses i års-grafer (vist som et bånd på Trends). Standard: 10-minuts-værdier i 1 år og timeværdier i 5 år — indstilleligt under **System › Konfiguration**; en kortere opbevaring kræver bekræftelse.

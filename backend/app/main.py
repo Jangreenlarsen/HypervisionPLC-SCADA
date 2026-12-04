@@ -26,6 +26,7 @@ from .api.auth import router as auth_router
 from .api.backup import router as backup_router
 from .api.tls import router as tls_router
 from .api.energy import router as energy_router
+from .api.reports import router as reports_router
 from .api.health import router as health_router
 from .api.integration import admin_router as integration_admin_router, router as integration_router
 from .api.notifications import router as notifications_router
@@ -85,6 +86,7 @@ from .services.symbol_runtime import SymbolRuntime
 from .services.symbol_operate import SymbolOperateService
 from .aio import wait_for
 from .services.schedules import ScheduleService
+from .services.reports import ReportService
 from .services.trends import TrendRecorder
 from .services.live_cache import LiveCache
 from .services.health import HealthService, check_db_integrity
@@ -248,6 +250,8 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
                                                            instance=socket.gethostname())
         app.state.alarm_service.listeners.append(app.state.integration_service.on_alarm_event)   # SSE: alarmhændelser
         app.state.backup_service.trend_db = trend_db
+        # Drifts- og driftstidsrapporter (NY-6): kun læsning fra trend-historikken og alarmhistorikken
+        app.state.report_service = ReportService(trend_db, app.state.tag_service, app.state.alarm_service, app.state.scope_service)
         # Hjælperens læse-værktøjer (kun læsning, med brugerens rettigheder) og manual-søgning
         app.state.assistant.tools = AssistTools(
             alarms=app.state.alarm_service, tags=app.state.tag_service, cache=manager.cache, trend_db=trend_db,
@@ -385,6 +389,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
     app.include_router(alarms_router)
     app.include_router(trends_router)
     app.include_router(energy_router)
+    app.include_router(reports_router)
     app.include_router(schedules_router)
     app.include_router(health_router)
     app.include_router(integration_router)

@@ -5,10 +5,10 @@ const ids = (role: Parameters<typeof navFor>[0]) => navFor(role).map((g) => `${g
 
 describe('hovedmenuen', () => {
   it('viser kun grupper og sider rollen må se', () => {
-    expect(ids('viewer')).toEqual(['drift:overview,alarms,trends,energy', 'setup:drawings,tags']);
+    expect(ids('viewer')).toEqual(['drift:overview,alarms,trends,energy,reports', 'setup:drawings,tags']);
     expect(ids('operator')).toEqual(ids('viewer'));
     expect(ids('engineer')).toEqual([
-      'drift:overview,alarms,trends,energy', 'setup:drawings,draw,editor,tags,schedules,plcs,symbols,symboltest,simulator', 'system:status,audit']);
+      'drift:overview,alarms,trends,energy,reports', 'setup:drawings,draw,editor,tags,schedules,plcs,symbols,symboltest,simulator', 'system:status,audit']);
     expect(ids('admin').at(-1)).toBe('system:status,audit,users,backup,update,notifications,integration,certificates,config,assist');
     expect(ids(undefined)).toEqual([]);
   });

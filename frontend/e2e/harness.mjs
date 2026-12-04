@@ -110,7 +110,8 @@ function sweepStale() {
   }
 }
 
-export async function startEnv() {
+/** `prepare({ dataDir, python, backend })`: valgfri hook, der køres, før backend'en startes (fx for at lægge historik i trends.db). */
+export async function startEnv({ prepare } = {}) {
   sweepStale();
   if (!fs.existsSync(path.join(FRONTEND, 'dist', 'index.html'))) {
     throw new Error('frontend/dist findes ikke — kør `npm run build` først');
@@ -138,6 +139,7 @@ export async function startEnv() {
     });
     if (!w.ok) throw new Error(`kunne ikke sætte HR 5 på mock-PLC'en (${w.status})`);
 
+    if (prepare) await prepare({ dataDir: path.join(tmp, 'data'), python: pythonExe(), backend: BACKEND });
     const app = launch('app', ['-m', 'app'], {
       SCADA_DATA_DIR: path.join(tmp, 'data'), SCADA_HOST: '127.0.0.1', SCADA_PORT: String(appPort),
       SCADA_ADMIN_PASSWORD: ADMIN_PASS, SCADA_FRONTEND_DIR: path.join(FRONTEND, 'dist'),
@@ -162,7 +164,7 @@ export async function startEnv() {
     const created = await api.call('POST', '/api/drawings', { name: DRAWING_NAME, svg: SVG });
     const id = created.drawing.id;
     await api.call('PUT', `/api/drawings/${id}/bindings/niveau_txt`, { bindings: [{ tag: TAG_LEVEL, anim: 'text' }] });
-    return { base, adminUser: ADMIN_USER, adminPass: ADMIN_PASS, drawingId: id, plcPort, logs, stop };
+    return { base, adminUser: ADMIN_USER, adminPass: ADMIN_PASS, drawingId: id, plcPort, logs, stop, api };
   } catch (e) {
     const tail = Object.entries(logs).map(([k, v]) => `--- ${k} ---\n${v.join('').slice(-600)}`).join('\n');
     await stop();

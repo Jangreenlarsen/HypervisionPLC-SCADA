@@ -476,6 +476,48 @@ class TrendDatabase:
             if lowered:
                 log.info("Trend: %d tag fik sene rå punkter før vandmærket — rulles op igen", lowered)
 
+    def _rollup_segments(self, con: sqlite3.Connection, tid: int, start: float, end: float,
+                         step: float) -> tuple[float, list[tuple[str, float, list[tuple[Any, ...]]]]]:
+        """Hvilke rollup-rækker der dækker den del af [start, end], hvor de rå punkter er slettet (delt af `series_ex` og `history`).
+        → (raw_from, [(kilde, rækkebredde, rækker)] ældste først). `raw_from` = hvorfra de rå punkter er komplette (= start, hvis
+        intet er slettet). Kald på en forbindelse fra `_session`."""
+        segs: list[tuple[str, float, list[tuple[Any, ...]]]] = []
+        raw_from = start
+        # Rå punkter er komplette fra `raw_from` (oprydningen har slettet alt ældre, efter det blev rullet op). Dækker de starten
+        # (eller er intet slettet endnu), bruges kun rå — som før. Ellers bruges rollup for tiden før det højeste vandmærke og
+        # rå derfra. Grænsen er ALDRIG "den ældste rå måling": et enkelt gammelt punkt (fletning, sent punkt) ville give hul.
+        st = con.execute("SELECT COALESCE(high_ts, done_ts), raw_from FROM rollup_state WHERE tag_id = ?", (tid,)).fetchone()
+        now_real = time.time()
+        # (værdier i fremtiden stammer fra et ur, der stod forkert: "intet slettet" → kun rå; højeste vandmærke klemmes til nu)
+        if st is not None and st[1] is not None and st[1] <= now_real and start < st[1] and min(st[0], now_real) > start:
+            high = min(float(st[0]), now_real)
+            stop = min(high, end)
+            raw_from = stop
+            partial_end = end < high             # perioden slutter midt i det rullede: sidste række må stikke lidt ud over `end`
+            plan: list[tuple[str, float, float, float]] = []   # (tabel, bredde, fra, til)
+            o10 = con.execute("SELECT ts FROM rollup_10m WHERE tag_id = ? ORDER BY ts LIMIT 1", (tid,)).fetchone()
+            if step < HOUR_STEP_S and o10 is not None:
+                # skel mellem timerækker og 10-minuts-rækker: hele timen over den ældste 10-minuts-række (ellers hul/overlap)
+                bnd = ceil_hour(float(o10[0]))
+                if start < min(bnd, stop):
+                    plan.append(("rollup_1h", 3600.0, start, min(bnd, stop)))
+                if max(start, bnd) < stop:
+                    plan.append(("rollup_10m", BUCKET_S, max(start, bnd), stop))
+            else:
+                plan.append(("rollup_1h", 3600.0, start, stop))
+            for table, width, a, b in plan:
+                if partial_end and b == stop:
+                    cond = "ts < ?"                         # sidste række i perioden: hele rækken, også hvis den når forbi `end`
+                    args: tuple[Any, ...] = (tid, a, b)
+                else:
+                    cond = "ts + ? <= ?"                    # ellers kun rækker helt inden for [fra, til] (ingen dobbeltvægt)
+                    args = (tid, a, width, b)
+                got = con.execute(f"SELECT ts, dur, vavg, vmin, vmax, vlast FROM {table} "
+                                  f"WHERE tag_id = ? AND ts >= ? AND {cond} ORDER BY ts", args).fetchall()
+                if got:
+                    segs.append((table.split("_")[1], width, got))
+        return raw_from, segs
+
     def series(self, name: str, start: float, end: float, step: float, max_hold: float = MAX_HOLD_S,
                counter: bool = False) -> list[list[Any]]:
         """Nedsamplet serie (se `series_ex`) — kun punkterne."""
@@ -498,42 +540,8 @@ class TrendDatabase:
         tid = self._ids.get(name)   # (kun opslag i _ids — ingen lås nødvendig)
         if tid is None:
             return [], []
-        segs: list[tuple[str, float, list[tuple[Any, ...]]]] = []   # (kilde, rækkebredde, rækker) — ældste først
-        raw_from = start
         with self._session() as con:
-            # Rå punkter er komplette fra `raw_from` (oprydningen har slettet alt ældre, efter det blev rullet op). Dækker de starten
-            # (eller er intet slettet endnu), bruges kun rå — som før. Ellers bruges rollup for tiden før det højeste vandmærke og
-            # rå derfra. Grænsen er ALDRIG "den ældste rå måling": et enkelt gammelt punkt (fletning, sent punkt) ville give hul.
-            st = con.execute("SELECT COALESCE(high_ts, done_ts), raw_from FROM rollup_state WHERE tag_id = ?", (tid,)).fetchone()
-            now_real = time.time()
-            # (værdier i fremtiden stammer fra et ur, der stod forkert: "intet slettet" → kun rå; højeste vandmærke klemmes til nu)
-            if st is not None and st[1] is not None and st[1] <= now_real and start < st[1] and min(st[0], now_real) > start:
-                high = min(float(st[0]), now_real)
-                stop = min(high, end)
-                raw_from = stop
-                partial_end = end < high             # perioden slutter midt i det rullede: sidste række må stikke lidt ud over `end`
-                plan: list[tuple[str, float, float, float]] = []   # (tabel, bredde, fra, til)
-                o10 = con.execute("SELECT ts FROM rollup_10m WHERE tag_id = ? ORDER BY ts LIMIT 1", (tid,)).fetchone()
-                if step < HOUR_STEP_S and o10 is not None:
-                    # skel mellem timerækker og 10-minuts-rækker: hele timen over den ældste 10-minuts-række (ellers hul/overlap)
-                    bnd = ceil_hour(float(o10[0]))
-                    if start < min(bnd, stop):
-                        plan.append(("rollup_1h", 3600.0, start, min(bnd, stop)))
-                    if max(start, bnd) < stop:
-                        plan.append(("rollup_10m", BUCKET_S, max(start, bnd), stop))
-                else:
-                    plan.append(("rollup_1h", 3600.0, start, stop))
-                for table, width, a, b in plan:
-                    if partial_end and b == stop:
-                        cond = "ts < ?"                         # sidste række i perioden: hele rækken, også hvis den når forbi `end`
-                        args: tuple[Any, ...] = (tid, a, b)
-                    else:
-                        cond = "ts + ? <= ?"                    # ellers kun rækker helt inden for [fra, til] (ingen dobbeltvægt)
-                        args = (tid, a, width, b)
-                    got = con.execute(f"SELECT ts, dur, vavg, vmin, vmax, vlast FROM {table} "
-                                      f"WHERE tag_id = ? AND ts >= ? AND {cond} ORDER BY ts", args).fetchall()
-                    if got:
-                        segs.append((table.split("_")[1], width, got))
+            raw_from, segs = self._rollup_segments(con, tid, start, end, step)
             before = con.execute(
                 "SELECT ts, value FROM samples WHERE tag_id = ? AND ts < ? ORDER BY ts DESC LIMIT 1",
                 (tid, raw_from)).fetchone()
@@ -643,6 +651,26 @@ class TrendDatabase:
         if rows or (before is not None and raw_from <= start):
             sources.append("raw")
         return out, sources
+
+    def history(self, name: str, start: float, end: float, *, fine: bool, max_rows: int) -> dict[str, Any]:
+        """Historikken for rapporter (NY-6): samme kildevalg som `series_ex`, men uden nedsampling til spand, så kalderen selv kan
+        regne på kalenderperioder (dage, uger, måneder i dansk tid). Rå punkter hvor de findes; før `raw_from` rollup-rækker
+        (`fine`: 10-minuts-rækker hvor de findes, ellers timerækker; ikke `fine`: kun timerækker — færrest rækker, og min/max og
+        tidsvægtet gennemsnit kan slås sammen uden tab).
+        → {"raw_from", "before": (ts, værdi) | None, "rows": [(ts, værdi)], "rollup": [(kilde, bredde, [(ts, dur, avg, min, max, last)])],
+        "truncated": bool}. `truncated`: der fandtes flere end `max_rows` rå punkter i perioden (resten er udeladt)."""
+        tid = self._ids.get(name)
+        if tid is None:
+            return {"raw_from": start, "before": None, "rows": [], "rollup": [], "truncated": False}
+        with self._session() as con:
+            raw_from, segs = self._rollup_segments(con, tid, start, end, BUCKET_S if fine else HOUR_STEP_S)
+            before = con.execute("SELECT ts, value FROM samples WHERE tag_id = ? AND ts < ? ORDER BY ts DESC LIMIT 1",
+                                 (tid, raw_from)).fetchone()
+            rows = con.execute("SELECT ts, value FROM samples WHERE tag_id = ? AND ts >= ? AND ts <= ? ORDER BY ts LIMIT ?",
+                               (tid, raw_from, end, max_rows + 1)).fetchall()
+        truncated = len(rows) > max_rows
+        return {"raw_from": raw_from, "before": (before[0], before[1]) if before else None,
+                "rows": rows[:max_rows] if truncated else rows, "rollup": segs, "truncated": truncated}
 
     def raw(self, names: list[str], start: float, end: float, limit: int) -> Iterator[tuple[str, float, float | None]]:
         known = self._ids

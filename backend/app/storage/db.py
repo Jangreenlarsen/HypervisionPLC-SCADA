@@ -2008,6 +2008,16 @@ class Database:
                          "message": r["message"], "count": int(r["n"]), "last_ts": r["last_ts"]} for r in top],
                 "top_days": top_days}
 
+    def alarm_raise_times(self, tags: list[str], ts_from: float, ts_to: float, limit: int) -> list[tuple[str, float]]:
+        """Tidspunkter for `raise`-hændelser på de angivne tags i [ts_from, ts_to], ældste først (til driftsrapporten, NY-6).
+        Højst `limit` + 1 rækker, så kalderen kan se, om grænsen blev ramt. Læseforbindelsen (PERF-2); afgøres på `ts`-indekset."""
+        if not tags:
+            return []
+        rows = self._query_ro(
+            f"SELECT tag, ts FROM alarm_events WHERE event = 'raise' AND ts >= ? AND ts <= ? AND tag IN ({','.join('?' * len(tags))}) "
+            "ORDER BY ts LIMIT ?", (ts_from, ts_to, *tags, limit + 1))
+        return [(r["tag"], float(r["ts"])) for r in rows]
+
     # ------------------------------------------------- adgang pr. tegning
 
     def users_with_drawing(self, drawing_id: str) -> list[str]:

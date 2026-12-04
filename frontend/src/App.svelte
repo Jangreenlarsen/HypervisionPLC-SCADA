@@ -393,6 +393,8 @@
     <Lazy load={() => import('./pages/Schedules.svelte')} />
   {:else if page === 'energy'}
     <Lazy load={() => import('./pages/Energy.svelte')} {canEdit} />
+  {:else if page === 'reports'}
+    <Lazy load={() => import('./pages/Reports.svelte')} />
   {:else if page === 'trends'}
     <Lazy load={() => import('./pages/Trends.svelte')} {canEdit} {route} />
   {:else if page === 'alarms'}

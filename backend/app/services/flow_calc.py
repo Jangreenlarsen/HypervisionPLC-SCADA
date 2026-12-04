@@ -35,6 +35,7 @@ det, så beregningen passer med målingen.
 
 from __future__ import annotations
 
+import heapq
 import logging
 import math
 import time
@@ -240,9 +241,20 @@ def parse_topology(svg: str, pieces: frozenset[str] | None = None) -> Topology:
 
 # ------------------------------------------------------------------ lineær løsning
 
-def solve(n: int, edges: list[tuple[int, int, float]], inject: dict[int, float], ground: int) -> list[float]:
+class FlowBudgetExceeded(Exception):
+    """Beregningen oversteg sin tid (PERF-5): live-beregningen afbrydes, og det sidste resultat bevares."""
+
+
+def _check(deadline: float | None) -> None:
+    if deadline is not None and time.perf_counter() > deadline:
+        raise FlowBudgetExceeded
+
+
+def solve(n: int, edges: list[tuple[int, int, float]], inject: dict[int, float], ground: int,
+          deadline: float | None = None) -> list[float]:
     """Potentialer for et net med ledningsevner `edges` (u, v, g) og indsprøjtet strøm `inject` (summen 0). `ground` = 0.
-    Sparsom Gauss-elimination, laveste grad først. Knuder uden forbindelse til `ground` får 0."""
+    Sparsom Gauss-elimination, laveste grad først. Knuder uden forbindelse til `ground` får 0. `deadline` (perf_counter): rejser
+    FlowBudgetExceeded, hvis eliminationen tager længere (kun live; preview og tests har ingen)."""
     rows: dict[int, dict[int, float]] = {}
     for u, v, g in edges:
         if u == v or g <= 0:
@@ -265,10 +277,19 @@ def solve(n: int, edges: list[tuple[int, int, float]], inject: dict[int, float],
     order: list[int] = []
     pivots: dict[int, dict[int, float]] = {}
     rhs: dict[int, float] = {}
-    alive = set(A)
-    while alive:
-        k = min(alive, key=lambda i: (len(A[i]), i))
-        alive.discard(k)
+    # Pivotvalget (PERF-5): laveste grad først, ved lighed laveste knudenummer — det samme valg som den tidligere lineære søgning
+    # (min over (grad, nr)), men med en heap med dovn sletning: hver rækkes grad skubbes på heapen, når den ændres, og en post,
+    # hvis grad ikke længere passer (eller hvis knuden er fjernet), springes over. Rækkefølgen, og dermed tallene, er uændret.
+    heap = [(len(r), i) for i, r in A.items()]
+    heapq.heapify(heap)
+    steps = 0
+    while heap:
+        deg, k = heapq.heappop(heap)
+        if k not in A or len(A[k]) != deg:
+            continue
+        steps += 1
+        if deadline is not None and steps % 16 == 0:
+            _check(deadline)
         row = A.pop(k)
         piv = row.get(k, 0.0)
         if abs(piv) < EPS:
@@ -277,6 +298,7 @@ def solve(n: int, edges: list[tuple[int, int, float]], inject: dict[int, float],
             for j in row:
                 if j in A:
                     A[j].pop(k, None)
+                    heapq.heappush(heap, (len(A[j]), j))
             continue
         bk = b.pop(k)
         for j, _ajk in list(row.items()):
@@ -291,6 +313,7 @@ def solve(n: int, edges: list[tuple[int, int, float]], inject: dict[int, float],
                 A[j][m] = A[j].get(m, 0.0) - f * akm
             A[j].pop(k, None)
             b[j] -= f * bk
+            heapq.heappush(heap, (len(A[j]), j))
         pivots[k], rhs[k] = row, bk
         order.append(k)
     V = [0.0] * n
@@ -465,12 +488,13 @@ def build(topo: Topology, defs: dict[str, dict[str, Any]], configs: dict[str, di
     return len(ids), edges, pumps, notes
 
 
-def _currents(n: int, edges: list[Edge], pump: Pump) -> list[float] | None:
+def _currents(n: int, edges: list[Edge], pump: Pump, deadline: float | None = None) -> list[float] | None:
     """Strømmen (l/min) i hver kant for én pumpe med `q` = 1, efter at envejs-veje mod strømmen er lukket. None = ingen vej."""
     live = list(range(len(edges)))
     for _ in range(MAX_PASSES):
+        _check(deadline)
         es = [(edges[i].u, edges[i].v, edges[i].g) for i in live]
-        V = solve(n, es, {pump.out_v: 1.0, pump.in_v: -1.0}, pump.in_v)
+        V = solve(n, es, {pump.out_v: 1.0, pump.in_v: -1.0}, pump.in_v, deadline)
         if abs(V[pump.out_v]) < EPS:
             return None
         cur = {i: g * (V[edges[i].u] - V[edges[i].v]) for i, (_, _, g) in zip(live, es)}
@@ -544,8 +568,10 @@ def type_pumps(topo: Topology, defs: dict[str, dict[str, Any]], configs: dict[st
 
 def compute(topo: Topology, defs: dict[str, dict[str, Any]], configs: dict[str, dict[str, Any]],
             positions: dict[str, int | None], read: Callable[[str], Any],
-            ports_out: dict[str, dict[str, float]] | None = None) -> tuple[dict[str, float], list[str], dict[str, Any]]:
-    """→ ({element: flow l/min}, beskeder, statistik). `ports_out` fyldes med rørstykkernes flow pr. punkt (ind +, ud −)."""
+            ports_out: dict[str, dict[str, float]] | None = None,
+            deadline: float | None = None) -> tuple[dict[str, float], list[str], dict[str, Any]]:
+    """→ ({element: flow l/min}, beskeder, statistik). `ports_out` fyldes med rørstykkernes flow pr. punkt (ind +, ud −).
+    `deadline` (perf_counter, kun live): rejser FlowBudgetExceeded, hvis beregningen ikke er færdig til da."""
     configs = type_pumps(topo, defs, configs, positions)
     n, edges, pumps, notes = build(topo, defs, configs, positions, read)
     for sym_id in list(dict.fromkeys(s for s, _k, _p in topo.stale))[:3]:
@@ -557,13 +583,13 @@ def compute(topo: Topology, defs: dict[str, dict[str, Any]], configs: dict[str, 
     pumped = 0
     runs: list[tuple[Pump, list[float], float]] = []
     for p in pumps:
-        unit = _currents(n, edges, p)
+        unit = _currents(n, edges, p, deadline)
         if unit is None:
             notes.append(f"Pumpen '{topo.elements[p.el].name or p.el}' har ingen åben vej rundt fra UD til IND")
             flows[p.el] = flows.get(p.el, 0.0)
             continue
         # restriktionsfaktor: nettets modstand med restriktionerne mod den samme vej helt åben (1.0 = ingen begrænsning)
-        ref = _currents(n, [Edge(e.u, e.v, e.el, e.g_open or e.g, e.oneway, e.sign) for e in edges], p)
+        ref = _currents(n, [Edge(e.u, e.v, e.el, e.g_open or e.g, e.oneway, e.sign) for e in edges], p, deadline)
         factor = 1.0 if ref is None or unit[-1] <= EPS else max(0.0, min(1.0, ref[-1] / unit[-1]))
         runs.append((p, unit, p.q * factor))
     # flowmålere (v6.3.0): de pumper, der giver flow gennem måleren, skaleres, så beregningen passer med målingen. Gennem måleren
@@ -684,6 +710,13 @@ def preview(svg: str, defs: dict[str, dict[str, Any]], configs: dict[str, dict[s
 
 # ------------------------------------------------------------------ motoren (kaldes af symbol-runtimen)
 
+# PERF-5: grænser for live-beregningen (preview har sine egne ovenfor). En tegning over grænsen beregnes ikke, og en beregning, der
+# overskrider tiden, afbrydes; i begge tilfælde bevares det sidste resultat, og der logges/tælles én gang (ikke pr. runde).
+MAX_LIVE_ELEMENTS = MAX_PREVIEW_ELEMENTS   # forbundne elementer (med mindst ét forbundet punkt) pr. tegning
+MAX_LIVE_PUMPS = MAX_PREVIEW_PUMPS
+LIVE_BUDGET_S = 2.0        # højst så længe må én tegnings beregning vare
+LIVE_COOLDOWN_S = 60.0     # efter en overskridelse: ingen ny beregning af tegningen i så længe (ellers brænder en tråd for evigt)
+
 class FlowEngine:
     """Holder topologien pr. tegning og udgiver flowet som live-værdier. Regner kun igen, når et input er ændret."""
 
@@ -697,7 +730,14 @@ class FlowEngine:
         self._published_levels: dict[str, dict[str, float | None]] = {}   # flow-niveauerne (flowlvl:…, v6.4.0)
         self._quality: dict[str, str] = {}
         self.notes: dict[str, list[str]] = {}
-        self.stats: dict[str, Any] = {"runs": 0, "last_ms": 0.0, "errors": 0, "drawings": 0, "unbound": []}
+        self.stats: dict[str, Any] = {"runs": 0, "last_ms": 0.0, "errors": 0, "drawings": 0, "unbound": [],
+                                      "over_limit": 0, "over_budget": 0, "max_ms": 0.0}
+        self.clock: Callable[[], float] = time.monotonic       # (tests kan skubbe uret)
+        self.budget_s = LIVE_BUDGET_S
+        self.cooldown_s = LIVE_COOLDOWN_S
+        self._cooldown: dict[str, float] = {}                  # tegning → tidspunkt, den må beregnes igen (efter overskridelse)
+        self._linked: dict[str, int] = {}                      # tegning → antal forbundne elementer (fra reload)
+        self.limited: dict[str, str] = {}                      # tegning → hvorfor den ikke (længere) beregnes live (til Status)
 
     def reload(self, svgs: dict[str, str], custom_defs: dict[str, dict[str, Any]] | None) -> None:
         self.defs = merged(custom_defs)
@@ -714,14 +754,28 @@ class FlowEngine:
                 unbound.append(did)
         gone = [d for d in self.topos if d not in topos]
         self.topos = topos
+        self._linked = {d: sum(1 for e in t.elements.values() if e.keys) for d, t in topos.items()}
         self._last_inputs.clear()
+        self._cooldown.clear()              # en ny opsætning/tegning får lov at prøve igen (og en ny advarsel, hvis den stadig er for stor)
+        self.limited.clear()
         self.stats["unbound"] = unbound
         self.stats["drawings"] = len(topos)
         for d in gone:
             self._clear(d)
 
+    def _limit(self, did: str, why: str, counter: str) -> None:
+        """Tegningen beregnes ikke live (over en grænse): ÉN advarsel i loggen og én tæller pr. overskridelse — ikke pr. runde. Det
+        sidste resultat bliver stående; beskeden vises på Status/forbindelsesgrupper som en note."""
+        if self.limited.get(did) != why:
+            self.limited[did] = why
+            self.stats[counter] += 1
+            log.warning("Flow (%s): %s — det sidste resultat bevares", did, why)
+        self.notes[did] = [why]
+
     def _clear(self, did: str) -> None:
         self._quality.pop(did, None)
+        self._cooldown.pop(did, None)
+        self.limited.pop(did, None)
         old = self._published.pop(did, {})
         old_p = self._published_ports.pop(did, {})
         old_l = self._published_levels.pop(did, {})
@@ -750,6 +804,10 @@ class FlowEngine:
             grouped.setdefault(d, {})[e] = c
         for did, topo in self.topos.items():
             configs = grouped.get(did, {})
+            if (until := self._cooldown.get(did)) is not None:
+                if self.clock() < until:
+                    continue                         # en for tung beregning hviler (LIVE_COOLDOWN_S); inputtene huskes ikke
+                del self._cooldown[did]
             # (v6.4.0) en flowmåler med baseline giver et flow-niveau, også uden en pumpe på tegningen
             by_type = [e.id for e in topo.elements.values() if e.kind == "symbol" and kind_of(self.defs, e.type) == "pump"
                        and not (configs.get(e.id) or {}).get("flow")
@@ -758,6 +816,12 @@ class FlowEngine:
                                        for c in configs.values()):
                 if self._published.get(did) or self._published_levels.get(did):
                     self._clear(did)
+                continue
+            linked = self._linked.get(did, 0)
+            n_pumps = len(by_type) + sum(1 for c in configs.values() if (c.get("flow") or {}).get("pump"))
+            if linked > MAX_LIVE_ELEMENTS or n_pumps > MAX_LIVE_PUMPS:
+                self._limit(did, f"Tegningen har {linked} forbundne elementer og {n_pumps} pumper — over grænsen for live-flowberegning "
+                                 f"({MAX_LIVE_ELEMENTS} elementer, {MAX_LIVE_PUMPS} pumper)", "over_limit")
                 continue
             positions = {e: getattr(states.get((did, e)), "pos", None) for e in configs}
             fl_inputs = tuple(sorted(
@@ -789,13 +853,22 @@ class FlowEngine:
         t0 = time.perf_counter()
         ports: dict[str, dict[str, float]] = {}
         try:
-            res = (*compute(topo, defs, configs, positions, values.get, ports), ports, flow_levels(configs, values.get))
+            res = (*compute(topo, defs, configs, positions, values.get, ports, t0 + self.budget_s), ports,
+                   flow_levels(configs, values.get))
+        except FlowBudgetExceeded:
+            self._last_inputs.pop(did, None)          # prøv igen efter hviletiden, med de input, der så gælder
+            self._cooldown[did] = self.clock() + self.cooldown_s
+            self._limit(did, f"Beregningen tog over {self.budget_s:g} s og er afbrudt — tegningen er for stor eller for tæt "
+                             f"forbundet til live-flow (prøver igen om {self.cooldown_s:g} s)", "over_budget")
+            return None
         except Exception:
             self.stats["errors"] += 1
             self._last_inputs.pop(did, None)          # prøv igen ved næste ændring
             log.exception("Flow: beregningen fejlede for tegningen %s", did)
             return None
-        self.stats["last_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        self.stats["last_ms"] = ms = round((time.perf_counter() - t0) * 1000, 1)
+        self.stats["max_ms"] = max(self.stats["max_ms"], ms)
+        self.limited.pop(did, None)               # en beregning, der lykkes, hæver advarslen (en ny overskridelse advarer igen)
         return res
 
     def publish(self, did: str, job: Any, res: Any, now: float) -> None:
@@ -842,6 +915,7 @@ class FlowEngine:
         per = {k[2:]: v for k, v in self.stats.items() if k.startswith("d:")}
         return {"runs": self.stats["runs"], "last_ms": self.stats["last_ms"], "errors": self.stats["errors"],
                 "drawings": self.stats["drawings"], "unbound": self.stats["unbound"], "per_drawing": per,
-                "previews": self.stats.get("previews", 0),
+                "previews": self.stats.get("previews", 0), "max_ms": self.stats["max_ms"],
+                "over_limit": self.stats["over_limit"], "over_budget": self.stats["over_budget"], "limited": dict(self.limited),
                 "notes": {d: n for d, n in self.notes.items() if n},
                 "flowing": sum(1 for d in self._published.values() for v in d.values() if v)}

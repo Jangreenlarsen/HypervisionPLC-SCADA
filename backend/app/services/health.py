@@ -330,6 +330,8 @@ def assess(d: dict[str, Any]) -> dict[str, Any]:
     if (proc.get("oom_kills") or 0) > 0:
         n = proc["oom_kills"]
         problems.append(_problem("warn", "server", f"SCADA er blevet genstartet pga. hukommelsesloftet {n} gang{'e' if n != 1 else ''}", "oom"))
+    for did, why in ((d.get("flow") or {}).get("limited") or {}).items():    # PERF-5: en tegning over flow-grænsen (vises, til den er rettet)
+        problems.append(_problem("warn", "server", f"Flowberegning, tegningen '{did}': {why}. Det sidste flow-resultat bevares", "flow_limit"))
     env = d.get("env_warnings") or []
     if env:        # DRI-9: tastefejl i miljøfilen — vises, aldrig tavst
         problems.append(_problem("warn", "server", f"Miljøfilen /etc/hypervisionplc-scada.env har {len(env)} advarsel{'er' if len(env) != 1 else ''}: "
@@ -550,6 +552,8 @@ class HealthService:
             "flow": rt.flow.status() if (rt := getattr(state, "symbol_runtime", None)) is not None and hasattr(rt, "flow") else None,
             # simulatoren (v6.5.0): antal simuleringer, sidste beregningstid, fejl
             "simulator": dict(sim.stats) if (sim := getattr(state, "simulator_service", None)) else None,
+            # rapporterne (NY-6): beregnede, afviste (loft/fejl) og afvist fordi to allerede regnede, seneste regnetid
+            "reports": rp.snapshot() if (rp := getattr(state, "report_service", None)) is not None else None,
             # opgraderingen v5.1.0 (den gamle symbolmodel fjernet): symboler, der stadig skal sættes op i guiden
             "symbol_migration": self._symbol_migration(state),
             "secrets": ss.status() if (ss := getattr(state, "secrets", None)) is not None else None,   # DRI-7

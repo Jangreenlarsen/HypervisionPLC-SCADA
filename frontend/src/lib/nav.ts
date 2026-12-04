@@ -11,6 +11,7 @@ export const NAV: NavGroup[] = [
     { id: 'alarms', label: 'Alarmer', role: 'viewer', icon: 'alarms' },
     { id: 'trends', label: 'Trends', role: 'viewer', icon: 'trends' },
     { id: 'energy', label: 'Energi', role: 'viewer', icon: 'energy' },
+    { id: 'reports', label: 'Rapporter', role: 'viewer', icon: 'reports' },
   ] },
   { id: 'setup', label: 'Opsætning', pages: [
     { id: 'drawings', label: 'Tegninger', role: 'viewer', icon: 'drawings' },
@@ -94,6 +95,7 @@ export const NAV_ICON: Record<string, string> = {
   alarms: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
   trends: '<path d="M3 20h18"/><path d="M4 16l5-6 4 3 7-8"/>',
   energy: '<path d="M13 2L5 14h6l-1 8 8-12h-6z"/>',
+  reports: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h7M9 16h7"/>',
   drawings: '<path d="M4 4h10l6 6v10H4z"/><path d="M14 4v6h6"/>',
   draw: '<path d="M4 20l4-1 11-11-3-3L5 16z"/>',
   bindings: '<circle cx="7" cy="12" r="3"/><circle cx="17" cy="12" r="3"/><path d="M10 12h4"/>',
