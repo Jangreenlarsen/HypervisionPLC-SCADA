@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.42.0 build 0502] — 2026-12-04 — Driftpanel: knapper mindst 44 px og bekræftelse på Log ud (BET-7)
+
+Panel-rollen får klassen `panel-ui` på `<body>`; under den har knapper, links-som-knapper, valglister, tekstfelter og afkrydsningsetiketter mindst 44×44 px klikflade (WCAG 2.5.5), også i dialoger. Øvrige roller uændret. Log ud fra driftpanelet kræver bekræftelse (fokus på Annullér, Esc annullerer). Målt i browser: mindste 44 px. `frontend/src/lib/panelUi.ts` (+test), `App.svelte`, `app.css`, `manual/01-kom-i-gang.md`.
+
 ## [6.41.0 build 0501] — 2026-12-04 — Hover-info på tegningens symboler (NY-14)
 
 Når musen holdes over et symbol på Overview (400 ms), vises en boks ved siden af symbolet med navn, bundne tags (værdi, enhed, kvalitet/alder), PLC-tilstand, aktive alarmer og om symbolet kan betjenes (og hvorfor ikke). Kun data Overview allerede har (scope uændret). Standard til for tekniker/admin, fra for operatør/viewer, altid fra for driftpanelet og ved berøring; valget gemmes pr. bruger i browseren. Hurtigknap i Overview (fast bredde) og afkrydsning på Alarmer. SVG-`<title>` undertrykkes mens boksen er slået til. `frontend/src/lib/{hoverInfo,hoverInfoPref,hoverPlace,hoverTitles}.ts`, `HoverInfo.svelte`, `pages/Overview.svelte`, `pages/Alarms.svelte`, `App.svelte`, `manual/02-drift.md`, `e2e/smoke.test.mjs`.
