@@ -4,6 +4,18 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.44.1 build 0505] — 2026-12-04 — Fejlrettelser: betjening, ugeprogram efter PLC-genstart, forældede eksterne områder, PIN-lås, skrivefejl
+
+- Betjening (BUGS P2): et friskt valg godtages kun mens PLC'en står i udgangspositionen, på vejen (`symbols.positions_between`) eller i valget; når valget er nået, kun selve valget.
+- Ugeprogram (BUGS P2): PLC-genstart opdages via `uptime_ms` (`PlcClient.uptime_ms`, `/api/status` hvert 10. s; monotont ur, svartid kan ikke give falsk genstart); målet genskrives, hvis værdien efter genstarten afviger fra den sidst sete FØR opstarten (monotont boot-anslag) — en bevidst overstyring bevares. `plc_restarts` på Status. Ældre firmware uden `/api/status`: som før.
+- Forældede RS485/expansion-områder kommer i `_partial` → `plc:<key>:partial` (COMM-alarm), med nådefrist efter genstart/genforbindelse og log kun ved nyt område (BUGS P2).
+- PIN-låsen bruger monotont ur i processen, vægur kun som øvre grænse ved start (BUGS P3).
+- Ugeprogrammets tilstand ryddes for programmer, der ikke findes mere (fx efter gendannelse) (BUGS P3).
+- Skrivefejl (BUGS P3): fejl før noget er sendt (login, PoolTimeout, `bindings()`-timeout) meldes 503 *intet sendt* (`PlcUnreachable.not_sent`, intern API); 32-bit via input-register, hvor kun første ord er skrevet, giver `PlcHalfWritten` → 504 *kun delvist skrevet*, audit `uncertain`/`half_written`; en puls går stadig hvileværdi-vejen og ender i stuck-alarmen.
+- CI: e2e-jobbet er nu et krav (`continue-on-error` fjernet).
+
+Reviewer: tre runder (opus/high), godkendt. Filer: `backend/app/plc/{client,errors}.py`, `backend/app/services/{manager,operate,plc_runtime,schedules,symbol_operate,symbol_runtime,symbols,timesync}.py`, `backend/mock_plc/app.py`, tests (`test_plc_restart_detect.py` ny), `.github/workflows/ci.yml`, `BUGS.md`.
+
 ## [6.44.0 build 0504] — 2026-12-04 — Sårbarhedsscanning, SBOM og licenstjek i CI (SIK-13)
 
 Nyt CI-job `security`: `pip-audit` mod `requirements.lock` (enhver kendt sårbarhed fejler; begrundede undtagelser med udløbsdato i `.github/security/pip-audit-ignore.txt`, udløbet undtagelse fejler), `npm audit --omit=dev --audit-level=high` (fuld audit kun som advarsel), CycloneDX-SBOM for Python og npm (artefakt, og på GitHub-udgivelsen) og licenstjek mod AGPL-kompatibel allowlist (`deploy/check_licenses.py`, undtagelser i `.github/security/license-exceptions.txt`). Værktøjer kun i CI, pinnet: pip-audit 2.10.1, cyclonedx-bom 8.0.1, @cyclonedx/cyclonedx-npm 7.0.1. Fund: paramiko 3.5.1 PYSEC-2026-2858 undtaget til 2027-01-31 (opgradering registreret). `.github/workflows/{ci,release}.yml`, `.github/security/`, `deploy/{check_licenses,pip_audit_ignores}.py`, `backend/tests/test_security_ci.py`, `docs/SIKKERHED_CI.md`.

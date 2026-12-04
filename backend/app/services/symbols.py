@@ -583,6 +583,23 @@ def targets(cfg: dict[str, Any], k: int) -> dict[str, float]:
     return out
 
 
+def positions_between(cfg: dict[str, Any], origin: int | None, target: int) -> set[int]:
+    """Positionerne på vejen fra `origin` til `target`: dem hvor hvert signal har enten udgangspositionens eller målets værdi
+    (et binært symbol skrives bit for bit, så PLC'en kan passere mellemkoder). Altid med `origin` og `target`. Ukendt
+    udgangsposition → kun målet. Signaler, en position ikke rører, giver ingen begrænsning."""
+    if origin is None:
+        return {target}
+    a, b = targets(cfg, origin), targets(cfg, target)
+    allowed = {sid: [v for v in (a.get(sid), b.get(sid)) if v is not None] for sid in {*a, *b}}
+    out = {origin, target}
+    for j in range(len(cfg.get("positions", []))):
+        t = targets(cfg, j)
+        if all(sid not in t or any(math.isclose(float(t[sid]), float(v), abs_tol=1e-9) for v in vals)
+               for sid, vals in allowed.items() if vals):
+            out.add(j)
+    return out
+
+
 def write_plan(cfg: dict[str, Any], k: int, current: Callable[[str], Any] | None = None) -> list[dict[str, Any]]:
     """Skriveplanen for et skift til position k (prototypens `plannedWrites`):
     - sat-signaler springes over hvis kommando-tagget allerede har værdien (`current(tag)`; None = ukendt → skriv);

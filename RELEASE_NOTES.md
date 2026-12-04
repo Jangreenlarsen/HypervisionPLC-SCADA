@@ -2,6 +2,13 @@
 
 ---
 
+## v6.44.1 — 2026-12-04 — Sikrere betjening og ugeprogram
+
+- **Ugeprogrammet opdager nu en PLC-genstart** (også uden afbrudt forbindelse) og skriver målet igen. En værdi, du selv har overstyret, bevares.
+- **En død RS485-slave eller et udvidelsesmodul, der ikke svarer, giver nu en kommunikationsalarm** i alarmlisten.
+- Fejlbeskeder ved skrivning er mere præcise: *intet sendt*, når intet nåede PLC'en, og *kun delvist skrevet*, når et 32-bit-tal kun nåede halvt frem.
+- Betjening af symboler afviser en position, PLC'en selv har forladt.
+
 ## v6.43.0 — 2026-12-04 — Tid: adresse til PLC'erne
 
 - Står SCADA bag NAT eller en proxy, kan du nu under **System › Konfiguration › Tid** angive den adresse, PLC'erne skal bruge som tidsserver. *Brug SCADA som tidsserver* bruger den i stedet for den adresse, SCADA selv udleder.

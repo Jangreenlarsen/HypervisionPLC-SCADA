@@ -186,12 +186,11 @@ jobs:
           retention-days: 30
 
   # QA-3: røgtest i en rigtig browser (login, Overview, Alarmer, Trends, log ud) mod backend + mock-PLC + bygget frontend.
-  # Informativ (continue-on-error), til den har kørt stabilt i CI; så fjernes linjen, og jobbet bliver en del af kravene.
+  # Krav (grøn i CI fra v6.44.0; continue-on-error fjernet i v6.44.1).
   e2e:
     name: E2E-røgtest (Playwright)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

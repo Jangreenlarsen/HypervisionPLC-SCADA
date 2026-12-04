@@ -257,3 +257,66 @@ def test_unconfirmed_external_write_value_is_not_reported_as_written(tmp_path):
     with pytest.raises(ServiceError) as ei:
         asyncio.run(svc.write_value("Ventil", 1))
     assert ei.value.status == 504 and "bekræftede ikke" in ei.value.message
+
+
+# ------------------------------------------------------------------------------------------------ fejl FØR noget er sendt
+def test_unsent_error_means_nothing_was_written_and_is_503_error(tmp_path):
+    """Login-timeout / ingen ledig forbindelse: kaldet nåede aldrig ud — 503 og audit `error`, ikke `uncertain`."""
+    svc, client, db = _svc(tmp_path)
+
+    async def boom(addr, value, urgent=False):
+        raise PlcUnreachable("Login: svar udeblev (test)", unsent=True)
+    client.write_coil = boom
+    with pytest.raises(ServiceError) as ei:
+        asyncio.run(svc.write(ACTOR, "1.2.3.4", "Motor", True))
+    assert ei.value.status == 503 and "kan være udført" not in ei.value.message
+    assert _rows(db)[0]["result"] == "error"
+    assert client.coil is False
+
+
+def test_client_login_timeout_and_pool_timeout_are_marked_unsent_but_a_write_read_timeout_is_not():
+    import httpx
+    from app.plc.client import PlcClient
+
+    def run(handler, call):
+        async def go():
+            c = PlcClient("http://plc", "u", "p", transport=httpx.MockTransport(handler))
+            try:
+                await call(c)
+            finally:
+                await c.close()
+        with pytest.raises(PlcUnreachable) as ei:
+            asyncio.run(go())
+        return ei.value
+
+    def login_times_out(request):
+        raise httpx.ReadTimeout("read timeout")
+    exc = run(login_times_out, lambda c: c.write_coil(3, True))
+    assert exc.unsent and exc.not_sent and not exc.connect          # login-kaldet fejlede: skrivningen er ikke sendt
+
+    def pool_full(request):
+        raise httpx.PoolTimeout("pool")
+    exc = run(pool_full, lambda c: c.write_coil(3, True))
+    assert exc.unsent and exc.not_sent
+
+    def write_times_out(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={"token": "t", "authenticated": True})
+        raise httpx.ReadTimeout("read timeout")
+    exc = run(write_times_out, lambda c: c.write_coil(3, True))
+    assert not exc.not_sent                                         # sendt, svar udeblev: ukendt udfald (uncertain)
+
+
+def test_bindings_timeout_before_the_write_is_unsent():
+    from app.services.tagsource import parse_source
+
+    class _C:
+        async def bindings(self, urgent=False):
+            raise PlcUnreachable("timeout (test)")
+
+    class _R:
+        client = _C()
+    svc = OperateService(_Manager(None, _Client()), None)
+    with pytest.raises(PlcUnreachable) as ei:
+        asyncio.run(svc._write_via_input_binding(_R(), parse_source("plc1:logic:1:Stor"), 5))
+    assert ei.value.unsent is True

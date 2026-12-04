@@ -444,6 +444,7 @@ def test_pin_lockout_escalates_per_user_and_symbol_and_survives_restart(api, moc
     svc = api.app.state.symbol_operate_service
     clock = {"t": 1_000_000.0}
     monkeypatch.setattr(so.time, "time", lambda: clock["t"])
+    svc._mono = lambda: clock["t"] + 5000.0          # låsen måles monotont; her følger det monotone ur testens ur
     for _ in range(3):
         _op(api, 5, "0000")
     assert "60 s" in _op(api, 5, "4711").json()["error"]           # 1. spærring: 60 s
@@ -453,6 +454,7 @@ def test_pin_lockout_escalates_per_user_and_symbol_and_survives_restart(api, moc
     assert r.status_code == 429 and "300 s" not in r.json()["error"] and "5 min" in r.json()["error"]   # 2.: 5 min
     # gemt i databasen: en ny service (som efter genstart) kender spærringen
     fresh = so.SymbolOperateService(svc.operate, svc.runtime, svc.audit)
+    fresh._mono = lambda: clock["t"] + 9000.0        # ny proces: eget monotont ur
     state = fresh._pin_state((api.did, V1))
     assert state["users"]["admin"]["level"] == 2 and state["users"]["admin"]["until"] > clock["t"]
     clock["t"] += 301
@@ -465,6 +467,112 @@ def test_pin_lockout_escalates_per_user_and_symbol_and_survives_restart(api, moc
         r = _op(api, 5, "0000")
     assert r.status_code == 429
     assert "symbolet" in _op(api, 5, "4711").json()["error"]
+
+
+def test_pin_lock_follows_the_monotonic_clock_not_the_wall_clock(api, mock_plc, monkeypatch):
+    """TID-3: et ur, der stilles, må hverken forkorte eller forlænge spærringen; efter en genstart er vægurets rest
+    højst den gemte spærretid."""
+    import app.services.symbol_operate as so
+    _set_bits(mock_plc, 1)
+    cfg = dec_bin(display="remote", lock={"positions": [False] * 5 + [True, False], "leave": False})
+    _setup(api, mock_plc, cfg, pin="4711")
+    svc = api.app.state.symbol_operate_service
+    wall = {"t": 1_000_000.0}
+    mono = {"t": 500.0}
+    monkeypatch.setattr(so.time, "time", lambda: wall["t"])
+    svc._mono = lambda: mono["t"]
+    for _ in range(3):
+        _op(api, 5, "0000")
+    assert "60 s" in _op(api, 5, "4711").json()["error"]
+    wall["t"] += 10 * 3600                       # uret stilles 10 timer frem: spærringen står stadig
+    mono["t"] += 30
+    assert _op(api, 5, "4711").status_code == 429
+    wall["t"] -= 20 * 3600                       # uret stilles langt tilbage: spærringen bliver ikke længere
+    mono["t"] += 31
+    assert _op(api, 5, "4711").status_code == 200
+    # ny proces og uret stillet tilbage: resten er højst den gemte spærretid (60 s), ikke timer
+    for _ in range(3):
+        _op(api, 5, "0000")
+    fresh = so.SymbolOperateService(svc.operate, svc.runtime, svc.audit)
+    fresh._mono = lambda: mono["t"]
+    wall["t"] -= 5 * 3600
+    with pytest.raises(so.ServiceError) as e:
+        fresh._check_pin(type("U", (), {"username": "admin"})(), "ip", (api.did, V1), "4711", "x")
+    assert e.value.status == 429 and "60 s" in e.value.message
+    mono["t"] += 61
+    fresh._check_pin(type("U", (), {"username": "admin"})(), "ip", (api.did, V1), "4711", "x")   # udløbet
+
+
+def _fresh_setup(api, mock_plc):
+    _set_bits(mock_plc, 1)                    # position 1 (indeks 0)
+    _setup(api, mock_plc)
+    rt = api.app.state.symbol_runtime
+    _wait(lambda: rt.state(api.did, V1) and rt.state(api.did, V1).pos == 0)
+
+    def op(position, expected):
+        return api.post(f"/api/drawings/{api.did}/symbols/{V1}/operate", json={"position": position, "expected": expected})
+    return rt, op
+
+
+def test_fresh_chosen_is_not_accepted_when_plc_reached_it_and_moved_on_by_itself(api, mock_plc):
+    """BUGS: valgte operatøren X, og PLC'en bekræftede X og flyttede selv til Y, godtog serveren expected=X fra en klient med
+    forsinket visning. Efter at valget er nået, godtages kun selve valget."""
+    rt, op = _fresh_setup(api, mock_plc)
+    assert op(5, 0).status_code == 200        # valgt: indeks 5; PLC'en står endnu i udgangspositionen 0
+    assert op(6, 5).status_code == 200        # hurtigt tryk, før PLC'en har meldt tilbage: virker
+    _set_bits(mock_plc, 7)                    # PLC'en når den sidst valgte (indeks 6) ...
+    _wait(lambda: rt.state(api.did, V1).remote == 6)
+    _set_bits(mock_plc, 3)                    # ... og flytter selv videre til indeks 2
+    _wait(lambda: rt.state(api.did, V1).remote == 2)
+    mock_plc.state.writes.clear()
+    r = op(0, 6)                              # klienten ser stadig sin egen valgte position (indeks 6)
+    assert r.status_code == 409 and "Positionen er ændret til" in r.json()["error"], r.text
+    assert _coil_writes(mock_plc) == []
+    assert op(0, 2).status_code == 200        # den viste position virker stadig
+
+
+def test_fresh_chosen_is_not_accepted_when_plc_falls_back_to_the_origin_after_reaching_it(api, mock_plc):
+    rt, op = _fresh_setup(api, mock_plc)
+    assert op(5, 0).status_code == 200
+    _set_bits(mock_plc, 6)                    # nået (indeks 5)
+    _wait(lambda: rt.state(api.did, V1).remote == 5)
+    _set_bits(mock_plc, 1)                    # PLC'en falder selv tilbage til udgangspositionen (indeks 0)
+    _wait(lambda: rt.state(api.did, V1).remote == 0)
+    assert op(6, 5).status_code == 409
+
+
+def test_fresh_chosen_is_not_accepted_when_plc_jumps_to_a_position_not_on_the_way(api, mock_plc):
+    """Reviewer B: afviser PLC'en valget og springer selv til en position, der ikke ligger på vejen (signalerne har hverken
+    udgangspositionens eller målets værdi), skal en forventet position = valget afvises, selv om valget ikke er nået."""
+    rt, op = _fresh_setup(api, mock_plc)                    # PLC'en står i indeks 0 (kode 001)
+    assert op(2, 0).status_code == 200                      # mål: indeks 2 (kode 011) — bit 0 og 2 må ikke ændres på vejen
+    _set_bits(mock_plc, 2)                                  # indeks 1 (kode 010): bit 0 er 0 — hverken 1 (udgang) eller mål (1)
+    _wait(lambda: rt.state(api.did, V1).remote == 1)
+    assert op(4, 2).status_code == 409
+    _set_bits(mock_plc, 1)                                  # tilbage i udgangspositionen: stadig på vejen
+    _wait(lambda: rt.state(api.did, V1).remote == 0)
+    assert op(4, 2).status_code == 200
+
+
+def test_pin_mono_pruning_keeps_entries_the_wall_clock_still_calls_locked(api, mock_plc, monkeypatch):
+    import app.services.symbol_operate as so
+    svc = api.app.state.symbol_operate_service
+    monkeypatch.setattr(so, "PIN_MONO_MAX", 2)
+    now = time.time()
+    svc._pin_mono = {(("d", "a"), "u1"): (now - 10, svc._mono() - 5),     # begge udløbet → ryddes
+                     (("d", "b"), "u2"): (now + 600, svc._mono() - 5),    # monotont udløbet, vægur siger spærret → bevares
+                     (("d", "c"), "u3"): (now - 10, svc._mono() + 60)}    # vægur udløbet, monotont ikke → bevares
+    svc._lock_left(("d", "z"), "u9", {"until": now + 5, "lock_s": 5})
+    assert set(svc._pin_mono) == {(("d", "b"), "u2"), (("d", "c"), "u3"), (("d", "z"), "u9")}
+
+
+def test_fresh_chosen_is_accepted_while_plc_passes_intermediate_positions(api, mock_plc):
+    """Et binært symbol skrives bit for bit: mellemkoderne er andre gyldige positioner, mens valget endnu ikke er nået."""
+    rt, op = _fresh_setup(api, mock_plc)
+    assert op(5, 0).status_code == 200
+    _set_bits(mock_plc, 2)                    # mellemkode (indeks 1), valget (indeks 5) endnu ikke nået
+    _wait(lambda: rt.state(api.did, V1).remote == 1)
+    assert op(6, 5).status_code == 200
 
 
 def test_passive_symbol_cannot_be_operated_and_writes_nothing(api, mock_plc):

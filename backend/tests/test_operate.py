@@ -395,6 +395,55 @@ def test_st_variable_bound_as_input_is_written_through_its_register(api, mock_pl
     assert api_audit and api_audit[0]["detail"].get("via_register") == "HR 18"
 
 
+def test_two_word_write_via_input_register_rejected_on_second_word_is_half_written(api, mock_plc):
+    """Reviewer 2026-12-01: REAL/DINT via input-register skrives som to write_hr; afvises andet ord, er første ord skrevet —
+    meldes som ubekræftet/halvt udført (504, audit uncertain), aldrig som 'intet sendt'."""
+    st = mock_plc.state
+    st.programs[1]["variables"] += [{"index": 4, "name": "Stor", "type": "DINT", "value": 0}]
+    st.bindings = [{"program": 1, "name": "Stor", "type": "DINT", "direction": "input", "word_count": 2,
+                    "register_type": "HR", "register_addr": 40}]
+    assert api.post("/api/tags", json={"name": "T_Stor", "source": "plc1:logic:1:Stor", "writable": True}).status_code == 201
+    st.reject_addr[("hr", 41)] = "Register låst (test)"
+    r = api.post("/api/tags/T_Stor/write", json={"value": 70000})
+    assert r.status_code == 504, r.text
+    msg = r.json()["error"]
+    assert "delvist" in msg and "HR 40" in msg and "HR 41" in msg and "Register låst" in msg and "intet sendt" not in msg.lower()
+    assert st.hr[40] == (70000 & 0xFFFF)                        # første ord ER skrevet
+    entry = [e for e in api.get("/api/audit?limit=20").json() if e["target"] == "T_Stor"][0]
+    assert entry["result"] == "uncertain" and entry["detail"]["half_written"] is True and entry["detail"]["words_written"] == 1
+    # første ord afvist = intet skrevet: som en almindelig afvisning (409)
+    st.reject_addr.clear()
+    st.reject_addr[("hr", 40)] = "Register låst (test)"
+    st.hr[40] = 0
+    r = api.post("/api/tags/T_Stor/write", json={"value": 70000})
+    assert r.status_code == 409 and st.hr[40] == 0
+
+
+def test_pulse_on_dint_via_input_register_half_written_still_sends_the_rest_value(api, mock_plc, monkeypatch):
+    """Reviewer: en halvt udført TÆND (første ord skrevet, andet afvist) er en skrivning med ukendt udfald — hvileværdien skal
+    stadig forsøges (genforsøg), og kan den ikke skrives, står 'ikke nulstillet'-alarmen. Aldrig 'intet sendt' og ingen tavs
+    oprydning."""
+    import app.services.operate as op
+    monkeypatch.setattr(op, "REST_RETRY_S", 0.6)
+    st = mock_plc.state
+    st.programs[1]["variables"] += [{"index": 4, "name": "Stor", "type": "DINT", "value": 0}]
+    st.bindings = [{"program": 1, "name": "Stor", "type": "DINT", "direction": "input", "word_count": 2,
+                    "register_type": "HR", "register_addr": 40}]
+    assert api.post("/api/tags", json={"name": "T_Stor", "source": "plc1:logic:1:Stor", "writable": True}).status_code == 201
+    st.reject_addr[("hr", 41)] = "Register låst (test)"
+    st.hr[40] = 0
+    st.writes.clear()
+    r = api.post("/api/tags/T_Stor/pulse", json={"ms": 100})
+    assert r.status_code == 504, r.text
+    assert "intet sendt" not in r.json()["error"].lower()
+    hr40 = [v for k, a, v in st.writes if k == "hr" and a == 40]
+    assert hr40[:1] == [1] and hr40[-1] == 0 and len(hr40) >= 2          # TÆND (første ord), derefter hvileværdien forsøgt
+    svc = api.app.state.operate_service
+    assert "T_Stor" in svc.stuck                                           # 'ikke nulstillet': alarmen står, til hvileværdien lykkes
+    entry = [e for e in api.get("/api/audit?limit=20").json() if e["target"] == "T_Stor" and e["action"] == "pulse"][0]
+    assert entry["result"] == "uncertain"
+
+
 def test_pulse_off_is_retried_when_rate_limited(api, mock_plc):
     """Kodeanalyse 26.10.2026 F4: SLUK efter en puls må ikke gives op efter ét forsøg — en 429 (eller klientens
     lokale pause efter den) ville ellers efterlade udgangen tændt."""

@@ -47,6 +47,8 @@ class PlcManager:
         # runtime, der poller dobbelt og holder SSE- og sessionspladser på PLC'en (DAT-7, fund P-09)
         self._locks: dict[str, asyncio.Lock] = {}
         self._reloading: set[str] = set()
+        # PLC-genstarter set via driftstiden (nøgle → (antal, vægur for opdagelsen, anslået opstartstidspunkt, monotont)); overlever en genindlæsning af runtime
+        self._restarts: dict[str, tuple[int, float, float]] = {}
 
     async def start_all(self) -> None:
         for plc in self.db.list_plcs():
@@ -96,12 +98,22 @@ class PlcManager:
             sse_enabled=plc["sse_enabled"], verify_tls=plc["verify_tls"],
             fast_interval=self.settings.poll_fast_s, slow_interval=self.settings.poll_slow_s,
             ext_interval=self.settings.poll_ext_s,
+            on_restart=lambda boot: self._note_restart(key, boot),
         )
         runtime.set_tags(self._runtime_tags(key, self._suspended()))
         self._not_started.pop(key, None)
         self.runtimes[key] = runtime
         runtime.start()
         log.info("Startede runtime for PLC %s (%s)", key, plc["base_url"])
+
+    def _note_restart(self, key: str, boot: float) -> None:
+        count = self._restarts.get(key, (0, 0.0, 0.0))[0] + 1
+        self._restarts[key] = (count, time.time(), boot)
+
+    def plc_restarts(self, key: str) -> tuple[int, float, float]:
+        """(antal genstarter af PLC'en set via driftstiden, vægur for opdagelsen af den seneste, anslået opstartstidspunkt (MONOTONT ur)
+        for den) — ugeprogrammet genskriver sit mål og ser bort fra det, det så efter opstarten."""
+        return self._restarts.get(key, (0, 0.0, 0.0))
 
     def _not_running(self, key: str, message: str) -> None:
         """PLC'en pollas ikke: dens tags må ikke blive stående som *good* med de sidste værdier (DAT-1, fund P-03) —
@@ -190,6 +202,8 @@ class PlcManager:
             "request_count": runtime.client.request_count,
             "throttled": st.throttled,                     # 429 fra PLC'en siden start (rate-limit)
             "last_throttled": st.last_throttled or None,
+            "uptime_ms": runtime.uptime_ms,                # PLC'ens driftstid (GET /api/status), None = ukendt
+            "plc_restarts": self.plc_restarts(key)[0],      # genstarter af PLC'en set siden SCADA startede
             "plan": st.plan,
             "partial": st.partial,
             "slowest": runtime.slowest(),

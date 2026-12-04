@@ -253,6 +253,75 @@ async def test_pending_after_ok_ages_out():
 
 
 @pytest.mark.anyio
+async def test_stale_external_area_is_partial_so_the_alarm_is_raised_and_clears_again():
+    """En død slave, PLC'en bliver ved med at svare ok for (stigende age_ms), skal give plc:<nøgle>:partial."""
+    from app.services.alarms import AlarmService
+    rt = _ext_rt()
+    await _ext_poll(rt)
+    assert rt.status.partial == []
+    rt.client.answer = [(7, "ok", 45_000)]
+    await _ext_poll(rt)
+    assert rt.cache.get("X").quality == "comm_error"
+    assert len(rt.status.partial) == 1 and "Forældet" in rt.status.partial[0]["message"] and rt.status.partial[0]["tags"] == 1
+    plc = {"key": "plc1", "name": "PLC 1"}
+    problems = AlarmService._comm_problems(plc, {"state": "ok", "message": "", "partial": rt.status.partial})
+    assert [k for k, _ in problems] == ["plc:plc1:partial"] and "Forældet" in problems[0][1]
+    rt.client.answer = [(7, "ok", 20)]                  # slaven svarer igen
+    await _ext_poll(rt)
+    assert rt.status.partial == [] and rt._partial == {}
+
+
+@pytest.mark.anyio
+async def test_stale_external_area_is_quiet_right_after_a_plc_restart():
+    rt = _ext_rt()
+    await _ext_poll(rt)
+    now = time.monotonic()
+    rt.note_uptime(600_000, now - 30.0)
+    rt.note_uptime(5_000, now)                       # genstart opdaget: PLC'en skal have tid til at læse slaverne igen
+    rt.client.answer = [(7, "ok", 45_000)]
+    await _ext_poll(rt)
+    assert rt.cache.get("X").quality == "comm_error"    # tagget vises som forældet som før ...
+    assert rt.status.partial == []                       # ... men der er endnu ingen alarm
+    rt._ext_epoch -= rt.ext_stale_s + 1                  # tiden går
+    await _ext_poll(rt)
+    assert len(rt.status.partial) == 1
+
+
+@pytest.mark.anyio
+async def test_stale_area_is_logged_once_and_kept_through_a_reconnect(caplog):
+    """Reviewer: ingen log pr. poll, så længe slaven er død; og en allerede stående alarm ryddes ikke (og rejses ikke igen som ny
+    ukvitteret) af en genoprettet forbindelse — kun NYE områder undertrykkes i `ext_stale_s`."""
+    import logging
+    rt = _ext_rt()
+    await _ext_poll(rt)
+    rt.client.answer = [(7, "ok", 45_000)]
+    with caplog.at_level(logging.WARNING, logger="app.services.plc_runtime"):
+        for _ in range(4):
+            await _ext_poll(rt)
+    assert len(rt.status.partial) == 1
+    assert sum("er forældet" in r.getMessage() for r in caplog.records) == 1
+    rt._ext_epoch = time.monotonic()                     # forbindelsen er netop genoprettet
+    await _ext_poll(rt)
+    assert len(rt.status.partial) == 1                   # den stående post beholdes (alarmen forbliver, ingen ny)
+
+
+@pytest.mark.anyio
+async def test_real_call_failure_keeps_priority_over_the_stale_text():
+    from app.plc.errors import PlcApiError
+    rt = _ext_rt()
+    await _ext_poll(rt)
+    rt.client.answer = [(7, "ok", 45_000)]
+    await _ext_poll(rt)
+    assert "Forældet" in rt.status.partial[0]["message"]
+
+    async def boom(*a, **kw):
+        raise PlcApiError("Slave 90 ikke konfigureret", status=404)
+    rt.client.read_ext = boom
+    await _ext_poll(rt)
+    assert len(rt.status.partial) == 1 and "ikke konfigureret" in rt.status.partial[0]["message"]
+
+
+@pytest.mark.anyio
 async def test_32bit_external_tag_is_stale_when_its_oldest_word_is():
     rt = PlcRuntime("plc1", _ExtClient(), LiveCache(), sse_enabled=False)  # type: ignore[arg-type]
     rt.set_tags(_tags(("D", "plc1:rtu:90:hr:0:dint")))

@@ -874,7 +874,7 @@ class TimeService:
                     err = ServiceError(400, str(exc))
                 elif isinstance(exc, PlcError):
                     err = _plc_error(exc, what)
-                    if isinstance(exc, PlcUnreachable) and not exc.connect:
+                    if isinstance(exc, PlcUnreachable) and not exc.not_sent:
                         err = ServiceError(504, f"{what}: intet svar fra PLC'en — ændringen kan være udført, kontrollér PLC'ens tidsopsætning")
                 else:
                     err = ServiceError(504, f"{what}: tidsgrænse — ændringen kan være udført, kontrollér PLC'ens tidsopsætning")
