@@ -25,23 +25,23 @@
 </script>
 
 <div class="hover-box" role="tooltip" {id} bind:this={box} data-hv-hover style="visibility: hidden; left: 0; top: 0">
-  <div class="h-title">{content.title}</div>
+  <div class="h-title"><span class="k">Symbol:</span> {content.title}</div>
   {#if content.description}<div class="h-desc">{content.description}</div>{/if}
-  {#if content.symbolStatus}<div class="h-sym"><span class="k">Position</span> {content.symbolStatus}</div>{/if}
+  {#if content.symbolStatus}<div class="h-sym"><span class="k">Position:</span> {content.symbolStatus}</div>{/if}
 
   {#if content.tags.length}
     <div class="h-tags">
       {#each content.tags as t (t.name)}
         <div class="h-tag">
-          <div class="h-line"><span class="h-name">{t.name}</span><span class="h-val">{t.value}</span></div>
+          <div class="h-line"><span class="h-name"><span class="k">PLC tag:</span> {t.name}</span><span class="h-val">{t.value}</span></div>
           {#if t.description}<div class="h-sub">{t.description}</div>{/if}
           <div class="h-sub" class:bad={t.quality !== 'good'}>{t.qualityText}{t.age ? ` · ${t.age}` : ''}</div>
         </div>
       {/each}
-      {#if content.moreTags}<div class="h-sub">+ {content.moreTags} flere tags</div>{/if}
+      {#if content.moreTags}<div class="h-sub">+ {content.moreTags} flere PLC-tags</div>{/if}
     </div>
   {:else}
-    <div class="h-sub">Ingen tags bundet</div>
+    <div class="h-sub">Ingen PLC-tags at vise</div>
   {/if}
 
   {#each content.plcs as p (p.key)}
@@ -72,6 +72,7 @@
   .h-desc { color: var(--muted); margin-top: .1rem; overflow-wrap: anywhere; }
   .h-sym, .h-plc { margin-top: .3rem; }
   .k { color: var(--muted); }
+  .h-title .k, .h-name .k { font-weight: 400; }
   .h-tags { margin-top: .35rem; border-top: 1px solid var(--line); padding-top: .3rem; display: flex; flex-direction: column; gap: .25rem; }
   .h-line { display: flex; justify-content: space-between; gap: .75rem; }
   .h-name { font-weight: 600; overflow-wrap: anywhere; }

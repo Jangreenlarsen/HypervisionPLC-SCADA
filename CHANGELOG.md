@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.44.2 build 0506] — 2026-12-04 — fix: hover-info viser symbolets navn, PLC-tags og rigtig betjeningsstatus
+
+Hover-boksen bruger samme regel som klik (første forfader i `symbol_config`), viser *Symbol: <navn>*, symbolets position og *PLC tag: <tag>* for signalernes tags (ny `signal_tags` i `symbol_view` og i `drawings.view`-meta; Overview abonnerer — scope uændret, tagsene er allerede i `tags_for_drawing`). Interne tags (`sym:`, `flow:`, `path:`, `@` …) vises ikke. `backend/app/services/{symbols,drawings}.py`, `frontend/src/lib/{hoverInfo.ts,HoverInfo.svelte,symbolUi.ts}`, `pages/Overview.svelte`, `manual/02-drift.md`, tests.
+
 ## [6.44.1 build 0505] — 2026-12-04 — Fejlrettelser: betjening, ugeprogram efter PLC-genstart, forældede eksterne områder, PIN-lås, skrivefejl
 
 - Betjening (BUGS P2): et friskt valg godtages kun mens PLC'en står i udgangspositionen, på vejen (`symbols.positions_between`) eller i valget; når valget er nået, kun selve valget.

@@ -424,7 +424,7 @@
         overlay(element);
       }
       markKeyboard();
-      live.subscribe([...new Set([...byTag.keys(), ...pseudoOf.keys(), ...Object.values(symbolsOf()).map((s) => s.tag ?? '').filter(Boolean)])]);
+      live.subscribe([...new Set([...byTag.keys(), ...pseudoOf.keys(), ...Object.values(symbolsOf()).flatMap((s) => [s.tag ?? '', ...(s.signal_tags ?? [])]).filter(Boolean)])]);
       stopCharts();
       stopCharts = mountCharts(svgRoot, symbolsOf(), view.tags);   // trendgrafer (v0.91.0)
     } catch (e) {

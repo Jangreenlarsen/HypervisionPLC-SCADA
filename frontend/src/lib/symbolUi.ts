@@ -18,6 +18,8 @@ export interface SymbolView {
   /** 'step' = tryk venstre/højre side af symbolet for at skifte position (v1.11.0) */
   click?: 'dialog' | 'step';
   tag?: string;
+  /** PLC-tags symbolets signaler skriver til og læser tilbagemelding fra (til hover-info) */
+  signal_tags?: string[];
   pseudo?: { pos: string; remote: string; state: string; locked: string };
   /** Trendgraf (v0.91.0). */
   chart?: import('./chartGraphic').ChartCfg | null;

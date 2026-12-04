@@ -763,6 +763,17 @@ def state_look_bindings(drawing_id: str, element: str, cfg: dict[str, Any], type
     return out
 
 
+def signal_tags(cfg: dict[str, Any]) -> list[str]:
+    """De PLC-tags symbolets signaler skriver til (`tag`) og læser tilbagemelding fra (`fb`), uden dubletter og uden interne
+    værdier (`sym:`, `flow:` …). Del af `config_tags`, så de allerede er inden for tegningens adgang (scope.visible_tags)."""
+    out: list[str] = []
+    for s in cfg.get("signals", []):
+        for name in (s.get("tag"), s.get("fb")):
+            if isinstance(name, str) and name and not name.startswith("@") and not name.startswith(("sym:", "path:", "flow:", "flowp:", "flowlvl:")) and name not in out:
+                out.append(name)
+    return out
+
+
 def symbol_view(drawing_id: str, element: str, cfg: dict[str, Any], has_pin: bool) -> dict[str, Any]:
     """Det Overview behøver om et konfigureret symbol (afsnit 6) — aldrig koden, kun om den er sat."""
     view = {"op": cfg.get("op"), "labels": [p["label"] for p in cfg.get("positions", [])],
@@ -772,6 +783,7 @@ def symbol_view(drawing_id: str, element: str, cfg: dict[str, Any], has_pin: boo
             "fault": cfg.get("fault") or "", "pulse_ms": cfg.get("pulse_ms"),
             "click": cfg.get("click") if cfg.get("op") == "positions" and cfg.get("click") == "step" else "dialog",
             "passive": bool(cfg.get("passive")), "badge": cfg.get("badge", True) is not False}
+    view["signal_tags"] = signal_tags(cfg)
     if cfg.get("op") == "positions":
         view["pseudo"] = {k: pseudo_tag(drawing_id, element, k) for k in PSEUDO_KINDS}
     if cfg.get("op") in ("pulse", "entry") and cfg.get("signals"):

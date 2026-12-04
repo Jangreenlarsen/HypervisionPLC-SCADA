@@ -2,6 +2,10 @@
 
 ---
 
+## v6.44.2 — 2026-12-04 — Hover-info rettet
+
+- Boksen viser nu **symbolets navn**, dets **PLC-tags** med værdi og alder, og om symbolet kan betjenes — betjenbare symboler blev før fejlagtigt vist som "kan ikke betjenes".
+
 ## v6.44.1 — 2026-12-04 — Sikrere betjening og ugeprogram
 
 - **Ugeprogrammet opdager nu en PLC-genstart** (også uden afbrudt forbindelse) og skriver målet igen. En værdi, du selv har overstyret, bevares.

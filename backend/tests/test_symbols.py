@@ -336,6 +336,25 @@ def test_view_contains_symbol_bindings_and_summary(api):
     assert summary["op"] == "positions" and summary["labels"][0] == "1" and summary["has_pin"] is True
     assert summary["lock_positions"][6] is True and summary["pseudo"]["state"] == f"sym:{api.did}:V1:state"
     assert "1234" not in str(view) and "scrypt" not in str(view)
+    # NY-14: signalernes PLC-tags (skrive- og tilbagemeldingstag, uden dubletter) følger med, og deres metadata står i view["tags"]
+    assert summary["signal_tags"] == ["Bit0", "Bit0_fb", "Bit1", "Bit1_fb", "Bit2", "Bit2_fb"]
+    assert all(t in view["tags"] for t in summary["signal_tags"])
+
+
+def test_signal_tags_skip_internal_and_duplicates():
+    from app.services.symbols import signal_tags
+    cfg = {"signals": [{"id": "S1", "tag": "A", "fb": "A"}, {"id": "S2", "tag": "sym:d:e:pos", "fb": "B"},
+                       {"id": "S3", "tag": "flow:x"}, {"id": "S4", "tag": ""}, {"id": "S5"}]}
+    assert signal_tags(cfg) == ["A", "B"]
+    assert signal_tags({}) == []
+
+
+def test_signal_tags_are_inside_the_drawing_scope(api):
+    """De er en del af config_tags, og dermed af tags_for_drawing, som scope.visible_tags bruger — ingen udvidet adgang."""
+    assert put(api, dec_bin()).status_code == 200
+    from app.services.symbols import signal_tags
+    cfg = dec_bin()
+    assert set(signal_tags(cfg)) <= api.app.state.symbol_service.tags_for_drawing(api.did)
 
 
 def test_flicker_animation_on_flame(api):

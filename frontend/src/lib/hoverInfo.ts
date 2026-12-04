@@ -96,10 +96,17 @@ export function boundElements(bindings: Binding[]): Set<string> {
   return bound;
 }
 
-/** Hvilket element boksen gælder for: den første forfader (fra det udpegede og opad) der er et symbol, har bindinger eller et navn. */
+/** Interne værdier der ikke er PLC-tags: symbolets tilstand (`sym:`), flowberegning (`flow:`, `flowp:`, `flowlvl:`), `path:` og `@`-kilder. */
+export const isInternalTag = (name: string): boolean => /^(sym|flow|flowp|flowlvl|path):/.test(name) || name.startsWith('@');
+
+/**
+ * Hvilket element boksen gælder for. Et konfigureret symbol vinder over dets dele (samme opslag som et klik: den første forfader der er
+ * et symbol), så hover på en del af symbolet giver hele symbolet. Ellers den første forfader der har bindinger eller et navn.
+ */
 export function pickHoverElement(
   chain: { id: string; name: string }[], bound: Set<string>, symbols: Record<string, SymbolView>, descriptions: Record<string, string>,
 ): string | null {
+  for (const c of chain) if (c.id && symbols[c.id]) return c.id;
   for (const c of chain) {
     if (!c.id) continue;
     if (symbols[c.id] || bound.has(c.id) || c.name.trim() || (descriptions[c.id] ?? '').trim()) return c.id;
@@ -173,10 +180,12 @@ export function operationOf(input: HoverInput, binds: Binding[]): HoverOperation
 export function buildHoverInfo(input: HoverInput): HoverContent {
   const binds = bindingsOf(input.bindings, input.element, input.members);
   const sym = input.symbol;
-  const names = uniq([
+  const allNames = uniq([
     ...binds.flatMap((b) => bindingTags(b)),
     ...(sym?.tag ? [sym.tag] : []),
+    ...(sym?.signal_tags ?? []),
   ].filter(Boolean));
+  const names = allNames.filter((n) => !isInternalTag(n));   // symbolets interne tilstands-tag er ikke et PLC-tag
   const tags = names.slice(0, MAX_TAGS).map((n) => tagOf(n, input, binds));
 
   // PLC'er: dem symbolets tags kommer fra (alle tags, ikke kun de viste)
@@ -187,7 +196,7 @@ export function buildHoverInfo(input: HoverInput): HoverContent {
   });
 
   // Alarmer på symbolets tags — og på dets pseudo-tags (symbolalarmer: afvigelse, fejl)
-  const alarmTags = new Set([...names, ...(sym?.pseudo ? Object.values(sym.pseudo) : []), ...(sym?.fault ? [sym.fault] : [])]);
+  const alarmTags = new Set([...allNames, ...(sym?.pseudo ? Object.values(sym.pseudo) : []), ...(sym?.fault ? [sym.fault] : [])]);
   const hits = input.alarms
     .filter((a) => a.tag && alarmTags.has(a.tag))
     .sort((a, b) => Number(b.state === 'active_unack') - Number(a.state === 'active_unack') || (PRIO_RANK[a.priority] ?? 3) - (PRIO_RANK[b.priority] ?? 3));
