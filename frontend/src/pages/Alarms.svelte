@@ -11,9 +11,10 @@
   import { rationaleLines } from '../lib/tagAlarm';
   import { alarmPriorityText, alarmTypeText } from '../lib/alarmType';
   import { setSoundEnabled, soundEnabled, unlockAudio, playAlarm } from '../lib/alarmSound';
+  import { hoverEnabled, setHoverEnabled } from '../lib/hoverInfoPref';
   import { exportUrl, historyUrl, isFiltered, type HistoryFilter } from '../lib/alarmHistory';
 
-  let { canAck = false }: { canAck?: boolean } = $props();
+  let { canAck = false, role, username = '' }: { canAck?: boolean; role?: string; username?: string } = $props();
 
   // NY-2: lyd ved ny ukvitteret alarm — valg pr. browser (localStorage), slået fra som standard
   let soundOn = $state(soundEnabled());
@@ -32,6 +33,16 @@
       unlockAudio();   // dette klik er brugerhandlingen, browseren kræver
       if (!playAlarm([{ priority: 'low' } as Alarm])) soundNote = 'Browseren har endnu ikke tilladt lyd — klik et vilkårligt sted på siden, og prøv igen.';
     }
+  }
+
+  // NY-14: hover-info på Overview-symbolerne — samme slags valg pr. bruger i denne browser (standard: til for tekniker/admin, ellers fra)
+  let hoverChoice = $state<boolean | null>(null);
+  const hoverOn = $derived(hoverChoice ?? hoverEnabled(username, role));
+  let hoverNote = $state('');
+  function toggleHover(box: HTMLInputElement): void {
+    const on = box.checked;
+    hoverChoice = on;
+    hoverNote = setHoverEnabled(username, on) ? '' : 'Valget kunne ikke gemmes i browseren (lokal lagring er slået fra).';
   }
 
   interface Event { id: number; ts: number; key: string; tag: string; plc: string; level: string; priority: string;
@@ -225,6 +236,9 @@
       <label class="small nowrap" title="Bip når en NY ukvitteret alarm opstår (høj prioritet: tre bip, medium: to, lav: ét). Gælder kun denne browser, og kun mens SCADA er åben. Browseren kræver, at du har klikket på siden først.">
         <input type="checkbox" checked={soundOn} onchange={(e) => toggleSound(e.currentTarget)} /> Lyd ved ny alarm</label>
       {#if soundNote}<span class="small warn-text" role="status">{soundNote}</span>{/if}
+      <label class="small nowrap" title="Hold musen over et symbol på Overview for at se tag, værdi, alarmer og om det kan betjenes. Gælder kun dig i denne browser; touch viser den ikke.">
+        <input type="checkbox" checked={hoverOn} onchange={(e) => toggleHover(e.currentTarget)} /> Hover-info på tegningen</label>
+      {#if hoverNote}<span class="small warn-text" role="status">{hoverNote}</span>{/if}
       {#if assist.available && assist.canAsk}
         <button title="Hjælperen opsummerer alarmerne fra de seneste 24 timer: hvad skete der, hvad gentog sig, og hvad bør undersøges"
                 onclick={() => askAssist({ question: 'Opsummér alarmerne fra det seneste døgn: hvad skete der, hvad gentog sig, og hvad bør jeg undersøge?', label: 'Døgnets alarmer', summary: true })}>Opsummér døgnet</button>

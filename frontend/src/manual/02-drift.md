@@ -38,6 +38,14 @@ Så længe kvaliteten ikke er god, gælder desuden: **alarmer for tagget fasthol
 
 Brug **musehjulet**, **knib** på en touch-skærm eller knapperne **−**, **+** og **Tilpas** (tilpasser tegningen til vinduet). Træk i tegningen for at flytte rundt. Zoomniveauet vises som procent.
 
+### Hover-info på symbolerne
+
+Hold musen over et symbol i et øjeblik (ca. 0,4 sekund), så viser en lille boks **hvad symbolet er**: navn og forklaring, hvert tag det er bundet til med **værdi og enhed** og om værdien er frisk (*frisk · for 3 s siden*, ellers fx *kommunikationsfejl*), PLC'ens forbindelsestilstand, de **aktive alarmer** på tagget (type, prioritet og om de er kvitteret) og til sidst, **om symbolet kan betjenes** — og hvis ikke, hvorfor: kun visning (passivt symbol eller ingen betjening sat op), tegningen er deaktiveret, rollen mangler (*kræver rollen operatør*), forbindelsen til serveren eller PLC'en er væk, tagget kan ikke skrives, eller værdien er ikke frisk. Boksen viser kun det, du i forvejen har adgang til, og ændrer aldrig noget.
+
+Boksen ligger **ved siden af** symbolet (til højre, ellers til venstre, under eller over, efter hvor der er plads) og dækker det aldrig. Den skjules, når musen forlader symbolet, ved klik, zoom/scroll, **Esc**, og når en dialog åbnes. På en touch-skærm vises den ikke. Med tastaturet vises den, når et symbol, der kan betjenes, får fokus med **Tab**.
+
+Hover-info er **slået til som standard for tekniker og admin** og **fra for operatør og viewer** (og på driftpanelet). Skift det med knappen **Hover-info: til/fra** i værktøjslinjen over tegningen, eller med afkrydsningsfeltet **Hover-info på tegningen** på siden **Alarmer** (ved *Lyd ved ny alarm*). Valget gemmes for dit brugernavn i denne browser. Er browserens lokale lagring slået fra, gælder valget kun, til siden genindlæses, og du får besked om det.
+
 ### Betjening
 
 ![Betjeningsdialogen for en omskifter: den låste position har 🔒, og koden skal indtastes, før der skiftes](../../public/manual/drift-dialog.png)

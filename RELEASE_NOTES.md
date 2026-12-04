@@ -2,6 +2,10 @@
 
 ---
 
+## v6.41.0 — 2026-12-04 — Hover-info på symbolerne
+
+- **Hold musen over et symbol på Overview** for at se dets tags med værdi og alder, PLC'ens tilstand, aktive alarmer og om symbolet kan betjenes. Slås til/fra med knappen *Hover-info* i Overview eller på siden Alarmer. Standard: til for teknikere og admin, fra for operatører og driftpanelet.
+
 ## v6.40.0 — 2026-12-04 — Hurtigere søgning og live-visning
 
 - **Søgning i alarmhistorikken er hurtigere** på store historikker (op til ca. 8 gange). Ved første start efter opdateringen forberedes historikken (under et sekund på 100.000 hændelser).

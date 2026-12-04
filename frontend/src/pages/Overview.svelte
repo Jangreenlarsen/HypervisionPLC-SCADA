@@ -11,7 +11,11 @@
   import MessageSlot from '../lib/MessageSlot.svelte';
   import ChartBig from '../lib/ChartBig.svelte';
   import type { Msg } from '../lib/messages';
-  import { get, post as apiPost, type Binding, type DrawingView, type LiveValue, type PlcSummary } from '../lib/api';
+  import { get, post as apiPost, type Alarm, type Binding, type DrawingView, type LiveValue, type PlcSummary } from '../lib/api';
+  import HoverInfo from '../lib/HoverInfo.svelte';
+  import { boundElements, buildHoverInfo, pickHoverElement, type HoverContent } from '../lib/hoverInfo';
+  import { hoverEnabled, hoverPointerAllowed, setHoverEnabled } from '../lib/hoverInfoPref';
+  import { TitleHider } from '../lib/hoverTitles';
   import { clickFor, parseSetpoint, positionLabel, positions, rangeText, toggleQuestion } from '../lib/actions';
   import { formatValue } from '../lib/animate';
   import { byTag as indexByTag, fitSvg, mountSvg, onLayoutChange, renderAll, renderBinding } from '../lib/canvas';
@@ -28,8 +32,10 @@
   // symbolskift er dækket af `expected`/symbollåsen, og beskeden beder operatøren kontrollere værdien før et nyt forsøg
   const post = <T,>(path: string, body: unknown): Promise<T> => apiPost<T>(path, body, SEND_TIMEOUT_MS);
 
-  let { route = 'overview', canEdit = false, canOperate = false, panel = false, sourceUrl = '', onlogout }: {
+  let { route = 'overview', canEdit = false, canOperate = false, panel = false, sourceUrl = '', onlogout, username = '', role }: {
     route?: string; canEdit?: boolean; canOperate?: boolean;
+    /** Til hover-info (NY-14): valget gemmes pr. bruger, og standarden afhænger af rollen */
+    username?: string; role?: string;
     /** Driftpanel: kun tegningen — ingen værktøjslinje; "Log ud" (og evt. tegningerne) i en smal kolonne til venstre. */
     panel?: boolean; sourceUrl?: string; onlogout?: () => void;
   } = $props();
@@ -110,6 +116,7 @@
 
   function onWheel(e: WheelEvent): void {
     if (!full) return;
+    hideHover();
     e.preventDefault(); // siden scroller ikke — hjulet zoomer i tegningen
     zoomBy(e.deltaY < 0 ? 1.25 : 1 / 1.25, e.clientX, e.clientY);
   }
@@ -151,6 +158,95 @@
     if (!pointers.size) dragStart = null;
   }
   let toastTimer: ReturnType<typeof setTimeout>;
+
+  // ---- NY-14: hover-info på symboler. ÉN delegeret lytter på tegningen (ikke pr. element og ikke pr. live-opdatering); boksen tegnes først,
+  // når musen har hvilet på et symbol i HOVER_DELAY_MS. Touch ignoreres. Indholdet beregnes kun, mens boksen er synlig.
+  const HOVER_DELAY_MS = 400;
+  let hoverChoice = $state<boolean | null>(null);   // valgt i denne visning; ellers det gemte valg / rollens standard
+  const hoverOn = $derived(hoverChoice ?? hoverEnabled(username, role));
+  let hover = $state<{ element: string; name: string; members: string[]; anchor: { left: number; top: number; width: number; height: number } } | null>(null);
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let hoverPending: string | null = null;
+  let hoverDescribed: Element | null = null;
+  const titles = new TitleHider();   // browserens egen tooltip (SVG <title>) må ikke vises oveni
+  let activeAlarms = $state.raw<Alarm[]>([]);
+  const bound = $derived(boundElements(view?.bindings ?? []));
+
+  function hideHover(): void {
+    clearTimeout(hoverTimer);
+    hoverPending = null;
+    hover = null;
+    titles.restore();
+    hoverDescribed?.removeAttribute('aria-describedby');
+    hoverDescribed = null;
+  }
+
+  function hoverTarget(t: Element | null): { id: string; el: Element } | null {
+    if (!svgRoot || !view) return null;
+    const chain: { id: string; name: string; el: Element }[] = [];
+    for (let el = t; el && el !== svgRoot && container.contains(el); el = el.parentElement) {
+      if (el.id) chain.push({ id: el.id, name: el.getAttribute('data-hv-name') ?? '', el });
+    }
+    const id = pickHoverElement(chain, bound, symbolsOf(), view.symbols);
+    const hit = id ? chain.find((c) => c.id === id) : undefined;
+    return hit ? { id: hit.id, el: hit.el } : null;
+  }
+
+  function showHover(h: { id: string; el: Element }, keyboard = false): void {
+    if (!hoverOn || !view) return;
+    const r = h.el.getBoundingClientRect();
+    hover = {
+      element: h.id, name: h.el.getAttribute('data-hv-name') ?? '',
+      members: Array.from(h.el.querySelectorAll('[id]'), (e) => e.id),
+      anchor: { left: r.left, top: r.top, width: r.width, height: r.height },
+    };
+    if (keyboard) {
+      h.el.setAttribute('aria-describedby', 'hv-hover');
+      hoverDescribed = h.el;
+    }
+  }
+
+  const hoverBlocked = (): boolean => !!(dialog || symDialog || bigChart) || pointers.size > 0;
+
+  function onHoverOver(e: PointerEvent): void {
+    if (!hoverOn || !hoverPointerAllowed(e.pointerType) || hoverBlocked()) return;
+    const h = hoverTarget(e.target as Element | null);
+    if (!h) { hideHover(); return; }
+    if (h.id === (hover?.element ?? hoverPending)) return;   // samme symbol (musen flyttes inde i det): intet skifter
+    hideHover();
+    if (svgRoot) titles.hide(h.el, svgRoot);
+    hoverPending = h.id;
+    hoverTimer = setTimeout(() => { hoverPending = null; if (!hoverBlocked()) showHover(h); }, HOVER_DELAY_MS);
+  }
+
+  function onHoverFocus(e: FocusEvent): void {
+    const t = e.target as Element | null;
+    if (!hoverOn || hoverBlocked() || !t?.matches?.('[data-hv-kbd]:focus-visible')) return;   // kun tastaturfokus — et museklik giver ikke boksen
+    const h = hoverTarget(t);
+    if (!h) return;
+    hideHover();
+    if (svgRoot) titles.hide(h.el, svgRoot);
+    showHover(h, true);
+  }
+
+  function toggleHover(): void {
+    const on = !hoverOn;
+    hoverChoice = on;
+    if (!on) hideHover();
+    if (!setHoverEnabled(username, on)) showToast('warn', 'Valget kunne ikke gemmes i browseren (lokal lagring er slået fra) — det gælder kun, til siden genindlæses.');
+  }
+
+  $effect(() => { if (dialog || symDialog || bigChart) hideHover(); });
+
+  const hoverContent = $derived.by((): HoverContent | null => {
+    if (!hover || !view) return null;
+    void liveRev;   // værdierne i boksen følger live-opdateringerne, mens den er synlig
+    return buildHoverInfo({
+      element: hover.element, name: hover.name, description: view.symbols[hover.element] ?? '', members: hover.members,
+      bindings: view.bindings, tags: view.tags, values, alarms: activeAlarms, plcs, symbol: symbolsOf()[hover.element],
+      canOperate, connected, drawingDisabled: !!view.disabled, now: Date.now(),
+    });
+  });
   // UI-6: et bekræftelsestrin (skriv, skift, puls) starter med fokus på Annullér — et enkelt Enter udfører aldrig en skrivning til PLC'en
   let dlgCancel = $state<HTMLButtonElement | null>(null);
   $effect(() => { if (dialog?.step === 'confirm' && dlgCancel) queueMicrotask(() => dlgCancel?.focus()); });
@@ -230,6 +326,7 @@
   let alarmSummaryNow: { active: number; unacked: number } | null = null;   // til genvejen til Alarmer (v0.75.0)
   live.onAlarms = (summary, active) => {
     alarmSummaryNow = summary;
+    activeAlarms = active;
     applyAlarmBadges(container, summary);
     const next = new Map<string, 'unack' | 'ack'>();
     for (const a of active) {
@@ -282,6 +379,7 @@
       // til næste tjek (aftrykket er uændret, så den hentes igen); intet må forsvinde under en betjening
       if (background && (dialog || symDialog || bigChart || pointers.size > 0)) return;
       if (background) error = '';
+      hideHover();
       view = fetched;
       committed = true;
       shownPrint = print;
@@ -752,6 +850,7 @@
   }
 
   function onKey(e: KeyboardEvent): void {
+    if (e.key === 'Escape' && hover) hideHover();
     if (modalAbove(document.querySelector('.dialog[aria-modal="true"]'))) return;   // et spørgsmål eller login-overlay ligger oven på: Escape/Enter er ikke vores
     if (symDialog && !symDialog.busy) {
       if (e.key === 'Escape') symDialog = null;
@@ -768,6 +867,13 @@
   onMount(async () => {
     stopLayout = onLayoutChange(fit, container);
     container.addEventListener('wheel', onWheel, { passive: false }); // passive:false — ellers kan siden ikke forhindres i at scrolle
+    container.addEventListener('pointerover', onHoverOver);
+    container.addEventListener('pointerleave', hideHover);
+    container.addEventListener('pointerdown', hideHover);
+    container.addEventListener('focusin', onHoverFocus);
+    container.addEventListener('focusout', hideHover);
+    window.addEventListener('scroll', hideHover, true);
+    window.addEventListener('resize', hideHover);
     try {
       drawings = await get<DrawingRow[]>('/api/drawings');
     } catch (e) {
@@ -794,6 +900,14 @@
     stopCharts();
     stopLayout?.();
     container?.removeEventListener('wheel', onWheel);
+    container?.removeEventListener('pointerover', onHoverOver);
+    container?.removeEventListener('pointerleave', hideHover);
+    container?.removeEventListener('pointerdown', hideHover);
+    container?.removeEventListener('focusin', onHoverFocus);
+    container?.removeEventListener('focusout', hideHover);
+    window.removeEventListener('scroll', hideHover, true);
+    window.removeEventListener('resize', hideHover);
+    hideHover();
     window.removeEventListener('hashchange', onHash);
     document.removeEventListener('visibilitychange', checkPublished);
     clearInterval(refreshTimer);
@@ -880,6 +994,8 @@
       <button class="small" onclick={resetView} disabled={zoom <= 1.0001} title="Vis hele tegningen">Tilpas</button>
     </span>
   {/if}
+  <button class="small hover-toggle" aria-pressed={hoverOn} onclick={toggleHover}
+    title="Hover-info: hold musen over et symbol i et øjeblik for at se tag, værdi, alarmer og om det kan betjenes. Gælder kun dig i denne browser; touch viser den ikke.">Hover-info: {hoverOn ? 'til' : 'fra'}</button>
   <span class="badge conn {connected ? 'connected' : 'error'}">{connected ? 'Live' : 'Ingen forbindelse'}</span>
   <!-- Fast plads til PLC-badges (F-22): rækken har sin højde, før PLC-status er kommet — tegningen flytter sig ikke, når badgene dukker op -->
   <!-- Smal skærm og mange PLC'er: ét samlet mærke (antal i orden af alle, værste tilstand) i stedet for badges, der skjules uden varsel -->
@@ -936,6 +1052,10 @@
   <button class="fit-btn" onclick={resetView} title="Vis hele tegningen">Tilpas</button>
 {/if}
 </div>
+
+{#if hoverContent && hover}
+  <HoverInfo content={hoverContent} anchor={hover.anchor} />
+{/if}
 
 {#if bigChart && view}
   <ChartBig cfg={bigChart.cfg} meta={view.tags} title={bigChart.title} onclose={() => (bigChart = null)} />
@@ -1108,6 +1228,7 @@
   .plcs.many .plcs-full { display: none; }
   .plcs.many .plcs-sum { display: inline-block; }
   @media (max-width: 640px) { .plcs .plcs-full { display: none; } .plcs .plcs-sum { display: inline-block; } }
+  .toolbar .hover-toggle { width: 8.6rem; text-align: center; padding-left: 0; padding-right: 0; }   /* til ↔ fra flytter intet */
   .toolbar .conn { display: inline-block; width: 8.5rem; text-align: center; }   /* Live ↔ Ingen forbindelse flytter intet */
   .stale-note {
     position: absolute; top: .75rem; left: 50%; transform: translateX(-50%); z-index: 5; pointer-events: none;
