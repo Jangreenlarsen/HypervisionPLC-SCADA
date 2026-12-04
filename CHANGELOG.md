@@ -4,6 +4,15 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.40.0 build 0499] — 2026-12-04 — Bølge 6e: ydelse i hot paths, indekser og søgekolonne, testhuller (PERF-3, PERF-4, QA-3)
+
+- **PERF-3**: symbol-runtimen tjekker en versionstæller (`Database.symbol_gen`, talt op via trace for drawings/drawing_versions/symbol_config, ved tilbagerulning og eksplicit for meta symbolflow/symbolports) i stedet for en SQL-signatur hver runde (0,34 → 0,001 ms). Flow-jobs grupperes i én gennemgang (2,6 → 1,2 ms). Live-WS beregner PLC-status én gang for alle forbindelser (højst hver 0,5 s eller ved ny katalog-generation) og filtrerer pr. bruger (scope og fejltekst, SIK-7 uændret). `_names_in` med bisect (664 → 1,8 ms).
+- **PERF-4**: indekser `bindings_tag`, `alarm_state_tag`; meta-præfiksopslag med `key >= ? AND key < ?` (ingen LIKE-jokertegn); søgekolonne `alarm_events.search` (schema 24, additiv; backfill ved start, fejl i backfill stopper ikke opstarten; rækker uden kolonne søges felt for felt). Sjælden søgning 207 → 26 ms ved 100k hændelser. Kolonnen sendes ikke til klienten. Nedgradering til ≤ 6.39 blokeres af downgrade-vagten.
+- Fejlet gendannelse tæller symbol-generationen op efter filerne er skiftet tilbage.
+- **QA-3**: tests for ratelimit, PlcManager, afbrudt SSE, migrering fra schema 14/20/23, læsende tests mod rigtig PLC (`-m realplc`), 5 Playwright-røgtests (`npm run e2e`) og CI-job `e2e`.
+
+Filer: `backend/app/storage/db.py`, `backend/app/services/{symbol_runtime,flow_calc,plc_runtime,backup}.py`, `backend/app/api/live_ws.py`, `backend/pytest.ini`, `backend/tests/test_perf6e.py`, `backend/tests/test_perf_alarms.py`, `backend/tests/test_qa3_*.py`, `backend/tests/fixtures/schema_v*.sql`, `frontend/e2e/`, `frontend/package.json`, `.github/workflows/ci.yml`.
+
 ## [6.39.2 build 0498] — 2026-12-03 — CI: tidsjobbets "kun disse"-runder beholder "tilbyd tid"
 
 Slutstatussen i tidsjobbet forventer, at SCADA tilbyder tid; de nye "kun disse"-runder gemte med `SERVE=0`. De gemmer nu med `SERVE=1 ALLOW=10.1.1.0/24`. `.github/workflows/ci.yml`.

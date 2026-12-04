@@ -2,6 +2,12 @@
 
 ---
 
+## v6.40.0 — 2026-12-04 — Hurtigere søgning og live-visning
+
+- **Søgning i alarmhistorikken er hurtigere** på store historikker (op til ca. 8 gange). Ved første start efter opdateringen forberedes historikken (under et sekund på 100.000 hændelser).
+- Live-visningen og symbolerne bruger mindre CPU, når mange er logget ind.
+- Bemærk: en opdateret server kan ikke rulles tilbage til v6.39 eller ældre uden en backup fra før opdateringen.
+
 ## v6.39.1 — 2026-12-03 — Tid-siden kan gemme
 
 - Opsætningen på System › Konfiguration › Tid kunne ikke gemmes på Debian (systemets sikkerhedsprofil for chrony afviste kontrollen). Rettet.

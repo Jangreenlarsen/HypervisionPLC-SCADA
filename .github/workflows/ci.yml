@@ -130,6 +130,38 @@ jobs:
       - name: Build
         run: npm run build
 
+  # QA-3: røgtest i en rigtig browser (login, Overview, Alarmer, Trends, log ud) mod backend + mock-PLC + bygget frontend.
+  # Informativ (continue-on-error), til den har kørt stabilt i CI; så fjernes linjen, og jobbet bliver en del af kravene.
+  e2e:
+    name: E2E-røgtest (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.lock
+      - run: python -m pip install --require-hashes -r backend/requirements.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Røgtest
+        working-directory: frontend
+        env:
+          SCADA_E2E_PYTHON: python
+        run: npm run e2e
+
   package:
     name: Pakke
     runs-on: ubuntu-latest

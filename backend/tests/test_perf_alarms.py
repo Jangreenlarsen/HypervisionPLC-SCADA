@@ -256,6 +256,7 @@ def test_long_read_does_not_block_writes_on_main_connection(env):
     for i in range(40):
         db.insert_alarm_event({"ts": float(i), "key": "k", "tag": "", "plc": "", "level": "H", "priority": "low",
                                "event": "raise", "value": i, "username": "", "message": "m"}, 1000)
+    db._execute("UPDATE alarm_events SET search = NULL")            # PERF-4: rækker uden `search` søges felt for felt via pylower (nedenfor gjort langsom)
     db.list_alarm_events(1)                                         # åbner læseforbindelsen
     assert db._rconn is not None
     db._rconn.create_function("pylower", 1, lambda s: (time.sleep(0.02), s)[1], deterministic=True)   # ~2,4 s for hele rækken

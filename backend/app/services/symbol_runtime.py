@@ -130,20 +130,15 @@ class SymbolRuntime:
         self.chosen: dict[tuple[str, str], dict[str, Any]] = {}      # → {"chosen", "chosen_at", "chosen_by"}
         self.states: dict[tuple[str, str], SymbolState] = {}
         self.names: dict[tuple[str, str], str] = {}
-        self._signature: Any = None
+        self._signature: int | None = None   # Database.symbol_gen ved sidste indlæsning
         self._logic_published: set[str] = set()   # logik-pseudo-tags i live-cachen (så slettede blokke ryddes)
         self.flow = FlowEngine(cache)              # flowberegningen (v6.1.0): flow:<tegning>:<element> i l/min
 
     # ------------------------------------------------------------ indlæsning
 
-    def _current_signature(self) -> Any:
-        cfg = self.db._query("SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM symbol_config")[0]
-        drawings = tuple((d["id"], d["active_version"], d["disabled"]) for d in self.db.list_drawings())
-        flowdefs = self.db._query("SELECT COUNT(*) AS n, GROUP_CONCAT(key || value) AS t FROM meta WHERE key LIKE 'symbolflow.%'")[0]
-        return (cfg["n"], cfg["t"], drawings, flowdefs["n"], flowdefs["t"])
-
     def reload(self) -> None:
         """Indlæs konfigurationer for symboler med positioner i de aktive tegningsversioner."""
+        gen = self.db.symbol_gen    # FØR indlæsningen: en skrivning undervejs giver en ny indlæsning næste runde (PERF-3)
         symbols: dict[tuple[str, str], dict[str, Any]] = {}
         names: dict[tuple[str, str], str] = {}
         by_drawing: dict[str, list[dict[str, Any]]] = {}
@@ -179,14 +174,14 @@ class SymbolRuntime:
             self.flow.reload(svgs, self.db.list_symbol_flow())
         except Exception:
             log.exception("Flow: indlæsningen fejlede")
-        self._signature = self._current_signature()
+        self._signature = gen
 
     # ------------------------------------------------------------- beregning
 
     def evaluate(self, now: float | None = None, flow: bool = True) -> None:
         """Positioner, logik og (med `flow`) flowberegningen. Løkken (`run`) beregner flowet i en tråd i stedet."""
         now = time.time() if now is None else now
-        if self._current_signature() != self._signature:
+        if self.db.symbol_gen != self._signature:     # tæller i Database (PERF-3), ikke en forespørgsel hver runde
             self.reload()
         updates: dict[str, LiveValue] = {}
         logic_now: set[str] = set()

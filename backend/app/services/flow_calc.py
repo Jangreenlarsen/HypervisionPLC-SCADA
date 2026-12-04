@@ -745,8 +745,11 @@ class FlowEngine:
         """Tegninger, hvor et input er ændret siden sidst: [(tegning, (topologi, opsætninger, positioner, værdier))]."""
         read = lambda tag: (lv.value if (lv := self.cache.get(tag)) is not None and lv.quality == "good" else None)  # noqa: E731
         out: list[tuple[str, Any]] = []
+        grouped: dict[str, dict[str, dict[str, Any]]] = {}      # ÉN gennemgang af symbolerne, ikke én pr. tegning (PERF-3)
+        for (d, e), c in symbols.items():
+            grouped.setdefault(d, {})[e] = c
         for did, topo in self.topos.items():
-            configs = {e: c for (d, e), c in symbols.items() if d == did}
+            configs = grouped.get(did, {})
             # (v6.4.0) en flowmåler med baseline giver et flow-niveau, også uden en pumpe på tegningen
             by_type = [e.id for e in topo.elements.values() if e.kind == "symbol" and kind_of(self.defs, e.type) == "pump"
                        and not (configs.get(e.id) or {}).get("flow")

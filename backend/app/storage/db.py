@@ -21,7 +21,7 @@ from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 23   # 23: pulse_pending + schedule_state — puls og ugeprogram overlever genstart (v6.26.0, additiv); 22: drawings.parent_id — tegningshierarki, ISA-101 (v6.22.0, additiv); 21: tags.alarm_consequence/alarm_action/alarm_response_min (v6.20.0, additiv); 20: alarm_shelf — udsatte alarme (v6.19.0, additiv); 19: tags.alarm_priority (v6.18.0, additiv); 18: sim_scenarios (v6.5.0, additiv); 17: connection_groups (v6.1.0, additiv); 14: tags.priority (FEATURE_TAG_PRIORITET); 15: signal_paths (v4.2.0, additiv); 16: signalvej som objekt (v5.0.0)
+SCHEMA_VERSION = 24   # 24: alarm_events.search (små bogstaver, til søgning) + indekser på bindings(tag) og alarm_state(tag) (v6.40.0; alarm_events(tag, ts) er målt og udeladt: ingen forespørgsel bruger det, og det gør den scopede historik 3-9 gange langsommere, PERF-3/4, additiv, backfill i _migrate); 23: pulse_pending + schedule_state — puls og ugeprogram overlever genstart (v6.26.0, additiv); 22: drawings.parent_id — tegningshierarki, ISA-101 (v6.22.0, additiv); 21: tags.alarm_consequence/alarm_action/alarm_response_min (v6.20.0, additiv); 20: alarm_shelf — udsatte alarme (v6.19.0, additiv); 19: tags.alarm_priority (v6.18.0, additiv); 18: sim_scenarios (v6.5.0, additiv); 17: connection_groups (v6.1.0, additiv); 14: tags.priority (FEATURE_TAG_PRIORITET); 15: signal_paths (v4.2.0, additiv); 16: signalvej som objekt (v5.0.0)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS bindings (
     params      TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (drawing_id, element, position)
 );
+CREATE INDEX IF NOT EXISTS bindings_tag ON bindings(tag);
 CREATE TABLE IF NOT EXISTS users (
     username             TEXT PRIMARY KEY,
     password_hash        TEXT NOT NULL,
@@ -124,6 +125,7 @@ CREATE TABLE IF NOT EXISTS alarm_state (
     acked_by    TEXT,
     acked_at    REAL
 );
+CREATE INDEX IF NOT EXISTS alarm_state_tag ON alarm_state(tag);
 CREATE TABLE IF NOT EXISTS alarm_shelf (
     key         TEXT PRIMARY KEY,
     tag         TEXT NOT NULL,
@@ -162,7 +164,8 @@ CREATE TABLE IF NOT EXISTS alarm_events (
     event     TEXT NOT NULL,
     value     TEXT NOT NULL DEFAULT 'null',
     username  TEXT NOT NULL DEFAULT '',
-    message   TEXT NOT NULL DEFAULT ''
+    message   TEXT NOT NULL DEFAULT '',
+    search    TEXT                      -- tag, plc og besked med små bogstaver (Python lower(), også æøå), adskilt af linjeskift; NULL = endnu ikke udfyldt
 );
 CREATE INDEX IF NOT EXISTS alarm_events_ts ON alarm_events(ts);
 CREATE TABLE IF NOT EXISTS schedules (
@@ -335,6 +338,20 @@ USER_FIELDS = ("password_hash", "role", "disabled", "must_change_password", "sco
 # ingen af dem er skrevet til — se Database.config_gen)
 CONFIG_TABLES = frozenset({"tags", "drawings", "drawing_versions", "bindings", "symbol_meta", "symbol_config", "symbol_groups",
                            "symbol_group_members", "symbol_group_anims", "library_symbols", "connection_groups"})
+# Tabeller, hvis indhold bestemmer, hvilke symboler runtimen indlæser (PERF-3): tegninger (aktiv version, deaktiveret), versioner og
+# symbolopsætninger. `meta`-nøglerne `symbolflow.*`/`symbolports.*` tælles op eksplicit (se Database.symbol_gen).
+SYMBOL_TABLES = frozenset({"drawings", "drawing_versions", "symbol_config"})
+META_FLOW, META_PORTS, META_TRENDVIEW = "symbolflow.", "symbolports.", "setting.trendview."
+
+
+def prefix_range(prefix: str) -> tuple[str, str]:
+    """(fra, til) så `key >= fra AND key < til` rammer præcis nøgler, der begynder med `prefix` (PERF-4). Bruger primærnøgle-indekset og
+    — i modsætning til `LIKE 'x.%'` — tolker hverken `_` eller `%` i præfikset som jokertegn og skelner store/små bogstaver."""
+    if not prefix or ord(prefix[-1]) >= 0x10FFFF:
+        raise ValueError(f"prefix_range: ugyldigt præfiks {prefix!r}")
+    return prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)
+
+
 _WRITE = re.compile(r'^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`\[]?(\w+)',
                     re.I)
 
@@ -419,6 +436,13 @@ class Catalog(NamedTuple):
     plcs: tuple[Mapping[str, Any], ...]               # sorteret efter nøgle (som list_plcs)
 
 
+def search_text(tag: str, plc: str, message: str) -> str:
+    """Værdien i `alarm_events.search`: tag, PLC og besked med små bogstaver (Python lower(): SQLites egen kender kun ASCII, så
+    æøå ville ikke ramme), adskilt af linjeskift, så et søgeord ikke rammer på tværs af felterne. Skal give samme tekst som
+    backfill i `_migrate` (`pylower(tag || char(10) || plc || char(10) || message)`)."""
+    return f"{tag}\n{plc}\n{message}".lower()
+
+
 def _has_alarm_config(t: Mapping[str, Any]) -> bool:
     return t["alarm_on"] is not None or any(t[f"alarm_{k}"] is not None for k in ("hh", "h", "l", "ll"))
 
@@ -448,6 +472,10 @@ class Database:
         self.config_gen = 0
         # Tæller skrivninger (og tilbagerulninger) der ændrer PLC'er eller tags — nøglen til `catalog()` (PERF-1)
         self.catalog_gen = 0
+        # Tæller skrivninger, der ændrer hvilke symboler runtimen skal indlæse: tegninger/versioner/symbolopsætninger (via `_trace`)
+        # og meta `symbolflow.*`/`symbolports.*` (eksplicit, bagefter skrivningen). Erstatter signaturen, runtimen før lavede med
+        # SQL hver runde (PERF-3). Læs tælleren FØR indlæsningen, ikke efter (en skrivning midt i giver så en ny indlæsning).
+        self.symbol_gen = 0
         self._catalog: Catalog | None = None
         # Læseforbindelse til tunge forespørgsler (alarmhistorik, audit — PERF-2): åbnes ved første brug, egen lås, så en lang
         # læsning aldrig holder skrivelåsen (login, alarmevaluering).
@@ -475,8 +503,20 @@ class Database:
                 self.config_gen += 1
             if table in ("tags", "plcs"):
                 self.catalog_gen += 1
+            if table in SYMBOL_TABLES:
+                self.symbol_gen += 1
         elif sql.lstrip()[:8].upper() == "ROLLBACK":
-            self.catalog_gen += 1    # en tilbagerullet skrivning kan have nået at blive læst midt i transaktionen
+            self._invalidate()       # en tilbagerullet skrivning kan have nået at blive læst midt i transaktionen
+
+    def invalidate_symbols(self) -> None:
+        """Få symbol-runtimen til at indlæse igen (fx efter at tegningsfilerne er skiftet tilbage ved en fejlet gendannelse)."""
+        with self._lock:
+            self.symbol_gen += 1
+
+    def _invalidate(self) -> None:
+        """Ugyldiggør gemte billeder af tags/PLC'er og symboler (efter en tilbagerulning eller tabt transaktion)."""
+        self.catalog_gen += 1
+        self.symbol_gen += 1
 
     def _migrate(self) -> None:
         """Tilføj kolonner til eksisterende databaser (CREATE TABLE IF NOT EXISTS ændrer ikke gamle tabeller)."""
@@ -501,6 +541,19 @@ class Database:
             self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_username_ci ON users(lower(username))")
         except sqlite3.IntegrityError:
             log.warning("Brugernavne med forskellig store/små bogstaver findes allerede — unikt indeks springes over")
+        event_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(alarm_events)").fetchall()}
+        if "search" not in event_cols:
+            # v6.40.0 (schema 24): søgekolonnen til alarmhistorikken. NULL på gamle rækker udfyldes lige nedenfor.
+            self._conn.execute("ALTER TABLE alarm_events ADD COLUMN search TEXT")
+        # Backfill (også efter en afbrudt migrering og for rækker skrevet uden `search`): ét UPDATE er atomart, så en afbrydelse
+        # lader rækkerne stå som NULL, og næste start tager dem igen. Søgningen falder tilbage til felterne for rækker med NULL.
+        # En fejl her (fuld disk, låst database) må ikke stoppe opstarten: backfill er en optimering, ikke en forudsætning.
+        try:
+            if self._conn.execute("SELECT 1 FROM alarm_events WHERE search IS NULL LIMIT 1").fetchone() is not None:
+                self._conn.execute("UPDATE alarm_events SET search = pylower(tag || char(10) || plc || char(10) || message) "
+                                   "WHERE search IS NULL")
+        except sqlite3.OperationalError as exc:
+            log.warning("Søgekolonnen i alarmhistorikken kunne ikke udfyldes (%s) — prøves igen ved næste start; søgningen virker", exc)
         self._conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
 
     def close(self) -> None:
@@ -562,7 +615,7 @@ class Database:
                 yield
                 self._conn.execute("COMMIT")
             except BaseException:
-                self.catalog_gen += 1
+                self._invalidate()
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
@@ -582,7 +635,7 @@ class Database:
     def _lose(self, why: BaseException | None = None) -> TransactionLost:
         """Den yderste transaktion er væk: glem savepoints, ugyldiggør kataloget og giv den fejl, kalderen skal kaste."""
         self._sp.clear()
-        self.catalog_gen += 1
+        self._invalidate()
         err = TransactionLost("Databasen rullede transaktionen tilbage (fx fuld disk eller I/O-fejl) — skrivningerne i den er tabt")
         err.__cause__ = why
         return err
@@ -601,7 +654,7 @@ class Database:
     def _sp_rollback(self) -> None:
         """Rul tilbage til (og frigiv) det yderste åbne savepoint. Kataloget ugyldiggøres: en rullet skrivning kan være læst."""
         name = self._sp[-1]
-        self.catalog_gen += 1
+        self._invalidate()
         try:
             self._conn.execute(f"ROLLBACK TO {name}")
             self._conn.execute(f"RELEASE {name}")
@@ -629,7 +682,7 @@ class Database:
             if self._sp:
                 self._sp_rollback()
         else:
-            self.catalog_gen += 1
+            self._invalidate()
             cur.execute("ROLLBACK")
 
     def _tx_open(self) -> bool:
@@ -888,7 +941,7 @@ class Database:
     # Tilslutningspunkter pr. bibliotekssymbol (symbol-editoren): meta-nøgle symbolports.<type> → JSON [[fx, fy], …]
     def list_symbol_ports(self) -> dict[str, list[list[float]]]:
         out: dict[str, list[list[float]]] = {}
-        for r in self._query("SELECT key, value FROM meta WHERE key LIKE 'symbolports.%' ORDER BY key"):
+        for r in self._query("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key", prefix_range(META_PORTS)):
             try:
                 ports = json.loads(r["value"])
             except ValueError:
@@ -899,17 +952,20 @@ class Database:
 
     def set_symbol_ports(self, sym_type: str, ports: list[list[float]] | None) -> bool:
         """Gem (ports) eller slet (None). → om der var noget (ved gem altid True)."""
-        key = f"symbolports.{sym_type}"
+        key = f"{META_PORTS}{sym_type}"
         if ports is None:
-            return self._execute("DELETE FROM meta WHERE key = ?", (key,)) > 0
+            had = self._execute("DELETE FROM meta WHERE key = ?", (key,)) > 0
+            self.symbol_gen += 1     # (efter skrivningen: se `symbol_gen`)
+            return had
         self._execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                       (key, json.dumps(ports)))
+        self.symbol_gen += 1
         return True
 
     def list_symbol_flow(self) -> dict[str, dict[str, Any]]:
         """Rettede ind/ud-definitioner pr. symboltype (v4.13.0): {type: {ports, ways}}."""
         out: dict[str, dict[str, Any]] = {}
-        for r in self._query("SELECT key, value FROM meta WHERE key LIKE 'symbolflow.%' ORDER BY key"):
+        for r in self._query("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key", prefix_range(META_FLOW)):
             try:
                 d = json.loads(r["value"])
             except ValueError:
@@ -920,16 +976,19 @@ class Database:
 
     def set_symbol_flow(self, sym_type: str, flow: dict[str, Any] | None) -> bool:
         """Gem (flow) eller slet (None). → om der var noget (ved gem altid True)."""
-        key = f"symbolflow.{sym_type}"
+        key = f"{META_FLOW}{sym_type}"
         # (v6.3.0) profilen styrer de effektive bindinger (rørstykke-typer, portenes dele): `meta` er ikke en CONFIG_TABLE, så
-        # generationen tælles op her — ellers viser Overview og adgangen forældede bindinger
+        # generationen tælles op her — ellers viser Overview og adgangen forældede bindinger. Det samme gælder `symbol_gen`
+        # (symbol-runtimen indlæser profilerne igen, PERF-3).
         if flow is None:
             had = self._execute("DELETE FROM meta WHERE key = ?", (key,)) > 0
             self.config_gen += 1
+            self.symbol_gen += 1
             return had
         self._execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                       (key, json.dumps(flow)))
         self.config_gen += 1
+        self.symbol_gen += 1
         return True
 
     # ------------------------------------------------------- egne symboler i biblioteket (v3.28.0)
@@ -1035,7 +1094,7 @@ class Database:
 
     def list_trend_views(self) -> list[dict[str, Any]]:
         out = []
-        for r in self._query("SELECT value FROM meta WHERE key LIKE 'setting.trendview.%'"):
+        for r in self._query("SELECT value FROM meta WHERE key >= ? AND key < ?", prefix_range(META_TRENDVIEW)):
             try:
                 out.append(json.loads(r["value"]))
             except ValueError:
@@ -1769,13 +1828,14 @@ class Database:
         self._execute("DELETE FROM alarm_shelf WHERE key = ?", (key,))
 
     def insert_alarm_event(self, entry: dict[str, Any], keep: int) -> None:
+        message = entry.get("message", "")
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO alarm_events(ts, key, tag, plc, level, priority, event, value, username, message) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO alarm_events(ts, key, tag, plc, level, priority, event, value, username, message, search) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (entry["ts"], entry["key"], entry["tag"], entry["plc"], entry["level"], entry["priority"],
                  entry["event"], json.dumps(entry.get("value"), default=str), entry.get("username", ""),
-                 entry.get("message", "")))
+                 message, search_text(entry["tag"], entry["plc"], message)))
             if cur.lastrowid and cur.lastrowid % 500 == 0:
                 self._conn.execute("DELETE FROM alarm_events WHERE id <= ?", (cur.lastrowid - keep,))
 
@@ -1789,8 +1849,15 @@ class Database:
         args: list[Any] = []
         needle = q.strip().lower()
         if needle:
-            where.append("(instr(pylower(tag), ?) > 0 OR instr(pylower(plc), ?) > 0 OR instr(pylower(message), ?) > 0)")
-            args += [needle, needle, needle]
+            by_field = "(instr(pylower(tag), ?) > 0 OR instr(pylower(plc), ?) > 0 OR instr(pylower(message), ?) > 0)"
+            if "\n" in needle:
+                # (søgekolonnen skiller felterne med linjeskift — et søgeord med linjeskift kunne ramme på tværs af felter)
+                where.append(by_field)
+                args += [needle, needle, needle]
+            else:
+                # PERF-4: ét instr på den forud små-bogstavede kolonne; rækker uden (NULL: skrevet uden `search`) søges felt for felt
+                where.append(f"(CASE WHEN search IS NULL THEN {by_field} ELSE instr(search, ?) > 0 END)")
+                args += [needle, needle, needle, needle]
         if ts_from is not None:
             where.append("ts >= ?")
             args.append(ts_from)
@@ -1826,6 +1893,7 @@ class Database:
         rows = self._query_ro(sql, tuple(args) + (limit,))   # læseforbindelsen: op til 50.000 rækker holder ikke skrivelåsen (PERF-2)
         for r in rows:
             r["value"] = json.loads(r["value"])
+            r.pop("search", None)      # intern søgekolonne (PERF-4) — ikke en del af API'et
         return rows
 
     def alarm_kpi(self, now: float, top_n: int = 5, top_days: float = 7.0) -> dict[str, Any]:
@@ -2101,15 +2169,16 @@ class Database:
                          json.dumps(s["exceptions"]), now, now))
                 # Start-tegningen følger projektet (samme transaktion — kan ikke pege på en tegning der ikke findes)
                 cur.execute("DELETE FROM meta WHERE key = 'setting.start_drawing'")
-                cur.execute("DELETE FROM meta WHERE key LIKE 'setting.trendview.%'")
-                cur.execute("DELETE FROM meta WHERE key LIKE 'symbolports.%'")
+                cur.execute("DELETE FROM meta WHERE key >= ? AND key < ?", prefix_range(META_TRENDVIEW))
+                cur.execute("DELETE FROM meta WHERE key >= ? AND key < ?", prefix_range(META_PORTS))
                 for sym_type, ports in (data.get("symbol_ports") or {}).items():
-                    cur.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (f"symbolports.{sym_type}", json.dumps(ports)))
+                    cur.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (f"{META_PORTS}{sym_type}", json.dumps(ports)))
                 # Ind/ud-definitioner (v4.13.0) — kun hvis backuppen har dem (ældre backups: uændret)
                 if "symbol_flow" in data:
-                    cur.execute("DELETE FROM meta WHERE key LIKE 'symbolflow.%'")
+                    cur.execute("DELETE FROM meta WHERE key >= ? AND key < ?", prefix_range(META_FLOW))
                     for sym_type, flow in (data.get("symbol_flow") or {}).items():
-                        cur.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (f"symbolflow.{sym_type}", json.dumps(flow)))
+                        cur.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (f"{META_FLOW}{sym_type}", json.dumps(flow)))
+                self.symbol_gen += 1     # (drawings tælles allerede op af _trace; her også ports/flow i meta)
                 # Egne symboler og bibliotekets opdeling (v3.28.0) — kun hvis backuppen har dem (ældre backups: uændret)
                 if "library_symbols" in data:
                     cur.execute("DELETE FROM library_symbols")
