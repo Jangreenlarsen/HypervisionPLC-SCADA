@@ -22,10 +22,10 @@ export interface PlcClock {
 }
 export interface TimePlcRow {
   key: string; name: string; enabled: boolean; running: boolean; base_url: string; subnet_hint: string; clock: PlcClock | null;
-  scada_address: string; can_use_scada: boolean; why_not: string;
+  scada_address: string; address_source: 'given' | 'derived' | ''; can_use_scada: boolean; why_not: string;
 }
 export interface TimeStatus {
-  enabled: boolean; config: TimeConfigValues & { request_id: string; requested_at: number }; apply: TimeApply; server: TimeServer | null;
+  enabled: boolean; config: TimeConfigValues & { request_id: string; requested_at: number }; scada_address: string; apply: TimeApply; server: TimeServer | null;
   clock: TimeClockInfo; alarm: { enabled: boolean; drift_s: number }; public_nets: string[]; only_lost: boolean; plcs: TimePlcRow[]; plc_poll_s: number;
 }
 export interface PlcNtpChange { old: PlcNtp; new: PlcNtp; persisted: boolean; verified: boolean; unchanged?: boolean; warning: string }
@@ -105,10 +105,22 @@ export function suggestNets(plcs: Pick<TimePlcRow, 'subnet_hint'>[], current: st
   return out;
 }
 
+/** Hvilken adresse PLC'erne får som NTP-server, og hvorfra: den angivne (ét fælles svar) eller den udledte pr. PLC. Tom liste, hvis ingen PLC kan bruges endnu. */
+export function addressUsage(given: string, plcs: Pick<TimePlcRow, 'name' | 'scada_address'>[]): string {
+  if (given) return `Bruges til alle PLC'er: ${given} (angivet)`;
+  const derived = plcs.filter((p) => p.scada_address).map((p) => `${p.name}: ${p.scada_address}`);
+  return derived.length ? `Udledt af SCADA (ruten til hver PLC): ${derived.join(', ')}` : 'Udledes af SCADA, når en PLC kan nås (ruten til PLC\'en)';
+}
+
+/** Er adressefeltet ændret i forhold til den gemte? (blanktegn og store/små bogstaver tæller ikke) */
+export function addressDirty(field: string, saved: string): boolean {
+  return field.trim().toLowerCase() !== saved;
+}
+
 /** Teksten i bekræftelsesdialogen før en PLC's NTP-opsætning skrives: hvad der er nu → hvad der skrives. */
-export function confirmUseScada(name: string, old: PlcNtp | undefined, next: { server: string; timezone: string; interval: number }, persist: boolean): string {
+export function confirmUseScada(name: string, old: PlcNtp | undefined, next: { server: string; timezone: string; interval: number; source?: string }, persist: boolean): string {
   const now = old ? `${old.enabled ? 'NTP til' : 'NTP fra'}, server ${old.server || '—'}, tidszone ${old.timezone || '—'}, hver ${old.sync_interval_min ?? '—'}. min` : 'ukendt (ikke målt)';
-  return `Lad ${name} hente tid fra SCADA?\n\nNu: ${now}\nBliver: NTP til, server ${next.server}, tidszone ${next.timezone}, hver ${next.interval}. min\n\n`
+  return `Lad ${name} hente tid fra SCADA?\n\nNu: ${now}\nBliver: NTP til, server ${next.server}${next.source === 'given' ? ' (angivet adresse)' : ''}, tidszone ${next.timezone}, hver ${next.interval}. min\n\n`
     + 'Ændringen anvendes straks på PLC\'en. Den nuværende opsætning vises bagefter, så den kan sættes tilbage.'
     + (persist ? '\n\nOpsætningen gemmes også varigt på PLC\'en (PLC\'ens "save" gemmer hele dens konfiguration, også andre ændringer, der endnu kun ligger i dens hukommelse).' : '\n\nOpsætningen gemmes IKKE varigt: den går tabt ved en genstart af PLC\'en.');
 }

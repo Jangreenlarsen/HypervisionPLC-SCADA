@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..services import timesync
 from ..services.auth import CurrentUser
@@ -37,6 +37,11 @@ class AlarmBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
     drift_s: float
+
+
+class ScadaAddressBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    address: str = Field(default="", max_length=253)
 
 
 class UseScadaBody(BaseModel):
@@ -96,6 +101,17 @@ async def put_alarm(body: AlarmBody, request: Request) -> dict[str, Any]:
     old = svc.alarm_config()
     new = svc.save_alarm_config(body.model_dump())
     audit(request, "system.config.time.alarm", "", {"old": old, "new": new})
+    return await _full(request)
+
+
+@router.put("/scada-address")
+async def put_scada_address(body: ScadaAddressBody, request: Request,
+                            user: CurrentUser = Depends(require("admin"))) -> dict[str, Any]:
+    """SCADA's adresse set fra PLC'erne (valgfri; tom = udled den). Bruges af 'Brug SCADA som tidsserver' i stedet for den udledte —
+    nødvendig bag NAT. Skriver intet til PLC'erne; ændringen auditeres med gammel → ny."""
+    old, new = _svc(request).save_scada_address(body.address, user.username)
+    if old != new:      # uændret værdi (direkte API-kald) giver ingen audit-række
+        audit(request, "system.config.time.scada_address", new, {"old": old, "new": new})
     return await _full(request)
 
 

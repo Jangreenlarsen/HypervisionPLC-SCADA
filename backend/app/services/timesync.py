@@ -181,22 +181,49 @@ def validate_servers(raw: Any) -> list[str]:
         name = item.strip().lower()
         if not name:
             continue
-        if not _HOST.fullmatch(name):
-            raise ServiceError(400, f"Tidsserver: '{item.strip()[:60]}' er ikke et gyldigt værtsnavn eller en IPv4-adresse")
-        if _DOTTED.fullmatch(name):
-            try:
-                ip = ipaddress.IPv4Address(name)
-            except ValueError:
-                raise ServiceError(400, f"Tidsserver: '{name}' er ikke en gyldig IPv4-adresse") from None
-            if ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.packed[0] == 0:
-                raise ServiceError(400, f"Tidsserver: {ip} kan ikke bruges som tidsserver")
-        if name in ("localhost", "localhost.localdomain"):
-            raise ServiceError(400, "Tidsserver: 'localhost' kan ikke bruges som tidsserver")
+        _check_host(name, item, "Tidsserver", "som tidsserver")
         if name not in out:
             out.append(name)
     if len(out) > MAX_SERVERS:
         raise ServiceError(400, f"Tidsservere: højst {MAX_SERVERS}")
     return out
+
+
+def _check_host(name: str, raw: str, label: str, use: str) -> None:
+    """Et værtsnavn eller en IPv4-adresse (`name` er allerede strippet og med små bogstaver). Ingen loopback, link-local, multicast m.m."""
+    if not _HOST.fullmatch(name):
+        raise ServiceError(400, f"{label}: '{raw.strip()[:60]}' er ikke et gyldigt værtsnavn eller en IPv4-adresse")
+    labels = name.rstrip(".").split(".")
+    if not _DOTTED.fullmatch(name) and (labels[-1].isdigit() or re.fullmatch(r"0x[0-9a-f]*", labels[-1])):
+        # talformer som 0x7f000001 / 0x7f.0.0.1 / 127.1 læses af inet_aton-agtige resolvere som IP (fx loopback) — RFC 3696 §2:
+        # et værtsnavns sidste label er aldrig rent numerisk
+        raise ServiceError(400, f"{label}: '{raw.strip()[:60]}' ligner en IP-adresse i en uventet talform — skriv den som a.b.c.d")
+    if _DOTTED.fullmatch(name):
+        try:
+            ip = ipaddress.IPv4Address(name)
+        except ValueError:
+            raise ServiceError(400, f"{label}: '{name}' er ikke en gyldig IPv4-adresse") from None
+        if ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.packed[0] == 0:
+            raise ServiceError(400, f"{label}: {ip} kan ikke bruges {use}")
+    if name in ("localhost", "localhost.localdomain"):
+        raise ServiceError(400, f"{label}: 'localhost' kan ikke bruges {use}")
+
+
+def validate_scada_address(raw: Any) -> str:
+    """SCADA's adresse set fra PLC'erne (valgfri): én IPv4-adresse eller ét værtsnavn. Tom (eller None) = udled den fra ruten til PLC'en.
+    Skrives til PLC'ens NTP-server-felt, så den må højst fylde PLC'ens 47 tegn."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ServiceError(400, "Adresse til PLC'erne: skriv en IPv4-adresse eller et værtsnavn")
+    text = raw.strip()
+    if not text:
+        return ""
+    name = text.lower()
+    _check_host(name, text, "Adresse til PLC'erne", "som adresse til tidsserveren")
+    if len(name) > NTP_TEXT_MAX or not _PLC_SERVER.fullmatch(name):
+        raise ServiceError(400, f"Adresse til PLC'erne: højst {NTP_TEXT_MAX} tegn (PLC'ens felt til NTP-serveren)")
+    return name
 
 
 def validate_nets(raw: Any) -> list[str]:
@@ -383,6 +410,27 @@ class TimeService:
         """Er SCADA sat op til at tilbyde tid? (Status: manglende chrony er kun et problem, hvis den skal bruges.)"""
         return bool(self.config()["serve"])
 
+    def scada_address(self) -> str:
+        """SCADA's angivne adresse set fra PLC'erne ('' = udledes fra ruten til hver PLC). En ugyldig gemt værdi ignoreres (med en advarsel)."""
+        raw = sysconfig.read_settings(self.data_dir).get("time_scada_address")
+        try:
+            return validate_scada_address(raw.get("address") if isinstance(raw, dict) else None)
+        except ServiceError as exc:
+            if getattr(self, "_bad_address_warned", None) != exc.message:     # én advarsel pr. ugyldig værdi, ikke pr. kald/PLC
+                self._bad_address_warned = exc.message
+                log.warning("Den gemte adresse til PLC'erne er ugyldig og ignoreres: %s", exc.message)
+            return ""
+
+    def save_scada_address(self, raw: Any, actor: str = "") -> tuple[str, str]:
+        """Gem adressen (valideret). Returnerer (gammel, ny). Skriver intet til PLC'erne — den bruges først, når 'Brug SCADA som tidsserver'
+        køres. Ingen hjælper involveret, så den kan gemmes også uden tidshjælperen."""
+        new = validate_scada_address(raw)
+        with self._request_lock:        # læs-og-skriv under lås (to samtidige gemninger giver ellers en forkert 'gammel' i audit)
+            old = self.scada_address()
+            sysconfig.save_section(self.data_dir, "time_scada_address", {"address": new})
+        log.warning("SCADA's adresse til PLC'erne ændret af %s: '%s' → '%s'", actor or "?", old, new)
+        return old, new
+
     def alarm_config(self) -> dict[str, Any]:
         raw = sysconfig.read_settings(self.data_dir).get("time_alarm")
         try:
@@ -508,7 +556,7 @@ class TimeService:
         # "Brug kun disse servere" er ønsket og anvendt, men chrony.conf har ingen udkommenterede linjer (fx gendannet af en pakkeopgradering)
         only_lost = bool(cfg["only_servers"] and apply["state"] == "applied" and server and server.get("fresh") and server.get("chrony_installed")
                          and not server.get("conf_disabled"))
-        return {"enabled": self.enabled, "config": cfg, "apply": apply, "server": server, "only_lost": only_lost,
+        return {"enabled": self.enabled, "config": cfg, "scada_address": self.scada_address(), "apply": apply, "server": server, "only_lost": only_lost,
                 "clock": self.clock_info(), "alarm": self.alarm_config(), "public_nets": public}
 
     # ------------------------------------------------------------- PLC'ernes ur
@@ -700,14 +748,14 @@ class TimeService:
             plan = await self._plan(plc, cfg, server)
             rows.append({"key": key, "name": plc["name"], "enabled": bool(plc["enabled"]), "running": self._runtime(key) is not None,
                          "base_url": plc["base_url"], "subnet_hint": plc_subnet_hint(plc["base_url"]),
-                         "clock": self.plc_clock.get(key), "scada_address": plan["server"], "can_use_scada": plan["ok"],
-                         "why_not": plan["why"]})
+                         "clock": self.plc_clock.get(key), "scada_address": plan["server"], "address_source": plan["source"],
+                         "can_use_scada": plan["ok"], "why_not": plan["why"]})
         return rows
 
     async def _plan(self, plc: dict[str, Any], cfg: dict[str, Any], server: dict[str, Any] | None) -> dict[str, Any]:
         """Hvad 'Brug SCADA som tidsserver' ville skrive til PLC'en, og om det kan lade sig gøre nu. Alle forudsætninger tjekkes her
         (også før en samlet kørsel mod alle PLC'er)."""
-        out: dict[str, Any] = {"ok": False, "why": "", "server": "", "plc_ip": ""}
+        out: dict[str, Any] = {"ok": False, "why": "", "server": "", "plc_ip": "", "source": ""}
         if not plc["enabled"] or self._runtime(plc["key"]) is None:
             out["why"] = "PLC'en er deaktiveret eller kører ikke"
             return out
@@ -738,7 +786,8 @@ class TimeService:
         except OSError as exc:
             out["why"] = f"SCADA'ens adresse på vejen til PLC'en kan ikke findes ({exc})"
             return out
-        out["server"], out["plc_ip"] = local, ip
+        given = self.scada_address()      # angivet (fx bag NAT): bruges i stedet for den udledte
+        out["server"], out["plc_ip"], out["source"] = given or local, ip, "given" if given else "derived"
         nets = [ipaddress.IPv4Network(n) for n in cfg["allow"]]
         if not any(ipaddress.IPv4Address(ip) in n for n in nets):
             out["why"] = f"PLC'ens adresse {ip} ligger ikke i et net, SCADA tilbyder tid til — tilføj nettet under Tidsserver og gem"

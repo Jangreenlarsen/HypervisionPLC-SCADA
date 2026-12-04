@@ -16,6 +16,7 @@
   import Lazy from './lib/Lazy.svelte';
   import { assist, refreshAssist, resetAssist } from './lib/assistStore.svelte';
   import { clearTurns } from './lib/assistTurns';
+  import { confirmLogout, setPanelUi } from './lib/panelUi';
 
 
   let route = $state(location.hash.slice(1) || 'overview');
@@ -266,6 +267,15 @@
     return () => clearTimeout(t);
   });
   // Driftpanelet må åbne Alarmer (kvittering) og Trends fra genvejene i tegningen; rettighederne håndhæves i backend
+  // BET-7: store klikflader (44 px) i hele panelvisningen — også i dialoger uden for <main> (klassen sidder på <body>)
+  $effect(() => {
+    setPanelUi(isPanel);
+    return () => setPanelUi(false);
+  });
+  // BET-7: på driftpanelet kræver "Log ud" en bekræftelse (Annullér har fokus, Esc annullerer); andre roller logger ud som før
+  async function logoutPanel(): Promise<void> {
+    if (await confirmLogout(me?.role)) await logout();
+  }
   const panelPage = $derived(isPanel && (page === 'alarms' || page === 'trends') ? page : null);
 </script>
 
@@ -288,7 +298,7 @@
     {:else if panelPage === 'trends'}
       <Lazy load={() => import('./pages/Trends.svelte')} canEdit={false} {route} />
     {:else}
-      <Overview {route} canOperate={true} panel role="panel" username={me?.username ?? ''} sourceUrl={info?.source_url ?? ''} onlogout={logout} />
+      <Overview {route} canOperate={true} panel role="panel" username={me?.username ?? ''} sourceUrl={info?.source_url ?? ''} onlogout={logoutPanel} />
     {/if}
   </main>
 {:else}

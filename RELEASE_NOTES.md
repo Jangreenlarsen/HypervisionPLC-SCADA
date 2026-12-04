@@ -2,6 +2,15 @@
 
 ---
 
+## v6.43.0 — 2026-12-04 — Tid: adresse til PLC'erne
+
+- Står SCADA bag NAT eller en proxy, kan du nu under **System › Konfiguration › Tid** angive den adresse, PLC'erne skal bruge som tidsserver. *Brug SCADA som tidsserver* bruger den i stedet for den adresse, SCADA selv udleder.
+
+## v6.42.0 — 2026-12-04 — Større knapper på driftpanelet
+
+- På driftpanelet er alle knapper og felter mindst 44 px, så de er lette at ramme på en berøringsskærm.
+- **Log ud** fra driftpanelet beder nu om bekræftelse, så ingen logger panelet ud ved et uheld.
+
 ## v6.41.0 — 2026-12-04 — Hover-info på symbolerne
 
 - **Hold musen over et symbol på Overview** for at se dets tags med værdi og alder, PLC'ens tilstand, aktive alarmer og om symbolet kan betjenes. Slås til/fra med knappen *Hover-info* i Overview eller på siden Alarmer. Standard: til for teknikere og admin, fra for operatører og driftpanelet.

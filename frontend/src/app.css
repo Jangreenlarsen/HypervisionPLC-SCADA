@@ -189,3 +189,14 @@ text.hv-nav-badge-active, text.hv-nav-badge-unack { fill: #fff; }
 
 /* Et flueben/radio i en flex-etiket (label.check) må aldrig klemmes sammen af en lang tekst (set i System › Konfiguration › Tid) */
 label.check > input[type="checkbox"], label.check > input[type="radio"] { flex: none; }
+
+/* Driftpanelet (BET-7, WCAG 2.5.5): alle betjeningsflader mindst 44 x 44 px, uanset side og dialog. Klassen sættes kun for rollen
+   "panel" (lib/panelUi.ts, App.svelte) — alle andre roller har uændret layout. Kun minimumsmål: intet får fast størrelse, så intet
+   flytter sig ved klik (knapper med skiftende tekst har fortsat deres egen faste bredde). */
+body.panel-ui :is(button, a.btn, select, summary, [role="button"], [role="menuitem"], [role="tab"]) { min-height: 44px; min-width: 44px; }
+body.panel-ui :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"]), textarea) { min-height: 44px; }
+body.panel-ui input[type="range"] { min-height: 44px; }
+/* flueben/radio: selve feltet er lille, så hele etiketten (felt + tekst) er klikfladen */
+body.panel-ui label:has(> input[type="checkbox"], > input[type="radio"]) { display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; min-width: 44px; }
+body.panel-ui input[type="checkbox"], body.panel-ui input[type="radio"] { width: 1.4rem; height: 1.4rem; }
+body.panel-ui .src-float { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
