@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.0 build 0520] — 2026-12-04 — QA-6 frontend: Tegn-editoren og symbolguiden delt op
+
+Ren omstrukturering. `pages/DrawEditor.svelte` (2028 → 210 linjer) er en skal om controllere i `lib/draw/*.svelte.ts` (session, drawingIO, drafts, connState, messageCenter, symbolActions, palette) og rene moduler (`editorTypes`, `editorPrefs`, `connCheck`, `messages` med tests) samt komponenter (`DrawToolbar`, menuer, `SizePanel`, `SelectionPanel`, `SymbolPalette`, `DrawDialogs`). `lib/SymbolGuide.svelte` (1453 → 170) bruger ny `lib/guide/` (`guideSession`, `guideEdit`, `guideLogic` med test, en komponent pr. trin + `Look*`). Kladder/autosave, base_version, changeTracker, modalGuard og SIK-10's scoping er flyttet uændret; `engine.ts` urørt. Bevis: 42 skærmbilleder før/efter ved 1600 og 500 px (41 pixel-identiske, 1 med 6 px anti-aliasing), vitest 1502 → 1528, e2e 9/9. `ARCHITECTURE.md`.
+
 ## [6.51.0 build 0519] — 2026-12-04 — QA-6 backend: db.py og symbols.py delt op; API-laget uden direkte DB-kald
 
 Ren omstrukturering, ingen adfærdsændring (AST-sammenligning: alle 222 db- og 116 symbols-definitioner identiske; offentligt API uændret). `storage/db.py` (2425 → 196 linjer) er facaden `Database`; metoderne i 15 `db_*.py`-mixins. `services/symbols.py` (1807 → 412) med `symbols_{validate,models,view,logic,plan,refs}.py`; alle navne re-eksporteres. API-laget kalder ikke længere databasen direkte: ny `services/trend_query.py` (energy, trends, system_config), `manager.plc_catalog()/catalog_gen()` (live_ws), `health.deep_probes()` (routes); `API_DB_ALLOWLIST` er tom. `tool.release_schema()` læser `SCHEMA_VERSION` fra `db_schema.py` (fallback `db.py` for ældre releases) — ellers havde OTA-tjekket givet None. Tests: `test_qa6_split.py`. `ARCHITECTURE.md`.

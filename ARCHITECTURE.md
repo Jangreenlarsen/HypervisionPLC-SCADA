@@ -43,7 +43,7 @@ Baggrund og begrundelser: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.m
 └──────────────────────┘
 ```
 
-**Håndhævet af `backend/tests/test_architecture.py` (QA-5):** lagrækkefølgen (api → services → storage/plc/llm, intet baglæns), udgående HTTP kun i `app/plc/` (plus en begrundet allowlist), `subprocess` kun i en begrundet allowlist, og API-laget uden direkte DB-kald (en udløbsdateret allowlist, der kun kan skrumpe). Regler, der findes i både backend og frontend, testes mod de samme vektorer i `shared/testvectors/`.
+**Håndhævet af `backend/tests/test_architecture.py` (QA-5):** lagrækkefølgen (api → services → storage/plc/llm, intet baglæns), udgående HTTP kun i `app/plc/` (plus en begrundet allowlist), `subprocess` kun i en begrundet allowlist, og API-laget uden direkte DB-kald (QA-6: allowlisten er tom; trend-databasen nås via `services/trend_query.py`, PLC-kataloget via `services/manager.py`, helbredstjek via `services/health.py`). Regler, der findes i både backend og frontend, testes mod de samme vektorer i `shared/testvectors/`.
 
 ---
 
@@ -80,6 +80,7 @@ Baggrund og begrundelser: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.m
 ### Lag 4b — Lager
 - **Ansvar**: SQLite-tabeller (plcs, tags, drawings, drawing_versions, bindings, users, audit, alarmer), SVG-filer pr. version, secrets. Trend-historik ligger i en separat `trends.db` (samples uden rowid, PK tag+tid), så store datamængder ikke belaster konfigurationsdatabasen. Begge databaser kører WAL med `synchronous=NORMAL` (ingen korruption ved strømsvigt; højst de seneste transaktioner tabes) og har en skrivebeskyttet læseforbindelse til tunge forespørgsler (alarmhistorik, audit, trend-serier), så skrivelåsen aldrig holdes af en lang læsning. `Database.catalog()` giver et genbrugt, skrivebeskyttet øjebliksbillede af PLC'er og tags til de hurtige løkker, og `Database.transaction()` samler en alarmevaluerings skrivninger i én transaktion.
 - **Filer**: `backend/app/storage/`, data i `data/` (git-ignoreret)
+- **Opdeling (QA-6)**: `storage/db.py` er facaden `Database` (forbindelse, låse, trace, katalog) med metoderne i mixin-moduler `db_*.py` efter emne (skema/migrering `db_schema`, transaktioner `db_tx`, tags, tegninger, symbolgrupper, brugere, alarmer, eskalering, runtime, projekt-eksport …) og fælles konstanter i `db_common`. Samme mønster i lag 3: `services/symbols.py` (`SymbolService`) med skema, kilde-henvisninger, logik, skriveplan, visning og validering i `symbols_*.py`. Alle navne importeres stadig fra `db`/`symbols`; nye moduler bor i samme lag. Frontend: Tegn-editoren (`pages/DrawEditor.svelte`) er en tynd skal om controllere i `lib/draw/*.svelte.ts` (session, tegning ind/ud, kladder, forbindelser, meddelelser, symbolhandlinger, palet) og komponenter (`DrawToolbar`, menuer, paneler, `DrawDialogs`); symbolguiden (`lib/SymbolGuide.svelte`) bruger `lib/guide/` (`guideSession`, `guideEdit`, `guideLogic` og en komponent pr. trin).
 - **Regler**: Opdateringer skriver kun ændrede felter (ingen read-modify-write af hele rækker/dokumenter).
 
 ---
