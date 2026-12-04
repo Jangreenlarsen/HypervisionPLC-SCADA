@@ -117,6 +117,11 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.metric("scada_plc_poll_cycles_total", "counter", "Gennemførte poll-runder siden start", per("cycles"))
     x.metric("scada_plc_poll_errors_total", "counter", "Poll-runder med fejl siden start", per("errors"))
 
+    rp = d.get("reports") or {}
+    x.counter("scada_reports_total", "Beregnede rapporter (Rapporter) siden start", rp.get("runs"))
+    x.counter("scada_reports_rejected_total", "Afviste rapporter (loft, ugyldigt valg) siden start", rp.get("rejected"))
+    x.counter("scada_reports_busy_total", "Rapporter afvist fordi to allerede beregnes, siden start", rp.get("busy"))
+    x.gauge("scada_reports_last_seconds", "Regnetid for den seneste rapport", rp.get("last_s"))
     t = d.get("trends", {})
     x.counter("scada_trend_rows_written_total", "Trend-rækker skrevet siden start", t.get("rows"))
     x.counter("scada_trend_flushes_total", "Trend-skrivninger til disk siden start", t.get("flushes"))

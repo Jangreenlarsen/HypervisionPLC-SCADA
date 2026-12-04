@@ -113,6 +113,21 @@ describe('SCADA røgtest', { concurrency: false }, () => {
     await page.locator('.charts canvas, .charts .uplot').first().waitFor();
   });
 
+  test('Rapporter (NY-6): analogt tag vælges, rapporten beregnes, og tabellen viser min/maks og alarmer', async () => {
+    await go('reports');
+    await page.locator('.toolbar button', { hasText: /^Drift$/ }).click();       // analoge tags (standard er Driftstid)
+    const box = page.getByRole('checkbox', { name: /E2E niveau/ });
+    await box.waitFor();
+    await box.check();
+    await page.locator('.toolbar button', { hasText: /^Beregn$/ }).click();
+    const row = page.locator('table.op tbody tr.current');                         // den igangværende dag
+    await row.waitFor();
+    assert.match(await row.innerText(), /123,4/);                                  // min/gns./maks = niveauet fra mock-PLC'en
+    assert.match(await page.locator('table.op tfoot').innerText(), /I alt/);
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.toolbar button', { hasText: /^CSV$/ }).click()]);
+    assert.match(dl.suggestedFilename(), /^rapport-drift-day-\d{8}-\d{4}\.csv$/);
+  });
+
   test('log ud: sessionen afsluttes og login-siden vises igen', async () => {
     await page.locator('.menu.user .top').click();
     await page.getByRole('menuitem', { name: /Log ud/ }).click();

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .assist_knowledge import ManualIndex, excerpt
-from .auth import CurrentUser, role_at_least
+from .auth import CurrentUser
 from .symbols import config_tags
 
 log = logging.getLogger("scada.assist")
@@ -142,13 +142,6 @@ class AssistTools:
     # ------------------------------------------------------------------ adgang (som api/alarms.py og api/trends.py)
     def _visible(self, user: CurrentUser) -> set[str] | None:
         return self.scope.visible_tags(user)
-
-    def _trendable(self, user: CurrentUser, visible: set[str] | None) -> set[str] | None:
-        """Som api/trends.py::_allowed: under tekniker kun tags i de trends, der er sat op i brugerens tegninger."""
-        if role_at_least(user.role, "engineer"):
-            return visible
-        configured = {t for s in self.symbols.trend_symbols(self.scope.drawing_ids(user)) for t in s["tags"]}
-        return configured if visible is None else configured & visible
 
     # ------------------------------------------------------------------ værktøjerne
     def alarm_summary(self, user: CurrentUser, now: float, hours: int = SUMMARY_HOURS) -> str:
@@ -354,7 +347,7 @@ class AssistTools:
             g.add("Tags lige nu", self.tag_values(names, now), "tag_vaerdi")
             wants_trend = ctx.page == "trends" or alarm_tag is not None or any(
                 w in q for w in ("trend", "forløb", "historik", "udvikling", "steget", "faldet", "seneste", "døgn", "uge", "time"))
-            trendable = self._trendable(user, visible)
+            trendable = self.scope.trend_tags(user)   # én regel for Trends, Rapporter og hjælperen
             tnames = [n for n in names if trendable is None or n in trendable]
             if wants_trend and tnames:
                 span, label = period_of(question)

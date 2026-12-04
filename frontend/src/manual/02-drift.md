@@ -1,6 +1,6 @@
 # Drift
 
-Under **Drift** ser og betjener du anlægget. Siderne er **Overview**, **Alarmer**, **Trends** og **Energi**.
+Under **Drift** ser og betjener du anlægget. Siderne er **Overview**, **Alarmer**, **Trends**, **Energi** og **Rapporter**.
 
 ## Overview
 
@@ -113,3 +113,29 @@ Hjælperen kan tage fejl. Tjek vigtige oplysninger på anlægget eller i manuale
 - Feltet **Omregning til kWh** ganges på værdien, hvis måleren leverer en anden enhed.
 
 Vælg **Dag**, **Uge** eller **Måned** (seneste 12 måneder). Den igangværende periode er markeret og ikke afsluttet. Energidata gemmes i et antal dage; tidszonen er dansk tid.
+
+## Rapporter
+
+![Rapporter: driftstidsrapport for en pumpe pr. dag, med tag-valg, periode og tabel](../../public/manual/rapporter.png)
+
+**Rapporter** samler **driftstid** og **drift** pr. dag, uge eller måned i dansk tid — til driftsmøder, vedligehold og dokumentation. Rapporterne beregnes ud fra trendhistorikken (og alarmhistorikken), så et tag skal have **historik** slået til (*Tags › Redigér*). Siden kun læser; den ændrer aldrig noget og skriver aldrig til en PLC.
+
+**Sådan gør du:**
+
+1. Vælg **Driftstid** (til/fra-tags, fx *pumpe kører*) eller **Drift** (analoge tags, fx temperatur og niveau).
+2. Vælg **Dag**, **Uge** eller **Måned**. Lad **Fra** og **Til** stå tomme for de seneste perioder (14 dage, 12 uger, 12 måneder), eller vælg datoer — *Til* er med i rapporten.
+3. Sæt hak ved tags til venstre (højst 20; søgefeltet filtrerer på navn og beskrivelse) og tryk **Beregn**.
+4. **CSV** henter tabellerne til Excel (semikolon og decimalkomma); **Udskriv** åbner browserens udskrift, hvor kun rapporten er med (menu og tagvalg skjules).
+
+**Driftstid** viser pr. periode og tag:
+
+- **Driftstimer**: tiden tagget stod til. En kørsel, der løber over midnat, deler sine timer mellem dagene.
+- **Starter**: overgange fra stoppet til kørende, hvor stoppet er set. Kører tagget allerede, når perioden begynder, eller er der et hul i målingerne lige før, tæller det ikke som en start.
+- **Længste** og **Korteste kørsel**: en kørsel hører til den periode, den *startede* i, og måles til den stopper (en igangværende til den seneste måling).
+- **Data**: hvor stor en del af perioden, der er målinger for. Et hul i målingerne (fx mens SCADA'en var stoppet) tæller hverken som kørende eller stoppet — er dækningen lav, er tallene det også.
+
+**Nøjagtighed:** er historikken helt ny (rå målinger, standard 30 dage), er tallene præcise. Ældre historik er **nedsamplet** til 10-minuts- og timeværdier (se *Trends › Lange perioder*). Driftstimerne er stadig præcise, men **starter** og **kørselslængder** udledes af hver 10-minutters (eller timeværdis) min, max og sidste værdi og er derfor et **minimum** med en usikkerhed på op til **± 10 minutter** (± 1 time for de ældste, timeværdierne) pr. start og stop: to starter inden for samme 10 minutter kan tælles som én, og en kort stop-start inden for rækken ses ikke. Sådanne celler er markeret med **≈**, og noten under tabellen siger, hvilken nøjagtighed der gælder.
+
+**Drift** viser pr. periode og tag **min**, **gennemsnit** og **maks** (gennemsnittet er tidsvægtet, så en værdi, der stod i en time, vejer mere end en, der stod i ti sekunder) samt **antal alarmer**: hvor mange gange en alarm på tagget er gået (*raise* i alarmhistorikken) i perioden. Min og maks er de samme, uanset om historikken er rå eller nedsamplet.
+
+**Hvem ser hvad:** som i Trends. Tekniker og admin kan vælge alle tags, de må se; viewer og operatør kun de tags, der er sat op i trends i deres tegninger. **Loft:** for at holde serveren kørende er rapporten begrænset til 20 tags, højst 400 dage, i alt 3000 tag-dage (fx 20 tags i 150 dage) og et antal målinger pr. tag; kun to rapporter beregnes ad gangen. Overskrides et loft, står årsagen og hvad du kan gøre.

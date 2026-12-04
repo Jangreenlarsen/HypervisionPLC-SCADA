@@ -552,6 +552,8 @@ class HealthService:
             "flow": rt.flow.status() if (rt := getattr(state, "symbol_runtime", None)) is not None and hasattr(rt, "flow") else None,
             # simulatoren (v6.5.0): antal simuleringer, sidste beregningstid, fejl
             "simulator": dict(sim.stats) if (sim := getattr(state, "simulator_service", None)) else None,
+            # rapporterne (NY-6): beregnede, afviste (loft/fejl) og afvist fordi to allerede regnede, seneste regnetid
+            "reports": rp.snapshot() if (rp := getattr(state, "report_service", None)) is not None else None,
             # opgraderingen v5.1.0 (den gamle symbolmodel fjernet): symboler, der stadig skal sættes op i guiden
             "symbol_migration": self._symbol_migration(state),
             "secrets": ss.status() if (ss := getattr(state, "secrets", None)) is not None else None,   # DRI-7

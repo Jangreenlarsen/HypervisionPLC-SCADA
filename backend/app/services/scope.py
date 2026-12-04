@@ -59,6 +59,18 @@ class ScopeService:
         self._visible[key] = (stamp, frozenset(tags))
         return tags
 
+    def trend_tags(self, user: CurrentUser) -> set[str] | None:
+        """Tags brugeren må se historik og rapporter for (Trends og Rapporter). Tekniker/admin: alle synlige tags (None = ingen
+        yderligere begrænsning). Viewer, operatør og driftpanel: kun tags i de trends, der er sat op i deres tegninger (symboler og
+        trendgrafer) — ikke frit valg af tags — og kun hvis de er synlige."""
+        visible = self.visible_tags(user)
+        if role_at_least(user.role, "engineer"):
+            return visible
+        if self.symbols is None:
+            return set()      # uden symbolopsætning kan en ikke-tekniker ikke have trends opsat: ingen tags (aldrig fejl åbent)
+        configured = {t for s in self.symbols.trend_symbols(self.drawing_ids(user)) for t in s["tags"]}
+        return configured if visible is None else configured & visible
+
     # Hvilke klik-handlinger der giver ret til hvilken betjening (operatører)
     ACTION_ANIMS = {"write": ("click:write", "click:select"), "toggle": ("click:toggle",), "pulse": ("click:pulse",)}
 

@@ -33,7 +33,7 @@ Udløber din session, mens du arbejder, vises **Log ind** som et vindue oven på
 
 | Punkt | Indhold | Hvem |
 | --- | --- | --- |
-| **Drift** | Overview, Alarmer, Trends, Energi | alle |
+| **Drift** | Overview, Alarmer, Trends, Energi, Rapporter | alle |
 | **Opsætning** | Tegninger, Tegn, Bindinger, Tags, Ugeprogrammer, PLC'er, Symboler, Symboltest | se *Roller* |
 | **System** | Status, Log, Brugere, Backup, Opdatering, Notifikationer, Integrationer, Certifikater, Konfiguration, Hjælper (LLM) | tekniker (Status, Log) og admin |
 | **Bruger** (knappen viser dit brugernavn) | Dit navn og din rolle, Skift adgangskode, Log ud, Manual, version | alle |

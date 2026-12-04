@@ -751,6 +751,10 @@ class AlarmService:
                 self._kpi_cache = (mono, out)
         return dict(out)
 
+    def raise_times(self, tags: list[str], ts_from: float, ts_to: float, limit: int) -> list[tuple[str, float]]:
+        """Tidspunkter for nye alarmer (`raise`) pr. tag i perioden, ældste først (driftsrapporten, NY-6). Kald i en tråd."""
+        return self.db.alarm_raise_times(tags, ts_from, ts_to, limit)
+
     def history(self, limit: int, visible_tags: set[str] | None, flt: dict[str, Any] | None = None,
                 cap: int = HISTORY_MAX) -> list[dict[str, Any]]:
         """Hændelser, nyeste først. `flt`: q, ts_from, ts_to, event, priority, system (se Database.list_alarm_events).

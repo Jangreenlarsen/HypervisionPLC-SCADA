@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.48.0 build 0512] — 2026-12-04 — Drifts- og driftstidsrapporter (NY-6)
+
+Ny `services/reports.py` + `api/reports.py` (`GET /api/reports/tags`, `/{runtime|operation}`, `/{kind}/export`): driftstid pr. til/fra-tag og drift pr. analogt tag pr. dag/uge/måned fra trendhistorikken (`TrendDatabase.history()`: rå, ellers rollup — driftstimer præcise, starter/kørsler ± én rækkebredde) og alarmtal fra alarmhistorikken (`alarm_raise_times`). Lofter: 20 tags, 400 dage, 400 perioder, 3000 tag-dage, 500k rå rækker pr. tag, 30 s regnetid (også inde i et tag), højst 2 samtidige (429); beregning i tråd på læseforbindelserne; ugyldig/overløbende dato → 400. CSV via `csvsafe` (hentes med fetch; fejl vises). `ScopeService.trend_tags` er nu den ene scope-regel for Trends, Rapporter og hjælperen (fejler lukket uden symbolservice). `series_ex` bruger udtrukket `_rollup_segments` (uændret adfærd). Status/metrics `scada_reports_*`. Frontend: `pages/Reports.svelte`, `lib/reportData.ts`, navigation, manual 01/02 + billede, e2e. Reviewer: godkendt efter rettelser.
+
 ## [6.47.0 build 0511] — 2026-12-04 — Flowberegning: grænser i live og hurtigere pivotvalg (PERF-5)
 
 `solve` vælger pivot med en heap med doven sletning i stedet for `min(alive, …)` (O(n²)); samme regel (laveste grad, så laveste nr) og bit-identiske potentialer (golden-test mod gammel løser på 11 net + demoens tegning). Målt (syntetiske gitre, værste tilfælde): 301 elementer 590 → 301 ms, 1144 elementer 19,1 → 6,4 s. Live (`FlowEngine`): tegninger over 2000 forbundne elementer eller 50 pumper beregnes ikke; en beregning over 2,0 s afbrydes (`deadline`), tegningen hviler 60 s; sidste resultat bevares, advarsel én gang (log, note, Status `flow_limit`), metrics `scada_flow_*`. Preview og tests uden deadline. `backend/app/services/{flow_calc,health,metrics}.py`, `backend/tests/{test_flow_golden,test_flow_limits,flow_synth}.py`, `backend/tests/fixtures/flow_golden.json`.
