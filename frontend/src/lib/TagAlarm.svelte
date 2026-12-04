@@ -83,7 +83,7 @@
 <style>
   .st.unack { color: var(--alarm); font-weight: 600; }
   .st.active { color: var(--warn); font-weight: 600; }
-  .st.none { color: #2e7d32; }
+  .st.none { color: var(--ok); }
   .edit td { background: var(--panel-2); }
   .n { width: 5.5rem; }
   .t { width: 16rem; }

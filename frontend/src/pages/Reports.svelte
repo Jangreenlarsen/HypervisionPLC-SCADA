@@ -277,7 +277,7 @@
   th:last-child, td:last-child { padding-right: .5rem; }
   th.per, td.per { text-align: left; min-width: 9rem; }
   .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  tr.current td { background: #f2f1ec; }
+  tr.current td { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
   tfoot th { border-top: 2px solid var(--line); }
   .acc { margin: .5rem 0 0; }
   .notice { border-left: 4px solid #2a78d6; }

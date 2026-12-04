@@ -152,7 +152,7 @@
   .head { display: flex; align-items: center; gap: .5rem; padding: .45rem .6rem; border-bottom: 1px solid var(--line); }
   .spacer { flex: 1; }
   .list { flex: 1; overflow-y: auto; padding: .6rem; display: flex; flex-direction: column; gap: .5rem; }
-  .q { align-self: flex-end; max-width: 85%; background: var(--accent); color: #fff; padding: .4rem .6rem; border-radius: 8px 8px 2px 8px; white-space: pre-wrap; }
+  .q { align-self: flex-end; max-width: 85%; background: var(--accent-bg); color: #fff; padding: .4rem .6rem; border-radius: 8px 8px 2px 8px; white-space: pre-wrap; }
   .lbl { display: block; font-size: .75rem; opacity: .85; }
   .a { align-self: flex-start; max-width: 95%; background: #fff; border: 1px solid var(--line); padding: .4rem .6rem; border-radius: 8px 8px 8px 2px; }
   .a :global(p) { margin: .25rem 0; }

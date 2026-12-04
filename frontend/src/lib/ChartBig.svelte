@@ -62,7 +62,7 @@
   .head h2 { margin: 0; font-size: 1.15rem; }
   .spacer { flex: 1; }
   .ranges { gap: .25rem; }
-  .ranges button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .holder { flex: 1; min-height: 200px; margin: .5rem 0; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
+  .ranges button.active { background: var(--accent-bg); color: #fff; border-color: var(--accent); }
+  .holder { flex: 1; min-height: 200px; margin: .5rem 0; background: var(--chart-bg); border: 1px solid var(--line); border-radius: var(--radius); }
   .holder svg { width: 100%; height: 100%; display: block; }
 </style>

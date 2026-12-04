@@ -18,6 +18,9 @@
   import { assist, refreshAssist, resetAssist } from './lib/assistStore.svelte';
   import { clearTurns } from './lib/assistTurns';
   import { confirmLogout, setPanelUi } from './lib/panelUi';
+  import { initTheme } from './lib/theme.svelte';
+  import ThemeChoice from './lib/ThemeChoice.svelte';
+  import { enableKiosk, keepAwake, kioskActive, kioskRequested } from './lib/kiosk';
 
 
   let route = $state(location.hash.slice(1) || 'overview');
@@ -279,6 +282,15 @@
   async function logoutPanel(): Promise<void> {
     if (await confirmLogout(me?.role)) await logout();
   }
+  // NY-10: natvisning pr. bruger (login-siden følger browserens seneste valg) og kiosk-tilstand for driftpanelet
+  $effect(() => { initTheme(me?.username ?? ''); });
+  const kiosk = $derived(kioskActive(me?.role, isPanel && kioskRequested(location.search)));
+  $effect(() => {
+    if (!kiosk) return;
+    const off = enableKiosk();
+    const awake = keepAwake();   // fail-soft: findes Wake Lock ikke, sker der intet
+    return () => { off(); awake.stop(); };
+  });
   const panelPage = $derived(isPanel && (page === 'alarms' || page === 'trends') ? page : null);
 </script>
 
@@ -289,11 +301,28 @@
     <button class="primary" onclick={() => location.reload()}>Genindlæs</button>
   </div>
 {/snippet}
+<!-- Installeret version yderst til højre i topmenuen og i driftpanelets hjørne (serverens; indtil den er hentet: sidens egen) -->
+{#snippet version()}
+  {@const v = info ?? BUNDLE}
+  <span class="ver" title="HypervisionPLC SCADA v{v.version} build {v.build}">v{v.version}<span class="verbuild">{' · b'}{v.build}</span></span>
+{/snippet}
 {#snippet icon(name: string)}<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">{@html NAV_ICON[name]}</svg>{/snippet}
 
 {#if isPanel && me}
   <!-- Driftpanel: kun drifttegningen — ingen topmenu, alarmklokke eller sidefod (kildekode-linket står i kolonnen) -->
-  <main class="panel-mode" inert={sessionExpired}>
+  <main class="panel-mode" class:kiosk inert={sessionExpired}>
+    <!-- Øverst til højre: alarmklokke og installeret version (også i kiosk); skifteknap til Dag/Nat kun uden kiosk -->
+    <div class="corner">
+      {#if !kiosk}<ThemeChoice variant="button" />{/if}
+      <a href="#alarms" class="bell {alarmSummary.unacked ? 'unacked' : ''} {alarmSummary.high ? 'high' : alarmSummary.active ? 'medium' : ''}"
+         title="{alarmSummary.active} aktive alarmer, {alarmSummary.unacked} ukvitterede, {alarmSummary.high} med høj prioritet"
+         aria-label="Alarmer: {alarmSummary.active} aktive, {alarmSummary.unacked} ukvitterede, {alarmSummary.high} med høj prioritet">
+        {@render icon('alarms')}<span class="count">{alarmSummary.active}</span><span class="unack" class:off={!alarmSummary.unacked}>· {alarmSummary.unacked} ny</span>
+      </a>
+      <span class="sr" role="status" aria-live="polite" aria-atomic="true">{liveNote}</span>
+      <span class="sr" role="alert" aria-live="assertive" aria-atomic="true">{liveAlert}</span>
+      {@render version()}
+    </div>
     {#if stale}{@render staleBanner()}{/if}
     {#if error}<div class="error" role="alert">{error}</div>{/if}
     {#if panelPage === 'alarms'}
@@ -301,7 +330,7 @@
     {:else if panelPage === 'trends'}
       <Lazy load={() => import('./pages/Trends.svelte')} canEdit={false} {route} />
     {:else}
-      <Overview {route} canOperate={true} panel role="panel" username={me?.username ?? ''} sourceUrl={info?.source_url ?? ''} onlogout={logoutPanel} />
+      <Overview {route} canOperate={true} panel {kiosk} role="panel" username={me?.username ?? ''} sourceUrl={info?.source_url ?? ''} onlogout={logoutPanel} />
     {/if}
   </main>
 {:else}
@@ -358,6 +387,7 @@
         {#if openMenu === 'user'}
           <div class="drop right" role="menu">
             <p class="who-line"><strong>{me.username}</strong> <span class="role">· {ROLE_TXT[me.role] ?? me.role}</span></p>
+            <ThemeChoice />
             <a href="#manual" role="menuitem" class:active={page === 'manual'} onclick={() => (openMenu = null)}>{@render icon('manual')}<span>Manual</span></a>
             <button role="menuitem" onclick={() => { openMenu = null; changingPassword = true; }}>{@render icon('key')}<span>Skift adgangskode</span></button>
             <button role="menuitem" onclick={() => { openMenu = null; logout(); }}>{@render icon('logout')}<span>Log ud</span></button>
@@ -375,11 +405,6 @@
   {/if}
 </header>
 
-<!-- Installeret version yderst til højre i topmenuen (serverens; indtil den er hentet: sidens egen) -->
-{#snippet version()}
-  {@const v = info ?? BUNDLE}
-  <span class="ver" title="HypervisionPLC SCADA v{v.version} build {v.build}">v{v.version}<span class="verbuild">{' · b'}{v.build}</span></span>
-{/snippet}
 
 {#if me && !me.must_change_password && !isPanel && assist.available}<Lazy load={() => import('./lib/AssistPanel.svelte')} {route} {page} />{/if}
 
@@ -468,7 +493,7 @@
 {/if}
 
 <style>
-  .stale { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; margin-bottom: .6rem; padding: .5rem .8rem; color: #5a3a00; background: #fff4e0; border: 1px solid #f0c27a; border-radius: var(--radius); }
+  .stale { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; margin-bottom: .6rem; padding: .5rem .8rem; color: var(--note-text); background: var(--note-bg); border: 1px solid var(--note-line); border-radius: var(--radius); }
   .stale span { flex: 1; min-width: 14rem; }
   .relogin-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(24, 24, 24, .86); backdrop-filter: blur(8px); display: flex; align-items: flex-start; justify-content: center; padding: 14vh 16px 0; }
   .relogin { width: 100%; max-width: 400px; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
@@ -480,7 +505,7 @@
     position: sticky; top: 0; z-index: 40;
     display: flex; align-items: center; gap: .6rem;
     height: 2.5rem; padding: 0 .6rem;
-    background: #3a3a3a; color: #fff;
+    background: var(--header-bg); color: #fff;
   }
   .brand { font-weight: 600; padding-left: .4rem; }
   .spacer { flex: 1; }
@@ -508,7 +533,7 @@
     background: none; border: 0; font: inherit; cursor: pointer;
   }
   .drop a:hover, .drop button:hover { background: var(--panel-2); }
-  .drop a.active { background: var(--accent); color: #fff; }
+  .drop a.active { background: var(--accent-bg); color: #fff; }
   .drop .who-line { margin: .25rem .5rem .3rem; }
   .drop .role { color: var(--muted); }
   .drop .about { font-size: .75rem; color: var(--muted); margin: .4rem .5rem .2rem; border-top: 1px solid var(--line); padding-top: .4rem; }
@@ -523,7 +548,7 @@
     color: #ddd; padding: .15rem .55rem; border-radius: 4px; border: 1px solid #666; font-size: .9rem; cursor: pointer;
   }
   .helper:hover { color: #fff; border-color: #999; }
-  .helper.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .helper.on { background: var(--accent-bg); color: #fff; border-color: var(--accent); }
   /* Faste pladser (tæller, høj, ny) med tabulartal: klokken har samme bredde med og uden ukvitterede/høje alarme, så topmenuen ikke flytter sig.
      De tomme pladser er usynlige (visibility), ikke fjernet — og læses ikke op (aria-label på klokken har tallene). */
   .bell .count { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
@@ -531,7 +556,7 @@
   .bell .unack { font-variant-numeric: tabular-nums; min-width: 4.8em; white-space: nowrap; }
   .bell .off { visibility: hidden; }
   .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-  .bell.medium { background: var(--warn); color: #fff; border-color: var(--warn); }
+  .bell.medium { background: var(--warn-bg); color: #fff; border-color: var(--warn); }
   .bell.high { background: #c62828; color: #fff; border-color: #c62828; }
   .bell.unacked { animation: bell 1s steps(2, start) infinite; }
   @keyframes bell { to { opacity: .55; } }
@@ -548,7 +573,7 @@
   .plcchip .dot { width: .6rem; height: .6rem; border-radius: 50%; flex: none; background: #9a9a9a; }
   .plcchip .ctext { overflow: hidden; text-overflow: ellipsis; }
   .plcchip.ok .dot { background: #4caf50; }
-  .plcchip.warn { background: var(--warn); border-color: var(--warn); color: #fff; }
+  .plcchip.warn { background: var(--warn-bg); border-color: var(--warn); color: #fff; }
   .plcchip.warn .dot { background: #fff; }
   .plcchip.error { background: #c62828; border-color: #c62828; color: #fff; font-weight: 600; }
   .plcchip.error .dot { background: #fff; }
@@ -575,7 +600,12 @@
 
   /* Ingen breddegrænse: SCADA bruges også på store kontrolrumsskærme */
   main { padding: .75rem 1rem 1rem; }
-  main.panel-mode { padding: .5rem; }
+  main.panel-mode { padding: .5rem; position: relative; }
+  /* Driftpanelet (og kiosk): alarmklokke og version fast øverst til højre over tegningen — flytter intet, når alarmer kommer og går */
+  .corner { position: absolute; top: .75rem; right: .75rem; z-index: 7; display: flex; align-items: center; gap: .4rem; background: var(--header-bg); color: #fff; padding: .2rem .4rem; border-radius: var(--radius); box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+  .corner :global(.tbtn) { background: transparent; color: #eee; border-color: #666; padding: .15rem .5rem; font-size: .85rem; }
+  .corner .bell { min-height: 44px; }
+  main.panel-mode.kiosk { cursor: default; }
   @media (min-width: 1000px) { main.with-assist { margin-right: min(26rem, 100vw); } }
   @media (max-width: 640px) {
     main { padding: .75rem 16px; }

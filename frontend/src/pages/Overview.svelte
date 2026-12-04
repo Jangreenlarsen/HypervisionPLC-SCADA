@@ -35,12 +35,14 @@
   // symbolskift er dækket af `expected`/symbollåsen, og beskeden beder operatøren kontrollere værdien før et nyt forsøg
   const post = <T,>(path: string, body: unknown): Promise<T> => apiPost<T>(path, body, SEND_TIMEOUT_MS);
 
-  let { route = 'overview', canEdit = false, canOperate = false, panel = false, sourceUrl = '', onlogout, username = '', role }: {
+  let { route = 'overview', canEdit = false, canOperate = false, panel = false, kiosk = false, sourceUrl = '', onlogout, username = '', role }: {
     route?: string; canEdit?: boolean; canOperate?: boolean;
     /** Til hover-info (NY-14): valget gemmes pr. bruger, og standarden afhænger af rollen */
     username?: string; role?: string;
     /** Driftpanel: kun tegningen — ingen værktøjslinje; "Log ud" (og evt. tegningerne) i en smal kolonne til venstre. */
     panel?: boolean; sourceUrl?: string; onlogout?: () => void;
+    /** Kiosk (NY-10): kun tegning, Log ud, alarmklokke og version — også tegningsknapperne skjules (undertegninger nås via tegningens egne genveje). */
+    kiosk?: boolean;
   } = $props();
 
   interface Dialog { binding: Binding; step: 'input' | 'confirm'; input: string; value: number | null; error: string; busy: boolean }
@@ -1052,7 +1054,7 @@
 {#if panel}
   <nav class="float-bar" aria-label="Driftpanel">
     <button class="logout" onclick={() => onlogout?.()}>Log ud</button>
-    {#if drawings.length > 1}
+    {#if drawings.length > 1 && !kiosk}
       {#each drawings as d}
         <button class="drawing" class:active={selected === d.id} onclick={() => load(d.id)}>{d.name}</button>
       {/each}
@@ -1288,7 +1290,7 @@
   .kids > * { flex: none; white-space: nowrap; }
   .kids .btn.off { opacity: .6; }
   /* Driftpanel (ingen værktøjslinje): beskeder øverst til højre OVER tegningen, så den ikke flytter sig */
-  .panel-msg { position: absolute; top: .75rem; right: .75rem; z-index: 6; max-width: 60%; }
+  .panel-msg { position: absolute; top: 4.2rem; right: .75rem; z-index: 6; max-width: 60%; }
   .link-btn { background: none; border: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
   /* Driftpanel: tegningen fylder hele skærmen; knapperne flyder som overlay øverst til venstre */
   .float-bar {
@@ -1296,10 +1298,12 @@
     display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; max-width: calc(100% - 1.5rem);
   }
   .float-bar button { padding: .35rem .6rem; font-size: .85rem; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
-  .float-bar .logout { font-weight: 600; background: #eeeeee; color: #1f1f1f; border-color: #bbbbbb; }
+  .float-bar .logout { font-weight: 600; background: var(--panel); color: var(--text); border-color: var(--line); }
   .float-bar .drawing { background: #4a4a4a; color: #eee; border-color: #5a5a5a; }
-  .float-bar .drawing.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .src-float { position: absolute; left: .75rem; bottom: .5rem; z-index: 5; color: #888; font-size: .7rem; }
+  .float-bar .drawing.active { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
+  .src-float { position: absolute; left: .75rem; bottom: .5rem; z-index: 5; color: var(--muted); font-size: .7rem; background: var(--panel); padding: .1rem .4rem; border-radius: var(--radius); }   /* egen flade: ligger oven på tegningen, også dæmpet i natvisning */
+  /* Smal driftskærm: knapperne øverst (Log ud, alarmklokke, version) må ikke dække tegningen */
+  @media (max-width: 700px) { .panel-main.is-panel .canvas { padding-top: 3.8rem; } }
   .panel-main.is-panel { position: relative; }
   .fit-btn { position: absolute; right: 1rem; bottom: 1rem; z-index: 4; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
   .positions { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0 .8rem; }
@@ -1310,7 +1314,7 @@
   .state-chip.pending { color: var(--warn); border-color: var(--warn); }
   .state-chip.mismatch { color: var(--alarm); border-color: var(--alarm); }
   .canvas {
-    background: var(--panel-2);
+    background: var(--canvas-bg);   /* natvisning: kun flade og ramme bliver mørke, selve SVG'en røres ikke */
     border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: .5rem;
@@ -1330,7 +1334,7 @@
   .stale-note {
     position: absolute; top: .75rem; left: 50%; transform: translateX(-50%); z-index: 5; pointer-events: none;
     max-width: calc(100% - 2rem); padding: .45rem .8rem; text-align: center;
-    background: #fff8e1; border: 2px solid var(--warn); border-radius: var(--radius); color: var(--text); font-weight: 600;
+    background: var(--note-bg); border: 2px solid var(--warn); border-radius: var(--radius); color: var(--text); font-weight: 600;
   }
   .canvas.zoomed { cursor: grab; }
   .canvas.zoomed:active { cursor: grabbing; }
@@ -1343,7 +1347,7 @@
     height: auto;
     margin: 0 auto;
   }
-  .ok-toast { background: #e8f5e9; border-color: #a5d6a7; }
+  .ok-toast { background: var(--ok-bg); border-color: var(--ok-line); }
   .backdrop {
     position: fixed;
     inset: 0;

@@ -12,6 +12,17 @@
   --alarm: #c62828;
   --writable: #6a1b9a;
   --radius: 4px;
+  /* Flader og tilstandsfarver, der skifter i natvisning (NY-10): ét sted, så komponenterne aldrig hårdkoder en lys flade */
+  --accent-bg: #1f5f99;     /* flade med hvid tekst (primær knap, aktivt menupunkt) */
+  --warn-bg: #8a5100;       /* flade med hvid tekst (klokke/PLC-mærke ved advarsel) */
+  --field: #ffffff;         /* indtastningsfelter, mærker, symbol-mærker */
+  --canvas-bg: #e3e3e3;     /* tegningens baggrund/ramme */
+  --header-bg: #3a3a3a;
+  --err-bg: #fdecea; --err-line: #f5c2c0; --err-text: #8a1c1c;
+  --note-bg: #fff8e1; --note-line: #f0d58a; --note-text: #5a3a00;
+  --ok-bg: #e8f5e9; --ok-line: #a5d6a7; --ok-text: #1b5e20;
+  --alarm-glow: #c62828;    /* glød/udfyldning på alarmerede elementer */
+  --chart-bg: #fcfcfb;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 15px;
   color: var(--text);
@@ -37,7 +48,7 @@ button {
   cursor: pointer;
 }
 button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
 button.danger { color: var(--alarm); }
 button:disabled { opacity: .5; cursor: default; }
 a.btn {
@@ -51,7 +62,7 @@ a.btn {
 }
 a.btn:hover { border-color: var(--accent); }
 input, select, textarea {
-  background: #fff;
+  background: var(--field);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: .3rem .5rem;
@@ -71,17 +82,17 @@ input, select, textarea {
 .muted { color: var(--muted); }
 .small { font-size: .85rem; }
 .error {
-  background: #fdecea;
-  border: 1px solid #f5c2c0;
-  color: #8a1c1c;
+  background: var(--err-bg);
+  border: 1px solid var(--err-line);
+  color: var(--err-text);
   border-radius: var(--radius);
   padding: .5rem .75rem;
   margin: .5rem 0;
   white-space: pre-wrap;
 }
 .notice {
-  background: #fff8e1;
-  border: 1px solid #f0d58a;
+  background: var(--note-bg);
+  border: 1px solid var(--note-line);
   border-radius: var(--radius);
   padding: .5rem .75rem;
   margin: .5rem 0;
@@ -102,7 +113,7 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
   border-radius: 999px;
   font-size: .8rem;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--field);
   white-space: nowrap;
   margin: 0;   /* .badge.error må ikke arve fejlboksens margin (.error): mærket ville flytte rækken ved tabt forbindelse */
 }
@@ -141,25 +152,25 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
 /* SIK-10: en tegning (og dens <style>) bliver inden for sin container: ingen position: fixed ud over siden, ingen maling udenfor, eget lag */
 .hv-drawing { contain: layout paint; isolation: isolate; }
 /* Genvej til Alarmer (v0.75.0): mærket med antal aktive alarmer — orange når kvitteret, rødt og blinkende når ukvitteret */
-circle.hv-nav-badge-active { fill: #b26a00; }
-circle.hv-nav-badge-unack { fill: #c62828; animation: hv-nav-badge 1s steps(2, start) infinite; }
+circle.hv-nav-badge-active { fill: var(--warn-bg); }
+circle.hv-nav-badge-unack { fill: var(--alarm-fill, #c62828); animation: hv-nav-badge 1s steps(2, start) infinite; }
 text.hv-nav-badge-active, text.hv-nav-badge-unack { fill: #fff; }
 @keyframes hv-nav-badge { 0% { opacity: 1; } 100% { opacity: .35; } }
 /* Symbolstandard: tilstandsmærke, skygge af PLC'ens position og hængelås (symbolOverlay.ts) */
-.hv-badge circle { stroke-width: 1.5; fill: #fff; stroke: var(--muted); }
+.hv-badge circle { stroke-width: 1.5; fill: var(--field); stroke: var(--muted); }
 .hv-badge text { font-family: system-ui, sans-serif; font-weight: 700; fill: var(--muted); }
-.hv-badge.confirmed circle { fill: #e7f2e8; stroke: var(--ok); } .hv-badge.confirmed text { fill: var(--ok); }
-.hv-badge.pending circle { fill: #fff4e0; stroke: var(--warn); } .hv-badge.pending text { fill: var(--warn); }
-.hv-badge.mismatch circle { fill: #fdecea; stroke: var(--alarm); } .hv-badge.mismatch text { fill: var(--alarm); }
+.hv-badge.confirmed circle { fill: var(--ok-bg); stroke: var(--ok); } .hv-badge.confirmed text { fill: var(--ok); }
+.hv-badge.pending circle { fill: var(--note-bg); stroke: var(--warn); } .hv-badge.pending text { fill: var(--warn); }
+.hv-badge.mismatch circle { fill: var(--err-bg); stroke: var(--alarm); } .hv-badge.mismatch text { fill: var(--alarm); }
 .hv-ghost { fill: none; stroke: var(--alarm); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .hv-ghosttext { fill: var(--alarm); font-family: system-ui, sans-serif; font-weight: 600; }
 .hv-lock path, .hv-lock rect { fill: none; stroke: var(--text); stroke-width: 2.4; }
-.hv-lock rect { fill: #fff; }
+.hv-lock rect { fill: var(--field); }
 /* Alarm på et element: rød markering; ukvitteret blinker (farve er reserveret til alarmer — ISA-101) */
-.hv-alarm-ack { filter: drop-shadow(0 0 3px #c62828) drop-shadow(0 0 3px #c62828); }
+.hv-alarm-ack { filter: drop-shadow(0 0 3px var(--alarm-glow)) drop-shadow(0 0 3px var(--alarm-glow)); }
 .hv-alarm-unack { animation: hv-alarm 1s steps(2, start) infinite; }
 @keyframes hv-alarm {
-  0% { filter: drop-shadow(0 0 4px #c62828) drop-shadow(0 0 4px #c62828); }
+  0% { filter: drop-shadow(0 0 4px var(--alarm-glow)) drop-shadow(0 0 4px var(--alarm-glow)); }
   100% { filter: none; }
 }
 /* Ukvitteret alarm på et element, der selv er animeret (v0.80.1): begge animationer kører — ellers erstatter
@@ -200,3 +211,44 @@ body.panel-ui input[type="range"] { min-height: 44px; }
 body.panel-ui label:has(> input[type="checkbox"], > input[type="radio"]) { display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; min-width: 44px; }
 body.panel-ui input[type="checkbox"], body.panel-ui input[type="radio"] { width: 1.4rem; height: 1.4rem; }
 body.panel-ui .src-float { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+
+/* ---- Natvisning (NY-10, A12) ----------------------------------------------------------------------------------------------
+   Dæmpet mørkt tema efter ISA-101: lav luminans, gråtoner, farve kun til alarmer og afvigelser. Alle tekst- og alarmfarver er
+   målt mod --bg, --panel og --panel-2 (≥ 4,5:1, WCAG AA) i theme.test.ts — ret dem sammen med testen. Temaet sættes på <html> af
+   lib/theme.ts (data-theme="night"). Tegningens SVG røres ikke: der bruges aldrig filter på selve SVG'en (kun på laget .canvas omkring den). */
+:root[data-theme="night"] {
+  color-scheme: dark;
+  --bg: #161616;
+  --panel: #232323;
+  --panel-2: #1c1c1c;
+  --line: #4a4a4a;
+  --text: #d6d6d6;
+  --muted: #a3a3a3;
+  --accent: #6cb4f2;
+  --accent-bg: #1f5f99;
+  --ok: #6fd076;
+  --warn: #f2b45a;
+  --warn-bg: #8a5100;
+  --alarm: #ff7f77;
+  --writable: #d9a2f5;
+  --alarm-glow: #ff5a50;
+  --alarm-fill: #d32f2f;
+  --field: #141414;
+  --canvas-bg: #e3e3e3;   /* standard: tegningens lyse flade, dæmpet med brightness på laget (.canvas), så tegningens egne farver kan læses */
+  --header-bg: #0e0e0e;
+  --err-bg: #3a1c1c; --err-line: #7a3a3a; --err-text: #ffb4ae;
+  --note-bg: #33290f; --note-line: #7a6325; --note-text: #f2d48a;
+  --ok-bg: #1b3320; --ok-line: #3f7a48; --ok-text: #a5e6ab;
+  --chart-bg: #1a1a1a;
+}
+:root[data-theme="night"] button.danger { color: var(--alarm); }
+:root[data-theme="night"] ::selection { background: #2c4a68; color: #fff; }
+/* Tegningsflade i natvisning: som standard dæmpet lys (laget .canvas dæmpes — aldrig SVG'en selv), fordi tegninger typisk har mørke streger og tekst
+   til lys baggrund. Valgfrit "mørk tegningsflade" (menuen/?dark=1) for tegninger lavet til mørk baggrund: så er kun flade og ramme mørke. */
+:root[data-theme="night"] .panel-main .canvas:not(.off):not(.stale) { filter: brightness(.62); }
+:root[data-theme="night"].theme-dark-canvas { --canvas-bg: #1a1a1a; }
+:root[data-theme="night"].theme-dark-canvas .panel-main .canvas:not(.off):not(.stale) { filter: none; }
+
+/* ---- Kiosk (NY-10): driftpanelet uden utilsigtet markering/kontekstmenu — body.kiosk-ui sættes af lib/kiosk.ts ----------------- */
+body.kiosk-ui { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; }
+body.kiosk-ui :is(input, textarea, select, [contenteditable="true"]) { user-select: text; -webkit-user-select: text; }

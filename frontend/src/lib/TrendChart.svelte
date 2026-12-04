@@ -6,6 +6,15 @@
   import { bandExtent, bandFill, bandRuns, colorOf, dashOf, dividerTimes, isolatedPoints, stepDecimals, type Divider } from './trendData';
   import type { Issue } from './trendAnalysis';
   import { lastVisible, needsArrow, spreadLabels } from './lineLabels';
+  import { nightColor } from './theme';
+  import { theme } from './theme.svelte';
+
+  // NY-10: grafen tegnes på canvas, så farverne kan ikke komme fra CSS — natvisning har sin egen palet, og kurvefarverne løftes
+  // (de er valideret mod lys flade). Skift af tema bygger grafen om (signaturen nedenfor).
+  const DAY = { axis: '#52514e', grid: '#e5e4e0', tick: '#d6d5d0', divDay: '#6b6a66', divHour: '#9a9993', dayLabel: '#3b3a37', cover: '#fcfcfb', ring: '#1f1f1d', label: '#1f1f1d' };
+  const NIGHT = { axis: '#b4b4b0', grid: '#2e2e2c', tick: '#44443f', divDay: '#9a9993', divHour: '#6b6a66', dayLabel: '#d0cfca', cover: '#1a1a1a', ring: '#f2f1ec', label: '#d6d6d2' };
+  const pal = () => (theme.night ? NIGHT : DAY);
+  const sCol = (s: ChartSeries): string => { const c = s.color ?? colorOf(s.colorIndex); return theme.night ? nightColor(c) : c; };
 
   export interface ChartSeries { name: string; label: string; colorIndex: number; isBool: boolean; decimals: number | null;
     /** Middelværdi-kurven: tegnes stiplet, uden prikker, i en kontrastfarve (`color`). */ dashed?: boolean; color?: string;
@@ -93,7 +102,7 @@
     const { top, height: h } = u.bbox;
     const ctx = u.ctx, dpr = devicePixelRatio;
     ctx.save();
-    ctx.strokeStyle = divider === 'day' ? '#6b6a66' : '#9a9993';
+    ctx.strokeStyle = divider === 'day' ? pal().divDay : pal().divHour;
     ctx.lineWidth = (divider === 'day' ? 1.5 : 1) * dpr;
     ctx.setLineDash([5 * dpr, 4 * dpr]);
     ctx.beginPath();
@@ -117,8 +126,8 @@
     ctx.font = `600 ${11 * dpr}px system-ui, sans-serif`;
     ctx.textBaseline = 'top';
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#3b3a37';
-    ctx.strokeStyle = '#3b3a37';
+    ctx.fillStyle = pal().dayLabel;
+    ctx.strokeStyle = pal().dayLabel;
     ctx.lineWidth = 1.5 * dpr;
     let lastRight = -Infinity;
     for (const t of days) {
@@ -145,7 +154,7 @@
     series.forEach((s, k) => {
       if (!s.band || s.isBool) return;
       const scale = u.series[k + 1].scale ?? 'y';
-      ctx.fillStyle = bandFill(s.color ?? colorOf(s.colorIndex));
+      ctx.fillStyle = bandFill(sCol(s));
       for (const run of bandRuns(xs, s.band.lo, s.band.hi)) {
         ctx.beginPath();
         run.forEach(([x, , mx], i) => { const px = u.valToPos(x, 'x', true), py = u.valToPos(mx, scale, true); if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); });
@@ -188,9 +197,9 @@
         prev = i;
       }
       if (blinkOn) {
-        ctx.strokeStyle = s.color ?? colorOf(s.colorIndex); ctx.lineWidth = 3.5 * dpr; ctx.setLineDash([6 * dpr, 5 * dpr]);
+        ctx.strokeStyle = sCol(s); ctx.lineWidth = 3.5 * dpr; ctx.setLineDash([6 * dpr, 5 * dpr]);
       } else {
-        ctx.strokeStyle = '#fcfcfb'; ctx.lineWidth = 5 * dpr; ctx.setLineDash([]);   // dækker linjen: strækningen forsvinder
+        ctx.strokeStyle = pal().cover; ctx.lineWidth = 5 * dpr; ctx.setLineDash([]);   // dækker linjen: strækningen forsvinder
       }
       ctx.stroke();
     });
@@ -210,7 +219,7 @@
     const xs = u.data[0] as number[];
     const ctx = u.ctx;
     ctx.save();
-    ctx.strokeStyle = '#1f1f1d';
+    ctx.strokeStyle = pal().ring;
     ctx.lineWidth = 2 * devicePixelRatio;
     series.forEach((s, k) => {
       const ys = u.data[k + 1] as (number | null | undefined)[];
@@ -278,7 +287,7 @@
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';   // uPlot lader aksernes højrejustering stå
     items.forEach((it, n) => {
-      const color = it.s.color ?? colorOf(it.s.colorIndex), y = ly[n];
+      const color = sCol(it.s), y = ly[n];
       if (needsArrow(it.y / dpr, y / dpr)) {
         // pil fra navnet til kurvens punkt (pilespidsen ved kurven)
         const fromX = labelX - 3 * dpr;
@@ -294,7 +303,7 @@
       }
       ctx.fillStyle = color;
       ctx.fillRect(labelX, y - 1.5 * dpr, 8 * dpr, 3 * dpr);   // farveprik, så navnet hører til kurven
-      ctx.fillStyle = '#1f1f1d';
+      ctx.fillStyle = pal().label;
       ctx.fillText(fit(ctx, it.s.label, textW), labelX + 12 * dpr, y);
     });
     ctx.restore();
@@ -338,11 +347,11 @@
       legend: { live: true },
       scales: { x: { time: true }, y: isBool ? { range: [-0.1, 1.1] } : { range: yRange } },
       axes: [
-        { stroke: '#52514e', grid: { stroke: '#e5e4e0', width: 1 }, ticks: { stroke: '#d6d5d0' }, space: 80, values: timeTicks },
+        { stroke: pal().axis, grid: { stroke: pal().grid, width: 1 }, ticks: { stroke: pal().tick }, space: 80, values: timeTicks },
         {
-          stroke: '#52514e',
-          grid: { stroke: '#e5e4e0', width: 1 },
-          ticks: { stroke: '#d6d5d0' },
+          stroke: pal().axis,
+          grid: { stroke: pal().grid, width: 1 },
+          ticks: { stroke: pal().tick },
           size: 56,
           // uPlots standard viser højst 3 decimaler → ens tekster (1.276, 1.276) ved lille spænd
           values: (_: uPlot, v: number[], _ax: number, _space: number, incr: number) => {
@@ -356,12 +365,12 @@
         { label: 'Tid', value: (_u, v) => (v === null ? '—' : fmtTooltip(new Date(v * 1000))) },
         ...series.map((s, k) => ({
           label: s.label,
-          stroke: s.color ?? colorOf(s.colorIndex),
+          stroke: sCol(s),
           width: 2,
           dash: s.dashed ? [9, 6] : dashOf(s.colorIndex),
           spanGaps: false, // null = rigtigt hul → brud i linjen
           // Kun prikker hvor en linje ikke kan tegnes (enkeltstående værdier)
-          points: { show: !s.dashed, size: 8, fill: s.color ?? colorOf(s.colorIndex),
+          points: { show: !s.dashed, size: 8, fill: sCol(s),
             filter: (u: uPlot, si: number) => isolatedPoints(u.data[si] as (number | null | undefined)[]) },
           paths: s.isBool ? uPlot.paths.stepped!({ align: 1 }) : undefined,
           value: (u: uPlot, v: number | null, _si: number, idx: number | null) => format(idx == null ? v : valueAt(u, k, idx) ?? v, s),
@@ -401,8 +410,8 @@
       const v = valueAt(u, k, idx);
       const row = document.createElement('div');
       const sw = document.createElement('i');
-      sw.style.background = s.color ?? colorOf(s.colorIndex);
-      if (s.dashed) sw.style.background = `repeating-linear-gradient(90deg, ${s.color ?? colorOf(s.colorIndex)} 0 4px, transparent 4px 7px)`;
+      sw.style.background = sCol(s);
+      if (s.dashed) sw.style.background = `repeating-linear-gradient(90deg, ${sCol(s)} 0 4px, transparent 4px 7px)`;
       row.append(sw, `${s.label}: `);
       const b = document.createElement('b');
       b.textContent = format(v, s);
@@ -494,7 +503,7 @@
   let signature = '';
   let span = 0;
   $effect(() => {
-    const sig = series.map((s) => `${s.name}:${s.colorIndex}${s.dashed ? 'd' + s.color : ''}`).join('|') + unit;
+    const sig = series.map((s) => `${s.name}:${s.colorIndex}${s.dashed ? 'd' + s.color : ''}`).join('|') + unit + (theme.night ? ':n' : '');
     void series.map((s) => s.band);   // båndet kom/forsvandt (kilden skiftede) → tegn om
     void series.map((s) => s.synthetic?.size);   // udfyldning slået til/fra → tegn om og start/stop blink
     syncBlink();
@@ -553,14 +562,14 @@
 <style>
   .chart {
     margin: 0 0 1rem;
-    background: #fcfcfb;
+    background: var(--chart-bg);
     border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: .5rem .5rem .25rem;
   }
   .chart { position: relative; }
-  .x { position: absolute; top: .2rem; right: .35rem; z-index: 5; width: 1.6rem; height: 1.6rem; padding: 0; border: 0; background: transparent; font-size: 1.3rem; line-height: 1; color: #52514e; cursor: pointer; border-radius: 4px; }
-  .x:hover { background: #e5e4e0; color: #1f1f1d; }
+  .x { position: absolute; top: .2rem; right: .35rem; z-index: 5; width: 1.6rem; height: 1.6rem; padding: 0; border: 0; background: transparent; font-size: 1.3rem; line-height: 1; color: var(--muted); cursor: pointer; border-radius: 4px; }
+  .x:hover { background: var(--line); color: var(--text); }
   figcaption { padding-right: 2rem; font-weight: 600; font-size: .9rem; margin: 0 0 .25rem .25rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   :global(.u-over .hv-tt) { position: absolute; z-index: 10; pointer-events: none; background: rgba(31, 31, 29, .92); color: #fff; font-size: .8rem; line-height: 1.35;
     padding: .35rem .55rem; border-radius: 6px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }

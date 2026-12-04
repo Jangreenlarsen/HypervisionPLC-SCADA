@@ -46,9 +46,9 @@
     font-size: .85rem; cursor: pointer; background: var(--panel); min-width: 0; }
   .pill .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .pill .more { font-weight: 700; flex: 0 0 auto; }
-  .pill.error, .msg.error { background: #fdecea; border-color: var(--alarm); color: var(--alarm); }
-  .pill.warn, .msg.warn { background: #fff8e1; border-color: #e0b84a; color: #6b5200; }
-  .pill.ok, .msg.ok { background: #e8f5e9; border-color: #a5d6a7; color: #1b5e20; }
+  .pill.error, .msg.error { background: var(--err-bg); border-color: var(--alarm); color: var(--alarm); }
+  .pill.warn, .msg.warn { background: var(--note-bg); border-color: var(--note-line); color: var(--note-text); }
+  .pill.ok, .msg.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-text); }
   .pill.info, .msg.info { background: var(--panel-2); border-color: var(--line); color: var(--muted); }
   .pop { position: absolute; right: 0; top: calc(100% + .3rem); width: min(560px, 92vw); max-height: 60vh; overflow: auto; z-index: 40;
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, .25);

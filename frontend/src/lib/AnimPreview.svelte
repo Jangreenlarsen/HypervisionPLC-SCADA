@@ -142,6 +142,6 @@
   .lbl { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row { display: flex; gap: .25rem; flex-wrap: wrap; align-items: center; }
   .ctl input[type=range] { flex: 1; min-width: 0; }
-  button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.on { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
   .ctl + .row { margin-top: .5rem; }
 </style>
