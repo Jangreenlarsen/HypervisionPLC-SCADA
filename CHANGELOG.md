@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.0 build 0519] — 2026-12-04 — QA-6 backend: db.py og symbols.py delt op; API-laget uden direkte DB-kald
+
+Ren omstrukturering, ingen adfærdsændring (AST-sammenligning: alle 222 db- og 116 symbols-definitioner identiske; offentligt API uændret). `storage/db.py` (2425 → 196 linjer) er facaden `Database`; metoderne i 15 `db_*.py`-mixins. `services/symbols.py` (1807 → 412) med `symbols_{validate,models,view,logic,plan,refs}.py`; alle navne re-eksporteres. API-laget kalder ikke længere databasen direkte: ny `services/trend_query.py` (energy, trends, system_config), `manager.plc_catalog()/catalog_gen()` (live_ws), `health.deep_probes()` (routes); `API_DB_ALLOWLIST` er tom. `tool.release_schema()` læser `SCHEMA_VERSION` fra `db_schema.py` (fallback `db.py` for ældre releases) — ellers havde OTA-tjekket givet None. Tests: `test_qa6_split.py`. `ARCHITECTURE.md`.
+
 ## [6.51.0 build 0518] — 2026-12-04 — Test: SSE-fallback-testen tåler at mock-PLC'en lukker strømmen igen
 
 `test_runtime_falls_back_to_polling_while_sse_is_down_then_resumes_sse` fejlede i Release-kørslen for v6.51.0: mock-PLC'en lukkede SSE-strømmen igen, før værdien 200 kom, så den blev leveret af pollingen. Tjekket for et SSE-event gælder nu kun, mens strømmen holder; ellers kræves, at SSE prøver igen. `backend/tests/test_qa3_sse_drop.py`.

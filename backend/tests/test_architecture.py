@@ -4,8 +4,8 @@ Regler:
   1. Kun `app/plc/` må bruge httpx (og andre HTTP-klienter). Alle andre udgående HTTP-brugere står på HTTP_ALLOWLIST med begrundelse.
   2. Lagrækkefølge: api -> services -> storage / plc / llm. Intet baglæns, intet lag springes over.
   3. `subprocess` (og os.system m.fl.) kun i filer på SUBPROCESS_ALLOWLIST.
-  4. API-laget rører ikke databasen. Kendte rester står på API_DB_ALLOWLIST med begrundelse og udløbsdato:
-     nye overtrædelser fejler, og en rest der er fjernet skal også fjernes fra listen.
+  4. API-laget rører ikke databasen (QA-6: ingen undtagelser; API_DB_ALLOWLIST er tom). En ny rest kræver en begrundet post med
+     udløbsdato; nye overtrædelser fejler, og en rest der er fjernet skal også fjernes fra listen.
 
 En ny undtagelse tilføjes kun med en begrundelse, der er skrevet i ARCHITECTURE.md eller her."""
 from __future__ import annotations
@@ -58,15 +58,9 @@ LAYER_ALLOWED = {
     "common": {"common"},
 }
 
-#: API-moduler der stadig rører databasen: {fil: (højst antal forekomster, begrundelse)}. Udløber: se API_DB_EXPIRES.
+#: API-moduler der må røre databasen: {fil: (højst antal forekomster, begrundelse)}. Tom siden QA-6: nye overtrædelser fejler.
 API_DB_EXPIRES = dt.date(2027, 6, 30)
-API_DB_ALLOWLIST = {
-    "app/api/energy.py": (2, "læser trend-databasen (TrendDatabase.stats/serier) direkte; flyttes til en trend-service i QA-6 (db.py-split)"),
-    "app/api/trends.py": (4, "læser trend-databasen (serier, stats, størrelse) direkte; flyttes til TrendService i QA-6"),
-    "app/api/system_config.py": (3, "viser/flytter trend-databasens placering (relocate) — hører i sysconfig-servicen, QA-6"),
-    "app/api/live_ws.py": (2, "WebSocket-løkken læser Database.catalog()/catalog_gen hvert tick (ydelse); skal bag en LiveService, QA-6"),
-    "app/api/routes.py": (2, "sundhedstjek /api/ready kalder Database._query('SELECT 1') og TrendDatabase.ping; skal bag HealthService, QA-6"),
-}
+API_DB_ALLOWLIST: dict[str, tuple[int, str]] = {}      # QA-6: tom — API-laget rører ikke længere databasen (energi/trends/system_config/live_ws/routes bruger services)
 API_DB_ATTRS = {"db", "_db", "trend_db", "trends_db", "tdb"}
 API_DB_CLASSES = {"Database", "TrendDatabase", "SecretStore", "DrawingFiles"}
 

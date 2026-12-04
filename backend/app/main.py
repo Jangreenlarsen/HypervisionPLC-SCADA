@@ -44,6 +44,7 @@ from .api.connection_groups import router as connection_groups_router
 from .api.flow import router as flow_router
 from .api.simulator import router as simulator_router
 from .services.simulator import SimulatorService
+from .services.trend_query import TrendQuery
 from .services.connection_groups import ConnectionGroupService
 from .api.symbol_ports import router as symbol_ports_router
 from .api.library import router as library_router
@@ -246,6 +247,7 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         app.state.trend_storage_warning = trend_warning
         trend_db = TrendDatabase(trend_path)
         app.state.trend_db = trend_db
+        app.state.trend_query = TrendQuery(trend_db)     # API-lagets adgang til trend-databasen (QA-6)
         # Integrationer: API-nøgler og læse-API (kun fra live-cache, trend-DB og alarmmotor — aldrig direkte fra PLC'er)
         app.state.integration_service = IntegrationService(db, app.state.tag_service, manager.cache, app.state.alarm_service, trend_db,
                                                            instance=socket.gethostname())

@@ -37,14 +37,14 @@ _move_lock = asyncio.Lock()
 
 
 def _trend_storage(request: Request) -> dict[str, Any]:
-    db = request.app.state.trend_db
+    db = request.app.state.trend_query
     return {"path": str(db.path), "configured": sysconfig.load_trend_dir(request.app.state.settings.data_dir),
             "warning": request.app.state.trend_storage_warning, "roots": [r.as_posix() for r in sysconfig.TREND_DIR_ROOTS]}
 
 
 def _trend_view(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
-    trend_stats = request.app.state.trend_db.stats()
+    trend_stats = request.app.state.trend_query.stats()
     return {
         "retention_days": settings.trend_days, "flush_s": settings.trend_flush_s, "energy_days": settings.energy_days,
         "rollup_10m_days": settings.trend_rollup_10m_days, "rollup_hour_days": settings.trend_rollup_hour_days,
@@ -163,7 +163,7 @@ async def revert_network(request: Request) -> dict[str, Any]:
 async def put_storage(body: StorageBody, request: Request) -> dict[str, Any]:
     """Flyt trend-databasen til en anden disk (eller tilbage til datamappen). Kører online; den gamle fil bevares som `.moved`."""
     settings = request.app.state.settings
-    db = request.app.state.trend_db
+    db = request.app.state.trend_query
     if _move_lock.locked():
         raise ServiceError(409, "En flytning er allerede i gang")
     async with _move_lock:

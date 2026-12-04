@@ -106,7 +106,7 @@ async def data(request: Request, tags: str, start: float | None = None, end: flo
     start, end = _range(start, end)
     points = max(10, min(points, 2000))
     step = (end - start) / points
-    tdb = request.app.state.trend_db
+    tdb = request.app.state.trend_query
     all_tags = {t["name"]: t for t in request.app.state.tag_service.list()}
     # Nedsamplingen i en tråd: 30 dage × 8 tags holdt ellers hele serveren (polling, alarmer, live-værdier) i ~2 s
     # (kodeanalyse 26.10.2026, F1). TrendDatabase har sin egen lås og en forbindelse der må bruges fra tråde.
@@ -129,7 +129,7 @@ async def export(request: Request, tags: str, start: float | None = None, end: f
                  user: CurrentUser = Depends(require("viewer"))) -> Response:
     names = _names(request, user, tags)
     start, end = _range(start, end)
-    tdb = request.app.state.trend_db
+    tdb = request.app.state.trend_query
 
     def build() -> str:   # i en tråd (F1: 30 dages eksport holdt ellers serveren i ~7 s)
         buf = io.StringIO()
@@ -150,7 +150,7 @@ async def export(request: Request, tags: str, start: float | None = None, end: f
 @router.get("/info")
 async def info(request: Request, user: CurrentUser = Depends(require("viewer"))) -> dict[str, Any]:
     visible = _allowed(request, user)
-    stats = await asyncio.to_thread(request.app.state.trend_db.stats)   # gennemløber hele historikken (F2)
+    stats = await asyncio.to_thread(request.app.state.trend_query.stats)   # gennemløber hele historikken (F2)
     tags = []
     for t in request.app.state.tag_service.list():
         if visible is not None and t["name"] not in visible:
@@ -161,7 +161,7 @@ async def info(request: Request, user: CurrentUser = Depends(require("viewer")))
                      "samples": s.get("samples", 0), "oldest": s.get("oldest"),
                      "is_bool": _is_bool(t["source"])})
     recorder = request.app.state.trend_recorder
-    return {"retention_days": recorder.retention_days, "db_size": request.app.state.trend_db.size_bytes(),
+    return {"retention_days": recorder.retention_days, "db_size": request.app.state.trend_query.size_bytes(),
             "rollup_10m_days": recorder.rollup_10m_days, "rollup_hour_days": recorder.rollup_hour_days,
             "tags": tags}
 
