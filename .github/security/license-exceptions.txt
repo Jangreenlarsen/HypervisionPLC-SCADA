@@ -1,0 +1,4 @@
+# Undtagelser fra licenstjekket (SIK-13, deploy/check_licenses.py). Format, én pr. linje:  pakke | licens | begrundelse
+# 'licens' skal være præcis den tekst, SBOM'en angiver for pakken (så en senere licensændring får tjekket til at fejle igen).
+# Tilføj kun efter en begrundet vurdering af AGPL-3.0-kompatibilitet og efter Jans OK; se docs/SIKKERHED_CI.md.
+paramiko | License :: OSI Approved :: GNU Library or Lesser General Public License (LGPL) | LGPL-2.1-or-later (pakkens egen LICENSE): kun Pythons uversionerede classifier i metadata. Godkendt af Jan 2026-11-04 (backup via SFTP/SCP); LGPL 2.1+ kan kombineres med AGPL-3.0

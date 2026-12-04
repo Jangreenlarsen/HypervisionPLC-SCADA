@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.44.0 build 0504] — 2026-12-04 — Sårbarhedsscanning, SBOM og licenstjek i CI (SIK-13)
+
+Nyt CI-job `security`: `pip-audit` mod `requirements.lock` (enhver kendt sårbarhed fejler; begrundede undtagelser med udløbsdato i `.github/security/pip-audit-ignore.txt`, udløbet undtagelse fejler), `npm audit --omit=dev --audit-level=high` (fuld audit kun som advarsel), CycloneDX-SBOM for Python og npm (artefakt, og på GitHub-udgivelsen) og licenstjek mod AGPL-kompatibel allowlist (`deploy/check_licenses.py`, undtagelser i `.github/security/license-exceptions.txt`). Værktøjer kun i CI, pinnet: pip-audit 2.10.1, cyclonedx-bom 8.0.1, @cyclonedx/cyclonedx-npm 7.0.1. Fund: paramiko 3.5.1 PYSEC-2026-2858 undtaget til 2027-01-31 (opgradering registreret). `.github/workflows/{ci,release}.yml`, `.github/security/`, `deploy/{check_licenses,pip_audit_ignores}.py`, `backend/tests/test_security_ci.py`, `docs/SIKKERHED_CI.md`.
+
 ## [6.43.0 build 0503] — 2026-12-04 — Tid: SCADA's adresse set fra PLC'erne kan angives (opfølgning på TID-3)
 
 Valgfrit felt "Adresse til PLC'erne" under System › Konfiguration › Tid (`PUT /api/system/time/scada-address`, kun admin, audit gammel → ny kun ved ændring, bruger i loggen). Tom = udled fra ruten til PLC'en som før. *Brug SCADA som tidsserver* (enkelt og alle) bruger den angivne adresse; forudsætningerne (tilbyd tid, tilladte net, chrony, ur) gælder uændret. Validering som tidsserverne, højst 47 tegn; værtsnavne hvis sidste label er numerisk eller hex (fx `0x7f000001`, `127.1`) afvises — også for tidsserverne — da inet_aton-resolvere læser dem som IP. En ugyldig gemt værdi ignoreres med én advarsel. `backend/app/services/timesync.py`, `backend/app/api/system_time.py`, `frontend/src/lib/{TimeConfig.svelte,timeConfig.ts}`, `manual/13-system.md`, tests.
