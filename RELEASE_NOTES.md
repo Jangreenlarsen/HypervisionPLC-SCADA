@@ -2,6 +2,11 @@
 
 ---
 
+## v6.45.0 — 2026-12-04 — Eskalering af ukvitterede alarmer
+
+- **Notifikationer kan eskaleres**: er en alarm ikke kvitteret efter en valgt tid, sendes der besked til næste modtager (op til 3 trin, fx vagt → vagtleder → driftschef). Stopper straks, når alarmen kvitteres, går væk eller udsættes. Opsættes nederst på siden Notifikationer (admin).
+- En opdateret server kan ikke rulles tilbage til v6.44 eller ældre uden en backup fra før opdateringen.
+
 ## v6.44.3 — 2026-12-04 — Hover-info følger symbolets opsætning
 
 - Boksen viser nu symbolets status og for hvert signal **kommando**, **kommando-tilbagemelding** og **fejl-tilbagemelding** med værdi og alder — og den bliver ikke længere skåret af.

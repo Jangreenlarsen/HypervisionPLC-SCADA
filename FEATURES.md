@@ -39,7 +39,7 @@ Faseplan og detaljer: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.md#4-
 - [x] done v6.44.2 b0507 P3 — **Arkitekturtest for lag og udgående HTTP; API-laget uden direkte DB-kald; delte testvektorer for backend/frontend-regler** (opgave QA-5; fund Q-10, Q-11, Q-16; kriterier G3).
 - [ ] planned P3 — **Split gud-moduler: db.py, symbols.py, DrawEditor.svelte, SymbolGuide.svelte** (opgave QA-6; fund Q-12, Q-13; kriterier G3).
 - [x] done 2026-12-04 P3 — **Trusselsmodel og procedure for sikkerhedsopdateringer** (opgave DOK-4; fund -; kriterier E11). `docs/TRUSSELSMODEL.md` (aktiver, trusler pr. grænse, modforanstaltninger med kodehenvisninger, restrisici, procedure for sikkerhedsopdateringer).
-- [ ] planned P3 — **Eskalering af notifikationer for ikke-kvitterede alarmer** (opgave NY-4; fund -; kriterier B11).
+- [x] done v6.45.0 P3 — **Eskalering af notifikationer for ikke-kvitterede alarmer** (opgave NY-4; fund -; kriterier B11). Op til 3 trin (ventetid, webhook og/eller egne e-mailadresser; standard = tagets svartid), gentagelse af sidste trin, valgfri 'ophørt'; stop ved kvittering/ophør/udsættelse; idempotens pr. (forekomst, trin) i DB (skema 25), genforsøg kun til manglende kanaler, loft pr. time på sendelog, kun højeste forfaldne trin; audit uden adresser. Reviewer 3 runder.
 - [ ] planned P3 — **Nedsampling/rollup af gammel trendhistorik** (opgave NY-5; fund -; kriterier D2).
 - [ ] planned P3 — **Drifts- og driftstidsrapporter** (opgave NY-6; fund -; kriterier D5).
 - [ ] planned P3 — **Faceplate-dialog pr. udstyr og fælles driftsart (manuel/auto)** (opgave NY-7; fund -; kriterier A9, C4).

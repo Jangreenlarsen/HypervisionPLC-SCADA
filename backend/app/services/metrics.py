@@ -184,6 +184,14 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.metric("scada_notifications_failed_total", "counter", "Notifikationer der ikke kunne sendes (efter forsøg igen) pr. kanal",
              [({"channel": c}, v) for c, v in (n.get("failed") or {}).items()])
     x.counter("scada_notifications_dropped_total", "Notifikationer kasseret, fordi køen var fuld", n.get("dropped"))
+    es = d.get("escalation") or {}
+    x.counter("scada_escalation_alarms_total", "Ikke-kvitterede alarme eskaleret (alarm x trin) siden start", es.get("alarms"))
+    x.counter("scada_escalation_messages_total", "Eskaleringsbeskeder sendt siden start (flere alarme i samme trin = én besked)", es.get("messages"))
+    x.counter("scada_escalation_failed_total", "Eskaleringsbeskeder der ikke kunne sendes (efter forsøg igen)", es.get("failed"))
+    x.counter("scada_escalation_deferred_total", "Tick hvor loftet pr. time holdt eskaleringer tilbage", es.get("deferred"))
+    x.counter("scada_escalation_clears_total", "Ophørt-beskeder efter eskalering sendt siden start", es.get("clears"))
+    x.counter("scada_escalation_cancelled_total", "Eskaleringsafsendelser afbrudt af nedlukning (prøves igen efter genstart)", es.get("cancelled"))
+    x.gauge("scada_escalation_waiting", "Ukvitterede alarme med et eskaleringstrin tilbage", es.get("waiting"))
     ta = d.get("tls_admin") or {}
     x.metric("scada_tls_operations_total", "counter", "Certifikat-handlinger fra System › Certifikater pr. handling og resultat",
              [({"action": k.split("|")[0], "result": k.split("|")[1]}, v) for k, v in (ta.get("ops") or {}).items()])

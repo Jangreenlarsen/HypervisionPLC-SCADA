@@ -167,7 +167,7 @@ async def test_webhook_payload_headers_and_counters(env, caplog):
     caplog.set_level(logging.INFO)
     r = await svc.deliver([{"event": "raise", "time": 1.0, "key": "k", "tag": "T", "plc": "p", "kind": "high", "level": "H",
                             "priority": "high", "message": "Kedel for høj"}])
-    assert r == {"webhook": {"ok": True, "attempts": 1, "error": ""}}
+    assert r == {"webhook": {"ok": True, "attempts": 1, "error": "", "keys": ["k"]}}
     (req,) = rec.requests
     assert str(req.url) == URL and req.headers["authorization"] == f"Bearer {TOKEN}"
     body = json.loads(req.content)
@@ -222,7 +222,7 @@ async def test_email_subject_text_and_password_never_in_message(env):
     batch = [{"event": "raise", "time": 1.0, "key": "k1", "tag": "Temp", "plc": "plc1", "kind": "high", "level": "H", "priority": "high", "message": "Kedel for høj"},
              {"event": "clear", "time": 2.0, "key": "k2", "tag": "", "plc": "", "kind": "sys", "level": "SYS", "priority": "high", "message": "System: Lav spænding"}]
     r = await svc.deliver(batch)
-    assert r == {"email": {"ok": True, "attempts": 1, "error": ""}}
+    assert r == {"email": {"ok": True, "attempts": 1, "error": "", "keys": ["k1", "k2"]}}
     conn, msg = rec.mails[0]
     assert conn["host"] == "smtp.laces.dk" and conn["password"] == SMTP_PW and conn["security"] == "starttls"
     assert msg["Subject"] == "[SCADA testanlæg] 1 alarm, 1 ophørt" and msg["To"] == "jan@laces.dk, drift@laces.dk" and msg["From"] == "scada@laces.dk"
@@ -426,7 +426,7 @@ async def test_resend_posts_to_the_fixed_api_with_bearer_key_and_never_uses_smtp
     resend(svc, host="smtp.skal-ignoreres.dk")                         # værten gælder kun SMTP
     r = await svc.deliver([{"event": "raise", "time": 1.0, "key": "k", "tag": "Temp", "plc": "plc1", "kind": "high", "level": "H",
                             "priority": "high", "message": "Kedel for høj"}])
-    assert r == {"email": {"ok": True, "attempts": 1, "error": ""}}
+    assert r == {"email": {"ok": True, "attempts": 1, "error": "", "keys": ["k"]}}
     (req,) = rec.requests
     assert str(req.url) == "https://api.resend.com/emails" and req.method == "POST"       # fast adresse
     assert req.headers["authorization"] == f"Bearer {RESEND_KEY}"

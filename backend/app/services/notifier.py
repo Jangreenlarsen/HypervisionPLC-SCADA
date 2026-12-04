@@ -5,6 +5,9 @@ aldrig besked). Hændelser filtreres på prioritet, samles i ét parti pr. `batc
 forsøg igen. Webhook-adressen og -tokenet og SMTP-adgangskoden er hemmeligheder: de gemmes i `secrets.json`, sættes skriv-kun og
 vises, logges eller returneres aldrig (API'et ser kun *om* de er sat, og webhook-adressens vært).
 
+Eskalering (NY-4): konfigurationen af trinene (`escalation`) valideres og gemmes her sammen med resten; selve overvågningen af
+ikke-kvitterede alarme ligger i `escalation.py`, som sender gennem `deliver` (samme kanaler, forsøg igen, tællere og hemmelighedsværn).
+
 Må ikke tale med PLC'er — kun udgående til en ekstern adresse (webhook) og en SMTP-server, som en admin har sat op.
 """
 
@@ -51,12 +54,19 @@ MAX_INFLIGHT = 10                    # partier der samtidig venter på forsøg i
 RETRY_DELAYS = (5.0, 30.0, 120.0)   # forsøg igen efter 5 s, 30 s og 120 s (i alt 4 forsøg)
 FAIL_STREAK_PROBLEM = 3             # så mange mislykkede afsendelser i træk giver en problemmelding (Status + SYS-alarm)
 NEVER_NOTIFY = ("sys:notify",)      # notifikationsfejl må ikke selv give en notifikation (løkke)
+ESC_MAX_STEPS = 3                   # eskalering: højst så mange trin
+ESC_MAX_RECIPIENTS = 10             # e-mailadresser pr. trin
 
 DEFAULTS: dict[str, Any] = {
     "enabled": False, "min_priority": "high", "on_clear": True, "batch_s": 20,
     "webhook": {"enabled": False},
     "email": {"enabled": False, "provider": "smtp", "host": "", "port": 587, "security": "starttls", "username": "", "sender": "", "recipients": []},
+    # Eskalering af ikke-kvitterede alarme. Et trin: {"delay_min": minutter siden forrige trin (første: siden alarmen blev rejst) eller None =
+    # tagets svartid, ellers standardventetiden, "webhook": send til webhook, "recipients": e-mailadresser kun for dette trin}.
+    "escalation": {"enabled": False, "default_delay_min": 15, "on_clear": False, "repeat_min": 0, "repeat_max": 3, "max_per_hour": 20, "steps": []},
 }
+ESC_LIMITS = {"default_delay_min": (1, 1440, "Standardventetiden"), "repeat_min": (0, 1440, "Gentagelsen"),
+              "repeat_max": (1, 10, "Antal gentagelser"), "max_per_hour": (1, 200, "Loftet pr. time")}
 _EMAIL = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 _HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 _TOKEN = re.compile(r"^[\x21-\x7e]{8,300}$")      # printbare tegn uden mellemrum
@@ -71,6 +81,54 @@ def _flag(value: Any, name: str) -> bool:
     if not isinstance(value, bool):
         raise _bad(f"'{name}' skal være sand eller falsk")
     return value
+
+
+def _int_in(value: Any, lo: int, hi: int, text: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        raise _bad(f"{text} skal være et helt tal mellem {lo} og {hi}")
+    return value
+
+
+def merge_escalation(base: dict[str, Any], body: Any) -> dict[str, Any]:
+    """`base` med felterne i `body` lagt ovenpå — valideret felt for felt (400 ved fejl). `steps` erstattes som helhed."""
+    import copy
+    if not isinstance(body, dict):
+        raise _bad("Eskalering skal være et objekt")
+    unknown = set(body) - set(base)
+    if unknown:
+        raise _bad(f"Ukendt felt i eskalering: {', '.join(sorted(map(str, unknown)))}")
+    out = copy.deepcopy(base)
+    for k in ("enabled", "on_clear"):
+        if k in body:
+            out[k] = _flag(body[k], f"escalation.{k}")
+    for k, (lo, hi, text) in ESC_LIMITS.items():
+        if k in body:
+            out[k] = _int_in(body[k], lo, hi, text)
+    if "steps" in body:
+        steps = body["steps"]
+        if not isinstance(steps, list) or len(steps) > ESC_MAX_STEPS:
+            raise _bad(f"Eskalering kan have højst {ESC_MAX_STEPS} trin")
+        clean = []
+        for i, st in enumerate(steps, 1):
+            if not isinstance(st, dict) or set(st) - {"delay_min", "webhook", "recipients"}:
+                raise _bad(f"Trin {i} er ugyldigt")
+            delay = st.get("delay_min")
+            if delay is not None:
+                delay = _int_in(delay, 1, 1440, f"Ventetiden i trin {i}")
+            rec = st.get("recipients") or []
+            if (not isinstance(rec, list) or len(rec) > ESC_MAX_RECIPIENTS
+                    or not all(isinstance(x, str) and len(x) <= 254 and _EMAIL.match(x) for x in rec)):
+                raise _bad(f"Trin {i}: modtagere skal være op til {ESC_MAX_RECIPIENTS} gyldige e-mailadresser")
+            seen: set[str] = set()
+            unique: list[str] = []
+            for x in rec:
+                if x.lower() not in seen:
+                    seen.add(x.lower())
+                    unique.append(x)
+            rec = unique
+            clean.append({"delay_min": delay, "webhook": _flag(st.get("webhook", False), f"trin {i}: webhook"), "recipients": rec})
+        out["steps"] = clean
+    return out
 
 
 class NotificationService:
@@ -114,6 +172,11 @@ class NotificationService:
             for ch in ("webhook", "email"):
                 if isinstance(raw.get(ch), dict):
                     cfg[ch].update({k: v for k, v in raw[ch].items() if k in cfg[ch]})
+            if "escalation" in raw:
+                try:
+                    cfg["escalation"] = merge_escalation(cfg["escalation"], raw["escalation"])
+                except ServiceError as exc:     # en ødelagt gemt opsætning slår eskalering fra i stedet for at vælte notifikationerne
+                    log.warning("Eskaleringens gemte opsætning er ugyldig og ignoreres: %s", exc.message)
         self._cache = copy.deepcopy(cfg)
         return cfg
 
@@ -148,6 +211,8 @@ class NotificationService:
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not 5 <= v <= 300:
                 raise _bad("Samletid (batch_s) skal være 5-300 sekunder")
             cfg["batch_s"] = v
+        if "escalation" in body:
+            cfg["escalation"] = merge_escalation(cfg["escalation"], body["escalation"])
         wh = body.get("webhook") or {}
         if wh:
             if "enabled" in wh:
@@ -225,6 +290,17 @@ class NotificationService:
         has_pw = (self.secrets.has_secret(SECTION, "smtp_password") and not em.get("clear_password")) or em.get("password")
         if e["provider"] == "smtp" and e["security"] == "none" and (e["username"] or has_pw):
             raise _bad("Login kræver STARTTLS eller SSL — med sikkerhed 'Ingen' ville adgangskoden blive sendt i klartekst")
+        esc = cfg["escalation"]
+        if esc["enabled"]:
+            if not esc["steps"]:
+                raise _bad("Eskalering kræver mindst ét trin")
+            for i, st in enumerate(esc["steps"], 1):
+                if not st["webhook"] and not st["recipients"]:
+                    raise _bad(f"Trin {i} har ingen modtager — vælg webhook eller skriv mindst én e-mailadresse")
+                if st["webhook"] and not (cfg["webhook"]["enabled"] and has_url and not wh.get("clear_url")):
+                    raise _bad(f"Trin {i} bruger webhook, men webhook er ikke slået til med en adresse")
+                if st["recipients"] and not e["enabled"]:
+                    raise _bad(f"Trin {i} sender e-mail, men e-mail er ikke slået til")
         # SIK-5: ny modpart (webhook: skema/vært/port; SMTP: vært) uden ny hemmelighed → den gemte slettes, så den ikke sendes til en anden server
         cleared: list[str] = []
         if (wh.get("url") and not wh.get("token") and not wh.get("clear_token")
@@ -325,19 +401,31 @@ class NotificationService:
             return {}
         return {ch: self.last_error.get(ch, "") for ch, n in self.fail_streak.items() if n >= FAIL_STREAK_PROBLEM and cfg[ch]["enabled"]}
 
-    async def deliver(self, batch: list[dict[str, Any]], *, test: bool = False) -> dict[str, dict[str, Any]]:
+    async def deliver(self, batch: list[dict[str, Any]], *, test: bool = False, channels: tuple[str, ...] | None = None,
+                      recipients: list[str] | None = None, escalation: bool = False,
+                      keep: Callable[[dict[str, Any]], bool] | None = None,
+                      on_channel_ok: Callable[[str, list[str]], None] | None = None) -> dict[str, dict[str, Any]]:
         """Send til de slåede-til kanaler (parallelt, så en død kanal ikke forsinker den anden). → {kanal: {ok, attempts, error}}.
-        Med `test` forsøges kun én gang. Er notifikationer slået fra, sendes intet (heller ikke hændelser, der allerede lå i køen)."""
+        Med `test` forsøges kun én gang. Er notifikationer slået fra, sendes intet (heller ikke hændelser, der allerede lå i køen).
+        Eskalering (`escalation.py`): `channels` begrænser kanalerne, `recipients` erstatter e-mailmodtagerne for denne besked, og `keep`
+        kaldes før HVERT forsøg: hændelser den afviser (alarmen er kvitteret/væk) sendes ikke, og er ingen tilbage, stoppes kanalen
+        (`stopped: True` i svaret; hverken sendt eller mislykket). Svaret har `keys`: nøglerne på de hændelser, der faktisk blev sendt.
+        `on_channel_ok(kanal, nøgler)` kaldes straks, når en kanal er kommet igennem (før de øvrige kanaler er færdige)."""
         cfg = self.config()
         if not test and not cfg["enabled"]:
             return {}
-        channels = [ch for ch in ("webhook", "email") if cfg[ch]["enabled"]]
-        outcomes = await asyncio.gather(*(self._deliver_channel(ch, batch, cfg, test) for ch in channels))
+        names = [ch for ch in ("webhook", "email") if cfg[ch]["enabled"] and (channels is None or ch in channels)]
+        outcomes = await asyncio.gather(*(self._deliver_channel(ch, batch, cfg, test, recipients, keep, on_channel_ok) for ch in names))
+        channels_used = names
         results: dict[str, dict[str, Any]] = {}
-        for channel, (ok, attempts, error) in zip(channels, outcomes):
-            results[channel] = {"ok": ok, "attempts": attempts, "error": error}
+        for channel, (ok, attempts, error, stopped, keys) in zip(channels_used, outcomes):
+            if stopped:
+                results[channel] = {"ok": False, "attempts": attempts, "error": "", "stopped": True}
+                log.info("Notifikation %s stoppet: alarmen er ikke længere ukvitteret (%d forsøg)", channel, attempts)
+                continue
+            results[channel] = {"ok": ok, "attempts": attempts, "error": error, "keys": keys}
             self.deliveries.append({"ts": time.time(), "channel": channel, "ok": ok, "attempts": attempts, "alarms": len(batch),
-                                    "error": error, "test": test})
+                                    "error": error, "test": test, "escalation": escalation})
             if not test:
                 (self.sent if ok else self.failed)[channel] += 1
                 self.fail_streak[channel] = 0 if ok else self.fail_streak[channel] + 1
@@ -350,20 +438,33 @@ class NotificationService:
                    f": {error}" if error else "")
         return results
 
-    async def _deliver_channel(self, channel: str, batch: list[dict[str, Any]], cfg: dict[str, Any], test: bool) -> tuple[bool, int, str]:
+    async def _deliver_channel(self, channel: str, batch: list[dict[str, Any]], cfg: dict[str, Any], test: bool,
+                               recipients: list[str] | None = None,
+                               keep: Callable[[dict[str, Any]], bool] | None = None,
+                               on_ok: Callable[[str, list[str]], None] | None = None) -> tuple[bool, int, str, bool, list[str]]:
+        """→ (ok, forsøg, fejl, stoppet, nøgler sendt). `keep` afgør før hvert forsøg, hvilke hændelser der stadig skal sendes."""
         attempts, error = 0, ""
         for delay in (0.0,) if test else (0.0, *self.retry_delays):
             if delay:
                 await asyncio.sleep(delay)
+            current = [e for e in batch if keep(e)] if keep is not None else batch
+            if not current:
+                return False, attempts, "", True, []
             attempts += 1
             try:
-                await (self._send_webhook(batch, cfg) if channel == "webhook" else self._send_email(batch, cfg))
-                return True, attempts, ""
+                await (self._send_webhook(current, cfg) if channel == "webhook" else self._send_email(current, cfg, recipients))
+                keys = [str(e.get("key", "")) for e in current]
+                if on_ok is not None:
+                    try:
+                        on_ok(channel, keys)
+                    except Exception:      # (registreringen må aldrig vælte en afsendelse, der er lykkedes)
+                        log.exception("Registrering af leveret kanal fejlede")
+                return True, attempts, "", False, keys
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 error = self._safe_error(exc)
-        return False, attempts, error
+        return False, attempts, error, False, []
 
     async def send_test(self) -> dict[str, dict[str, Any]]:
         sample = [{"event": "raise", "time": time.time(), "key": "test:notifikation", "tag": "", "plc": "", "kind": "test", "level": "SYS",
@@ -404,26 +505,35 @@ class NotificationService:
 
     def _payload(self, batch: list[dict[str, Any]]) -> dict[str, Any]:
         iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")  # noqa: E731
-        return {"type": "alarm", "instance": self.instance, "version": read_version().get("version", ""),
+        kind = "alarm_escalation" if batch and all(e["event"] == "escalate" for e in batch) else "alarm"
+        return {"type": kind, "instance": self.instance, "version": read_version().get("version", ""),
                 "time": iso(time.time()), "events": [{**e, "time": iso(e["time"])} for e in batch[:MAX_PER_MESSAGE]],
                 "more": max(0, len(batch) - MAX_PER_MESSAGE)}
 
     def subject_and_text(self, batch: list[dict[str, Any]]) -> tuple[str, str]:
         raised = [e for e in batch if e["event"] == "raise"]
         cleared = [e for e in batch if e["event"] == "clear"]
+        escalated = [e for e in batch if e["event"] == "escalate"]
         parts = []
+        if escalated:
+            parts.append(f"ESKALERING: {len(escalated)} {'alarm' if len(escalated) == 1 else 'alarmer'} ikke kvitteret")
         if raised:
             parts.append(f"{len(raised)} {'alarm' if len(raised) == 1 else 'alarmer'}")
         if cleared:
             parts.append(f"{len(cleared)} ophørt")
         subject = f"[SCADA {self.instance}] " + ", ".join(parts)
         lines = []
-        for title, items in (("Nye alarmer", raised), ("Ophørt", cleared)):
+        for title, items in (("Alarmer der ikke er kvitteret (eskalering)", escalated), ("Nye alarmer", raised), ("Ophørt", cleared)):
             if items:
                 lines.append(f"{title}:")
                 for e in items[:MAX_PER_MESSAGE]:
                     where = f" ({e['tag'] or e['plc']})" if (e["tag"] or e["plc"]) else ""
-                    lines.append(f"  • [{PRIORITY_TEXT.get(e['priority'], e['priority'])}] {e['message']}{where}")
+                    note = ""
+                    if e["event"] == "escalate":
+                        note = f" — trin {e.get('step')}, ikke kvitteret i {e.get('unacked_min')} min"
+                    elif e.get("step"):
+                        note = f" — var eskaleret til trin {e['step']}"
+                    lines.append(f"  • [{PRIORITY_TEXT.get(e['priority'], e['priority'])}] {e['message']}{where}{note}")
                 if len(items) > MAX_PER_MESSAGE:
                     lines.append(f"  … og {len(items) - MAX_PER_MESSAGE} flere")
                 lines.append("")
@@ -445,8 +555,8 @@ class NotificationService:
         if not 200 <= r.status_code < 300:
             raise RuntimeError(f"Modtageren svarede HTTP {r.status_code}")
 
-    async def _send_email(self, batch: list[dict[str, Any]], cfg: dict[str, Any]) -> None:
-        e = cfg["email"]
+    async def _send_email(self, batch: list[dict[str, Any]], cfg: dict[str, Any], recipients: list[str] | None = None) -> None:
+        e = {**cfg["email"], "recipients": recipients} if recipients else cfg["email"]
         subject, text = self.subject_and_text(batch)
         if e["provider"] == "resend":
             await self._send_resend(e, subject, text)
