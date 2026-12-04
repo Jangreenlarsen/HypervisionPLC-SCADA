@@ -38,12 +38,12 @@ Faseplan og detaljer: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.md#4-
 - [ ] planned P3 — **Flowberegning med grænser i live og hurtigere pivotvalg** (opgave PERF-5; fund P-20; kriterier F6).
 - [ ] planned P3 — **Arkitekturtest for lag og udgående HTTP; API-laget uden direkte DB-kald; delte testvektorer for backend/frontend-regler** (opgave QA-5; fund Q-10, Q-11, Q-16; kriterier G3).
 - [ ] planned P3 — **Split gud-moduler: db.py, symbols.py, DrawEditor.svelte, SymbolGuide.svelte** (opgave QA-6; fund Q-12, Q-13; kriterier G3).
-- [ ] planned P3 — **Trusselsmodel og procedure for sikkerhedsopdateringer** (opgave DOK-4; fund -; kriterier E11).
+- [x] done 2026-12-04 P3 — **Trusselsmodel og procedure for sikkerhedsopdateringer** (opgave DOK-4; fund -; kriterier E11). `docs/TRUSSELSMODEL.md` (aktiver, trusler pr. grænse, modforanstaltninger med kodehenvisninger, restrisici, procedure for sikkerhedsopdateringer).
 - [ ] planned P3 — **Eskalering af notifikationer for ikke-kvitterede alarmer** (opgave NY-4; fund -; kriterier B11).
 - [ ] planned P3 — **Nedsampling/rollup af gammel trendhistorik** (opgave NY-5; fund -; kriterier D2).
 - [ ] planned P3 — **Drifts- og driftstidsrapporter** (opgave NY-6; fund -; kriterier D5).
 - [ ] planned P3 — **Faceplate-dialog pr. udstyr og fælles driftsart (manuel/auto)** (opgave NY-7; fund -; kriterier A9, C4).
-- [ ] planned P3 — **Begrundet afgrænsning af redundans (enkeltenhed + koldt reserve-setup)** (opgave NY-8; fund -; kriterier F5).
+- [x] done 2026-12-04 P3 — **Begrundet afgrænsning af redundans (enkeltenhed + koldt reserve-setup)** (opgave NY-8; fund -; kriterier F5). `docs/REDUNDANS.md` (hvorfor én enhed, hvad der sikrer driften, opskrift på koldt reserve-setup). Genetableringstiden er endnu ikke målt.
 - [ ] planned P3 — **Flerfaktor (TOTP) for admin** (opgave NY-9; fund -; kriterier E12).
 - [ ] planned P3 — **Natvisning, kiosk-opsætning og bedre smal visning** (opgave NY-10; fund -; kriterier A12).
 - [ ] planned P3 — **Kapacitetsmåling på Pi 4/VM: tags, brugere, opdateringsrate** (opgave NY-11; fund -; kriterier F6).

@@ -37,6 +37,8 @@ HypervisionPLC SCADA is an open-source, self-hosted **web SCADA / HMI** for PLCs
 - [ARCHITECTURE.md](ARCHITECTURE.md) — lag og projektstruktur
 - [FEATURES.md](FEATURES.md) — backlog
 - **Brugermanual:** i programmet under **Bruger › Manual** (kilden er markdown i [frontend/src/manual/](frontend/src/manual/)). Skærmbillederne tages automatisk fra en kørende server: `cd frontend && SCADA_URL=https://<server> SCADA_USER=<admin> SCADA_PASS=… npm run manual:screenshots` (kun læsning).
+- [docs/TRUSSELSMODEL.md](docs/TRUSSELSMODEL.md) — trusselsmodel, restrisici og procedure for sikkerhedsopdateringer; [docs/SIKKERHED_CI.md](docs/SIKKERHED_CI.md) — sårbarhedsscanning, SBOM og licenstjek
+- [docs/REDUNDANS.md](docs/REDUNDANS.md) — hvorfor SCADA er én enhed, og opskrift på koldt reserve-setup; [docs/KATASTROFEOEVELSE.md](docs/KATASTROFEOEVELSE.md) — gendannelse på en ny maskine
 - [docs/SYMBOLSTANDARD.md](docs/SYMBOLSTANDARD.md) — designet for symboler (guide, kontaktplaner, animationer) + [interaktiv prototype](docs/prototyper/symbolguide.html)
 
 ## Skærmbilleder
