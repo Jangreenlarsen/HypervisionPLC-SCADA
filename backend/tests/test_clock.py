@@ -65,9 +65,9 @@ class _CountingTdb(TrendDatabase):
         super().__init__(path)
         self.purges = 0
 
-    def purge_before(self, cutoff, keep=None):
+    def purge_before(self, cutoff, keep=None, **kw):
         self.purges += 1
-        return super().purge_before(cutoff, keep)
+        return super().purge_before(cutoff, keep, **kw)
 
 
 def test_trend_purge_waits_for_clock(tmp_path, sync):

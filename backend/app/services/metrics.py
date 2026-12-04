@@ -111,6 +111,16 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.counter("scada_trend_rows_written_total", "Trend-rækker skrevet siden start", t.get("rows"))
     x.counter("scada_trend_flushes_total", "Trend-skrivninger til disk siden start", t.get("flushes"))
     x.gauge("scada_trend_db_bytes", "Trend-databasens størrelse", t.get("db_bytes"))
+    ru = t.get("rollup") or {}
+    x.gauge("scada_trend_rollup_lag_seconds", "Rå trend-historik, der endnu ikke er rullet op (største rest i sekunder, 0 = à jour)", ru.get("lag_s"))
+    x.gauge("scada_trend_rollup_last_ok_timestamp_seconds", "Seneste vellykkede nedsampling (Unix-tid)", ru.get("last_ok"))
+    x.counter("scada_trend_rollup_runs_total", "Nedsamplings-kørsler siden start", ru.get("runs"))
+    x.counter("scada_trend_rollup_errors_total", "Fejlede nedsamplings-kørsler siden start", ru.get("errors"))
+    x.gauge("scada_trend_rollup_max_tx_seconds", "Længste skrivetransaktion under nedsampling siden start", ru.get("max_tx_s"))
+    x.metric("scada_trend_rollup_rows", "gauge", "Rækker i rollup-tabellerne",
+             [({"tier": "10m"}, ru.get("rows_10m")), ({"tier": "1h"}, ru.get("rows_1h"))])
+    x.metric("scada_trend_rollup_bytes", "gauge", "Rollup-tabellernes størrelse på disken",
+             [({"tier": "10m"}, ru.get("bytes_10m")), ({"tier": "1h"}, ru.get("bytes_1h"))])
     b = d.get("backup", {})
     x.gauge("scada_last_backup_age_seconds", "Sekunder siden seneste automatiske backup", b.get("last_age_s"))
     x.gauge("scada_backups_stored", "Gemte automatiske backups", b.get("count"))

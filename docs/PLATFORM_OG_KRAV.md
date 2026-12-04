@@ -50,7 +50,33 @@ Målt på demoen: 20,2 GB disk, 7,8 GB brugt (styresystem, SCADA, data og instal
 | Databasekopi fra før seneste opdatering | som `scada.db` | `/var/lib/hypervisionplc-scada-update/` |
 | Sikkerhedskopier | 7 automatiske + 2 trend-kopier, ældre slettes. Projekt-backups er gzip (`.json.gz`, ca. 10-15 % af den ukomprimerede størrelse; fra ca. 400 MB til nogle få MB for 7 stk.); trend-kopierne er `.db.gz`. **Katastrofekopier** (`scada-db-*.db.gz`, hele databasen uden sessioner; 7 gemmes, DRI-2) fylder databasens komprimerede størrelse hver — typisk nogle få MB, men en stor audit/alarmhistorik kan give titals af MB; budgettér ca. 7 × databasen ÷ 3. Pladscheck før kopien: 2 × databasen + WAL + gz-skøn + 200 MB. `scada-maint backups` rydder dem som en egen slags. Før hver backup kræves filens forventede størrelse (mindst 50 MB; trend: databasen × 1,2) **plus 200 MB** ledigt (DRI-3) | `backend/app/services/backup.py` |
 | Tegningsversioner | de 50 nyeste pr. tegning + den aktive; ældre slettes automatisk (DRI-3) | `backend/app/services/drawings.py` |
-| Trends | 30 dages opbevaring (demo: 34 MB) | `backend/app/services/trends.py` |
+| Trends | 30 dages opbevaring af rå målinger (demo: 34 MB) | `backend/app/services/trends.py` |
+| Trends, nedsamplet historik (NY-5) | Se *Trend-budget* nedenfor: 10-minuts-rækker (standard 365 dage) og 1-times-rækker (standard 1825 dage = 5 år) ovenpå de rå målinger | `backend/app/storage/trends_db.py` |
+
+### Trend-budget (NY-5)
+
+Rå målinger opbevares i `retention_days` (30). Kun det, der nærmer sig slutningen af den tid (ældre end afskæringen + 1 døgn), rulles op til 10-minuts- og 1-times-rækker (min, max, tidsvægtet gennemsnit, antal, sidste værdi), og de rå slettes først bagefter. Rå og rollup overlapper altså højst ca. ét døgn.
+
+**Målt** (syntetisk, 500 tags × 1 måling/min, 60 døgn genereret og rå ældre end 30 døgn slettet som i drift; trend-databasen oprettet med `auto_vacuum=INCREMENTAL`): rå 30 døgn = 21,6 mio. rækker, ca. **28 byte pr. række** (613 MB); rollup ca. **59 byte pr. række**. Efter opruldning og sletning af rå: **769 MB** (rå 30 døgn + 31 døgns rollup, 144 10-minuts- og 24 timerækker pr. tag pr. døgn). Opruldning af 31 døgns backlog tog 63 s (15.500 portioner, største skrivetransaktion 110 ms, i snit 4 ms); en times nye data for alle 500 tags tager ca. 0,4 s.
+
+**Regneeksempel, 500 tags ved 1 måling/min, standardopbevaring** (rækker pr. tag pr. døgn × 59 byte; uafhængigt af målefrekvensen, så dyrere end rå kun for tags, der gemmer sjældnere end hvert 10. minut):
+
+| Niveau | Rækker | Disk |
+|---|---|---|
+| Rå, 30 døgn (1.440 pr. tag pr. døgn) | 21,6 mio. | ca. 0,6 GB |
+| 10 minutter, 365 døgn (144 pr. tag pr. døgn) | 26,3 mio. | ca. 1,55 GB |
+| 1 time, 1825 døgn (24 pr. tag pr. døgn) | 21,9 mio. | ca. 1,3 GB |
+| **I alt** | | **ca. 3,5 GB** (7 MB pr. tag) |
+
+Heraf pr. tag: rå ca. 1,2 MB, 10 minutter ca. 3,1 MB, 1 time ca. 2,6 MB. Færre tags skalerer lineært (100 tags ca. 0,7 GB, 20 tags ca. 0,14 GB). Tags, der kun gemmer ved ændring, fylder mindre som rå, men rollup-rækkerne er højst 168 pr. døgn pr. tag.
+
+**Budget og standarder:** *VM, 30 GB disk* (ca. 19 GB til rådighed efter styresystem, SCADA og hjælper, og mindst 3 GB skal forblive ledige): trend-budget ca. 5 GB, så standarderne (3,5 GB ved 500 tags) har ca. 30 % margin. *Pi med lille SD-kort* (16-32 GB, ca. 1-2 GB til trends): typisk 20-100 tags, dvs. 0,14-0,7 GB med standarderne; ved flere tags eller et 16 GB-kort sænkes 10-minuts-opbevaringen til 90 døgn (0,8 MB pr. tag) og 1-times-opbevaringen til 730 døgn (1 MB pr. tag) under *System › Konfiguration* — så fylder 300 tags ca. 0,9 GB. Fejler opruldningen, bevares de rå (intet slettes uden rollup), og fejlen vises på *Status* — så vokser disken, til fejlen er rettet.
+
+**Sikkerhed for data:** sene eller genlagte rå punkter (flush, "database is locked", et ur der rettes tilbage) sænker tagets vandmærke i samme transaktion og rulles op igen, før de kan slettes; opruldningens mål er højst *nu − 2 timer*; ved konflikt bevares min/max altid. Rå punkter slettes højst til *vandmærket − 6 min* (sidste punkt før vandmærket bevares som udgangspunkt for næste portion). Opbevaring af rå data er mindst **2 dage**. `SCADA_TREND_ROLLUP_10M_DAYS` (7-3650) og `SCADA_TREND_ROLLUP_HOUR_DAYS` (30-7300) uden for grænserne får tjenesten til at nægte start (exit 78) — 0 ville slette al nedsamplet historik. En **kortere** opbevaring i *System › Konfiguration* viser først et skøn over, hvor mange rækker og MB der slettes, og kræver bekræftelse; selve sletningen skrives til audit-loggen (`trend.rollup.purge`, med antal rækker). *Status* advarer ved fejl i opruldningen og når den er mere end 2 døgn bagud.
+
+**Nedgradering** til en version uden nedsampling: de nye tabeller (`rollup_10m`, `rollup_1h`, `rollup_state`) ignoreres og bliver i filen som dødvægt (ca. 59 byte pr. række; slettes ikke automatisk). Ældre versioner sletter rå data efter opbevaringstiden uden at rulle op, så grafer ældre end den tid er tomme igen — den nedsamplede historik er først tilgængelig, når en version med NY-5 køres igen (de gemte rækker bruges da straks). En trend-kopi fra en nyere version kan flettes ind i en ældre (de ekstra tabeller ignoreres); omvendt flettes en gammel kopi uden rollup ind i en ny uden problemer (rå punkter før vandmærket rulles op igen).
+
+**Frigivelse af plads:** en ny trend-database oprettes med `auto_vacuum=INCREMENTAL`, og `reclaim()` returnerer de frie sider til filsystemet efter hver oprydning (i små stykker, lås slippes imellem; målt 25 s for 21,6 mio. slettede rækker, filen gik fra 1381 til 769 MB). En **eksisterende** database ændres ikke (det kræver en fuld VACUUM): den genbruger sine frie sider, men skrumper ikke — `scada-maint trends --shrink` kompakterer. Trend-kopien i backup (`trends-auto-*.db.gz`) indeholder rollup-tabellerne og vokser tilsvarende.
 
 **Installation af en model:** `deploy/apply-llm.sh` kræver, ud over den uploadede pakke, plads til en kopi under udpakning, den gamle model, der først fjernes til sidst, og 1 GB luft. Efter uploadet skal der altså være ca. 11,5 GB fri for *Stor* (5,3 + 5,2 + 1) og ca. 6,5 GB for *Standard* (2,8 + 2,7 + 1); med selve pakken på disken er det samlet op til ca. 17 GB for *Stor* og ca. 9 GB for *Standard*. Med 30 GB disk og ca. 5-8 GB i brug er der plads til at skifte model, men ikke til at have *alle* modeller liggende ved siden af hinanden, hvis den ledige plads skal holde sig over advarselsgrænsen.
 

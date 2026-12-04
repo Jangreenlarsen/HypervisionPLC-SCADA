@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import logging
 import os
 import shutil
 import sqlite3
@@ -32,6 +33,9 @@ from .config import Settings
 from .safeio import SafeDir, UnsafePath, drop_privileges, refuse_symlinks
 from .services import sysconfig
 from .storage.trends_db import TrendDatabase
+
+log = logging.getLogger(__name__)
+
 
 SERVICE = "hypervisionplc-scada"
 LOW_FREE_FRACTION = 0.05     # "emergency" går videre til næste trin, så længe der er mindre end 5 % ledigt …
@@ -204,7 +208,7 @@ class Maint:
             raise SystemExit(f"For lidt ledig plads til --shrink (VACUUM skal bruge ca. {fmt(need)}, der er {fmt(self.free())}). "
                              f"Tag først 'logs'/'backups', eller brug 'trends-reset'.")
 
-    def trends(self, keep_days: float, shrink: bool = False) -> int:
+    def trends(self, keep_days: float, shrink: bool = False, emergency: bool = False) -> int:
         with drop_privileges(self.trend_path.parent):    # SQLite som tjenestens bruger, ikke root (SIK-2): SQLite følger symlinks på -wal/-journal
             if not self.trend_path.exists():
                 self.out("Ingen trend-database fundet")
@@ -224,7 +228,30 @@ class Maint:
             self.note(f"Trend-værdier ældre end {keep_days:g} dage slettes (energi-tags beholdes længere): {marks} rækker")
             if self.execute and marks:
                 tdb = TrendDatabase(self.trend_path)
-                tdb.purge_before(cutoff, keep)
+                try:
+                    # NY-5: rul først op til 10-minuts-/timerækker (så en top ses stadig i lange grafer), slet derefter kun det rullede
+                    try:
+                        res = tdb.rollup(cutoff, budget_s=600, until_by_name=keep)
+                        tdb.purge_before(cutoff, keep, rolled_only=True)
+                        self.note(f"Nedsampling før sletning: {res['rows']} rækker skrevet" + ("" if res["complete"] else
+                                  " — IKKE færdig (tidsgrænsen); resten slettes først, når SCADA'en har rullet den op (kør kommandoen igen)"))
+                        if emergency and not res["complete"]:
+                            # Nødprogrammet skal frigøre plads NU: er opruldningen ikke nået igennem, slettes resten uden (som før)
+                            msg = ("Nødoprydning: nedsamplingen blev ikke færdig inden for tidsgrænsen — de resterende gamle rå værdier "
+                                   "slettes UDEN at blive rullet op (nedsamplet historik for dem mangler)")
+                            self.note(msg)
+                            log.error("scada-maint trends: %s", msg)
+                            tdb.purge_before(cutoff, keep)
+                    except (sqlite3.Error, OSError) as exc:
+                        # Fuld disk (eller beskadiget fil): opruldningen kan ikke skrive. Nødoprydning må ikke gå i stå og dermed lade
+                        # emergency() nulstille HELE historikken — slet de gamle rå værdier som før (uden opruldning)
+                        msg = (f"Nedsampling kunne ikke gennemføres ({type(exc).__name__}: {exc}) — de gamle rå værdier slettes UDEN "
+                               "at blive rullet op (nedsamplet historik for dem mangler)")
+                        self.note(msg)
+                        log.error("scada-maint trends: %s", msg)
+                        tdb.purge_before(cutoff, keep)
+                finally:
+                    tdb.close()
                 self._compact(self.trend_path, shrink)
             return marks
 
@@ -311,7 +338,7 @@ class Maint:
         steps: list[tuple[str, Callable[[], object]]] = [
             ("logfiler", lambda: self.logs()),
             ("gamle backups", lambda: self.backups(keep=1, moved=True)),
-            ("trend-værdier ældre end 7 dage", lambda: self.trends(7)),
+            ("trend-værdier ældre end 7 dage", lambda: self.trends(7, emergency=True)),
             ("audit og alarmhistorik ældre end 30 dage", lambda: self.history(30, 30)),
             ("hele trend-historikken", lambda: self.trends_reset()),
         ]

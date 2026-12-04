@@ -2,6 +2,11 @@
 
 ---
 
+## v6.46.0 — 2026-12-04 — Lang trend-historik
+
+- **Trend-historik ældre end opbevaringen** (standard 30 dage) rulles nu op til 10-minuts- og timeværdier med min og max, så toppe stadig ses i års-grafer (vist som et bånd på Trends). Standard: 10-minuts-værdier i 1 år og timeværdier i 5 år — indstilleligt under **System › Konfiguration**; en kortere opbevaring kræver bekræftelse.
+- Ved nedgradering ligger de nye tabeller ubrugt i trend-databasen, og rå historik slettes igen efter opbevaringstiden uden opruldning.
+
 ## v6.45.0 — 2026-12-04 — Eskalering af ukvitterede alarmer
 
 - **Notifikationer kan eskaleres**: er en alarm ikke kvitteret efter en valgt tid, sendes der besked til næste modtager (op til 3 trin, fx vagt → vagtleder → driftschef). Stopper straks, når alarmen kvitteres, går væk eller udsættes. Opsættes nederst på siden Notifikationer (admin).

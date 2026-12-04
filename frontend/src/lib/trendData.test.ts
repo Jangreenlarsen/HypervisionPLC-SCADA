@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { align, assignColors, groupByUnit, dividerTimes, groupTags, isolatedPoints, MAX_SERIES, movingAverage, contrastColor, AVERAGE_FALLBACK, SERIES_COLORS, colorOf, stepDecimals, type Point } from './trendData';
+import { align, assignColors, groupByUnit, dividerTimes, groupTags, isolatedPoints, MAX_SERIES, movingAverage, contrastColor, AVERAGE_FALLBACK, SERIES_COLORS, colorOf, stepDecimals, usesRollup, bandColumns, bandRuns, bandFill, bandExtent, type Point } from './trendData';
 
 describe('stepDecimals', () => {
   it('giver nok decimaler til at skelne aksestregerne', () => {
@@ -130,5 +130,54 @@ describe('contrastColor', () => {
   });
   it('bruger næsten sort, når alle farver er i brug', () => {
     expect(contrastColor(2, new Set(SERIES_COLORS))).toBe(AVERAGE_FALLBACK);
+  });
+});
+
+describe('nedsamplet historik: min/max-bånd (NY-5)', () => {
+  it('usesRollup: kun rå = intet bånd; en rollup-kilde = bånd', () => {
+    expect(usesRollup(undefined)).toBe(false);
+    expect(usesRollup([])).toBe(false);
+    expect(usesRollup(['raw'])).toBe(false);
+    expect(usesRollup(['1h', 'raw'])).toBe(true);
+    expect(usesRollup(['10m'])).toBe(true);
+  });
+
+  it('bandColumns lægger min/max på den fælles tidsakse og skelner hul fra manglende punkt', () => {
+    const a: Point[] = [[1, 10, 8, 95], [3, null, null, null]];
+    const b: Point[] = [[2, 5, 4, 6]];
+    const [xs] = align([a, b]);
+    const { lo, hi } = bandColumns(a, xs);
+    expect(lo).toEqual([8, undefined, null]);
+    expect(hi).toEqual([95, undefined, null]);
+  });
+
+  it('bandRuns: toppen (max 95) er med i båndet, huller bryder, ét punkt tegnes ikke', () => {
+    const xs = [1, 2, 3, 4, 5, 6];
+    const lo = [10, 10, null, 10, undefined, 10];
+    const hi = [12, 95, null, 11, undefined, 12];
+    const runs = bandRuns(xs, lo, hi);
+    expect(runs).toEqual([[[1, 10, 12], [2, 10, 95]], [[4, 10, 11], [6, 10, 12]]]);   // (undefined springes over: 4 og 6 hænger sammen)
+    expect(Math.max(...runs.flat().map((p) => p[2]))).toBe(95);
+    expect(bandRuns([1, 2, 3], [1, null, 1], [2, null, 2])).toEqual([]);
+    expect(bandRuns([], [], [])).toEqual([]);
+  });
+
+  it('bandExtent: y-aksen rummer toppen i det viste udsnit', () => {
+    const xs = [1, 2, 3, 4];
+    const lo = [10, 10, null, 9];
+    const hi = [12, 95, null, 11];
+    expect(bandExtent(xs, lo, hi)).toEqual([9, 95]);
+    expect(bandExtent(xs, lo, hi, 3, 4)).toEqual([9, 11]);        // zoomet forbi toppen
+    expect(bandExtent(xs, lo, hi, 10, 20)).toBeNull();
+    expect(bandExtent([], [], [])).toBeNull();
+  });
+
+  it('bandFill gør en palet-farve gennemsigtig', () => {
+    expect(bandFill('#2a78d6', 0.2)).toBe('rgba(42, 120, 214, 0.2)');
+  });
+
+  it('rå data (ingen rollup) giver uændret align-resultat — korte perioder påvirkes ikke', () => {
+    const raw: Point[] = [[1, 5, 4, 6], [2, 6, 5, 7]];
+    expect(align([raw])).toEqual([[1, 2], [5, 6]]);
   });
 });

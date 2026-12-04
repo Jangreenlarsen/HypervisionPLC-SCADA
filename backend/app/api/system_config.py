@@ -23,6 +23,9 @@ class TrendSettingsBody(BaseModel):
     retention_days: float
     flush_s: float
     energy_days: float
+    rollup_10m_days: float | None = None    # NY-5: mangler de, beholdes de nuværende værdier
+    rollup_hour_days: float | None = None
+    confirm_rollup_delete: bool = False     # NY-5: kortere opbevaring af nedsamplet historik sletter data — kræver bekræftelse
 
 
 class StorageBody(BaseModel):
@@ -44,6 +47,8 @@ def _trend_view(request: Request) -> dict[str, Any]:
     trend_stats = request.app.state.trend_db.stats()
     return {
         "retention_days": settings.trend_days, "flush_s": settings.trend_flush_s, "energy_days": settings.energy_days,
+        "rollup_10m_days": settings.trend_rollup_10m_days, "rollup_hour_days": settings.trend_rollup_hour_days,
+        "rollup": dict(request.app.state.trend_recorder.rollup_status),
         "overridden": bool(sysconfig.load_overrides(settings.data_dir)),
         "limits": {k: {"min": lo, "max": hi} for k, (lo, hi, _l) in sysconfig.TREND_LIMITS.items()},
         "tags": len(trend_stats), "samples": sum(s["samples"] for s in trend_stats.values()),
@@ -64,19 +69,38 @@ async def get_config(request: Request) -> dict[str, Any]:
     }
 
 
+@router.get("/trends/impact", dependencies=[ADMIN])
+async def trends_impact(request: Request, rollup_10m_days: float, rollup_hour_days: float) -> dict[str, Any]:
+    """Hvad en ny opbevaring af nedsamplet historik ville slette (rækker, overslag over bytes) — til bekræftelsen i UI."""
+    values = sysconfig.validate_trend_settings({"retention_days": request.app.state.settings.trend_days, "flush_s": 5,
+                                                "energy_days": request.app.state.settings.energy_days,
+                                                "rollup_10m_days": rollup_10m_days, "rollup_hour_days": rollup_hour_days})
+    return await asyncio.to_thread(request.app.state.trend_recorder.rollup_impact, values["rollup_10m_days"], values["rollup_hour_days"])
+
+
 @router.put("/trends", dependencies=[ADMIN])
 async def put_trends(body: TrendSettingsBody, request: Request) -> dict[str, Any]:
     """Opbevaring, skriveinterval og energi-opbevaring. Gemmes og gælder straks (ingen genstart)."""
-    values = sysconfig.validate_trend_settings(body.model_dump())
     settings = request.app.state.settings
     recorder = request.app.state.trend_recorder
-    old = {"retention_days": settings.trend_days, "flush_s": settings.trend_flush_s, "energy_days": settings.energy_days}
+    old = {"retention_days": settings.trend_days, "flush_s": settings.trend_flush_s, "energy_days": settings.energy_days,
+           "rollup_10m_days": settings.trend_rollup_10m_days, "rollup_hour_days": settings.trend_rollup_hour_days}
+    given = {k: v for k, v in body.model_dump().items() if v is not None and k != "confirm_rollup_delete"}
+    values = sysconfig.validate_trend_settings({**{k: old[k] for k in ("rollup_10m_days", "rollup_hour_days")}, **given})
+    impact: dict[str, Any] = {"rows_10m": 0, "rows_1h": 0, "bytes": 0}
+    if values["rollup_10m_days"] < old["rollup_10m_days"] or values["rollup_hour_days"] < old["rollup_hour_days"]:
+        impact = await asyncio.to_thread(recorder.rollup_impact, values["rollup_10m_days"], values["rollup_hour_days"])
+        if (impact["rows_10m"] or impact["rows_1h"]) and not body.confirm_rollup_delete:
+            raise ServiceError(409, f"Kortere opbevaring sletter ca. {impact['rows_10m']:,} 10-minuts- og {impact['rows_1h']:,} timerækker "
+                                    f"(ca. {impact['bytes'] / 1e6:.0f} MB nedsamplet historik) ved næste oprydning — bekræft for at fortsætte")
     await asyncio.to_thread(sysconfig.save_trend_settings, settings.data_dir, values)
     settings.trend_days, settings.trend_flush_s, settings.energy_days = (
         values["retention_days"], values["flush_s"], values["energy_days"])
+    settings.trend_rollup_10m_days, settings.trend_rollup_hour_days = values["rollup_10m_days"], values["rollup_hour_days"]
     recorder.retention_days, recorder.flush_s, recorder.energy_days = (
         values["retention_days"], values["flush_s"], values["energy_days"])
-    audit(request, "system.config.trends", "", {"old": old, "new": values})
+    recorder.rollup_10m_days, recorder.rollup_hour_days = values["rollup_10m_days"], values["rollup_hour_days"]
+    audit(request, "system.config.trends", "", {"old": old, "new": values, "rollup_delete_estimate": impact})
     return _trend_view(request)
 
 

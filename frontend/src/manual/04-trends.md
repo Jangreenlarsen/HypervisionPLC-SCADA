@@ -16,7 +16,17 @@ Viewer, operatør og driftpanel kan ikke søge efter eller vælge tags frit — 
 
 ## Tidsrum
 
-Vælg **15 min, 1 time, 8 timer, 24 timer, 7 dage, 30 dage**, eller **Vælg periode** for et selvvalgt interval (*Fra* og *Til*). Kurverne **opdateres live**.
+Vælg **15 min, 1 time, 8 timer, 24 timer, 7 dage, 30 dage**, eller **Vælg periode** for et selvvalgt interval (*Fra* og *Til*, op til 400 dage — fx et helt år). Kurverne **opdateres live**.
+
+## Lange perioder: nedsamplet historik
+
+De rå målinger gemmes i opbevaringstiden (standard 30 dage). Historik, der nærmer sig slutningen af opbevaringstiden, **rulles op i baggrunden** til **10-minuts- og 1-times-værdier** med **min, max, gennemsnit og antal**, og de rå målinger slettes først, når opruldningen er gemt. Derfor kan en graf over et halvt eller helt år stadig vise historikken — og en **kort top** forsvinder ikke:
+
+- I de perioder, hvor kurven er nedsamplet, tegnes et **svagt farvet bånd** bag kurven fra **laveste til højeste værdi** i hvert tidsspand. Kurven selv er tidsvægtet gennemsnit. En alarm-top, som kun varede få sekunder for flere måneder siden, ses som en spids i båndet.
+- Korte perioder (inden for opbevaringstiden af rå målinger) ser ud som før — uden bånd.
+- **Tællere (energi)**: for et tag, der er markeret som energitæller, viser den nedsamplede kurve **tællerens sidste værdi** i tidsspandet (ikke gennemsnittet), så stigningen mellem to punkter er forbruget.
+- Serveren vælger selv det rette grundlag: 10-minuts-værdier ved små tidsspand, 1-times-værdier ved store (fra ca. 2 timer pr. punkt) og de rå målinger, hvor de findes.
+- Hvor længe 10-minuts- og 1-times-værdierne gemmes, vælger administratoren under *System › Konfiguration* (standard 1 år og 5 år). Ældre historik end rå målinger vises derfor med op til 10 minutters opløsning. **CSV** henter stadig kun de rå værdier.
 
 ## Læs kurverne
 
@@ -45,7 +55,7 @@ Sæt flueben i **Administrér** og tryk **Navn** ud for et tag — så vises nav
 
 - **Begynd at gemme historik** for et tag direkte fra Trends (eller under **Tags**).
 - Et tag kan **stoppes** (historikken bevares) eller dets **historik slettes**.
-- Historik, der er ældre end opbevaringstiden (standard 30 dage), slettes automatisk.
+- Rå historik, der er ældre end opbevaringstiden (standard 30 dage), rulles op til 10-minuts-/1-times-værdier og slettes derefter; de nedsamplede værdier slettes, når de er ældre end deres egen opbevaringstid.
 - **CSV** henter de viste data til regneark — altid de rå, gemte værdier.
 
 ## Analysér data

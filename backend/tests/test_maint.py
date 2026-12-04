@@ -9,7 +9,7 @@ import pytest
 from app import maint
 from app.config import Settings
 from app.storage.db import Database
-from app.storage.trends_db import TrendDatabase
+from app.storage.trends_db import TrendDatabase, floor_hour
 
 DAY = 86400
 
@@ -33,8 +33,10 @@ def env(tmp_path):
     del db
     # trend-database: ét almindeligt og ét energi-tag, gamle og nye værdier
     tdb = TrendDatabase(data / "trends.db")
-    tdb.insert_many([("temp", now - 100 * DAY, 1.0), ("temp", now - 1 * DAY, 2.0),
-                     ("kwh", now - 100 * DAY, 10.0), ("kwh", now - 1 * DAY, 20.0)])
+    # (fast tidspunkt kort efter en hel time: ellers rækker værdiens hold (6 min) ind i næste time ved minut 54-59 og giver 2 timerækker)
+    old = floor_hour(now - 100 * DAY) + 60
+    tdb.insert_many([("temp", old, 1.0), ("temp", now - 1 * DAY, 2.0),
+                     ("kwh", old, 10.0), ("kwh", now - 1 * DAY, 20.0)])
     tdb._conn.close()      # (Windows holder filen låst, så længe forbindelsen er åben)
     c = sqlite3.connect(str(data / "scada.db"))
     now_ = time.time()
@@ -97,6 +99,9 @@ def test_trends_sletter_gamle_men_beholder_energi_laenger(env):
     assert removed == 1                                 # kun temp's 100 dage gamle værdi; energi-tagget (400 dage) røres ikke
     stats = TrendDatabase(data / "trends.db").stats()
     assert stats["temp"]["samples"] == 1 and stats["kwh"]["samples"] == 2
+    # NY-5: det slettede er først rullet op til timerækker (toppen bevares i lange grafer)
+    tdb = TrendDatabase(data / "trends.db")
+    assert tdb._conn.execute("SELECT COUNT(*), MAX(vmax) FROM rollup_1h").fetchone() == (1, 1.0)
 
 
 def test_history_trimmer_audit_og_alarmer(env):
@@ -173,3 +178,47 @@ def test_backups_rydder_katastrofekopier_som_egen_slags(env):
     m.backups(keep=2)
     assert sorted(p.name for p in (data / "backups").glob("scada-db-*.db.gz")) == ["scada-db-20261203-020000.db.gz", "scada-db-20261204-020000.db.gz"]
     assert list((data / "backups").glob("scada-auto-*"))              # de andre slags er stadig der
+
+
+def _disk_full(*a, **kw):
+    raise sqlite3.OperationalError("database or disk is full")
+
+
+def test_trends_falder_tilbage_til_sletning_uden_opruldning_ved_fuld_disk(env, monkeypatch):
+    """NY-5: opruldningen kan ikke skrive på en fuld disk — nødoprydningen må ikke gå i stå (og lade emergency() nulstille ALT)."""
+    s, data, _, _ = env
+    monkeypatch.setattr(TrendDatabase, "rollup", _disk_full)
+    m, lines = make(env, True)
+    assert m.trends(14) == 1
+    stats = TrendDatabase(data / "trends.db").stats()
+    assert stats["temp"]["samples"] == 1 and stats["kwh"]["samples"] == 2           # gamle rå værdier slettet som før
+    assert any("UDEN" in ln and "rullet op" in ln for ln in lines)
+
+
+def test_emergency_nulstiller_ikke_historikken_naar_opruldningen_fejler(env, monkeypatch):
+    s, data, _, _ = env
+    monkeypatch.setattr(TrendDatabase, "rollup", _disk_full)
+    m, lines = make(env, True)
+    calls = {"n": 0}
+
+    def low():
+        calls["n"] += 1
+        return calls["n"] < 5          # lavt, til trend-trinnet er kørt (status kalder også low)
+    monkeypatch.setattr(m, "low", low)
+    resets = []
+    monkeypatch.setattr(m, "trends_reset", lambda: resets.append(1))
+    m.emergency()
+    assert not resets and (data / "trends.db").exists()
+    assert TrendDatabase(data / "trends.db").stats()["temp"]["samples"] == 1       # trinnet slettede de gamle værdier
+    assert not any("trinnet mislykkedes" in ln and "disk is full" in ln for ln in lines)
+
+
+def test_nodprogram_sletter_resten_uden_opruldning_naar_den_ikke_naar_at_blive_faerdig(env, monkeypatch):
+    s, data, _, _ = env
+    monkeypatch.setattr(TrendDatabase, "rollup", lambda self, *a, **kw: {"rows": 0, "complete": False, "chunks": 0, "lag_s": 1.0, "max_tx_s": 0.0})
+    m, lines = make(env, True)
+    assert m.trends(14) == 1                                                       # almindelig kommando: ikke færdig → intet slettet
+    assert TrendDatabase(data / "trends.db").stats()["temp"]["samples"] == 2
+    m.trends(14, emergency=True)                                                    # nødprogram: frigør plads alligevel
+    assert TrendDatabase(data / "trends.db").stats()["temp"]["samples"] == 1
+    assert any("UDEN" in ln and "tidsgrænsen" in ln for ln in lines)

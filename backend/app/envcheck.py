@@ -29,7 +29,8 @@ KNOWN: dict[str, str] = {
     "SCADA_ADMIN_PASSWORD": "str", "SCADA_BACKUP_HOURS": "float", "SCADA_BACKUP_KEEP": "int+", "SCADA_TREND_BACKUP_KEEP": "int+",
     "SCADA_ALARM_TICK_S": "float", "SCADA_SYMBOL_TICK_S": "float", "SCADA_ALARM_COMM_DELAY_S": "float", "SCADA_HEALTH_ALARMS": "bool",
     "SCADA_HEALTH_ALARM_SAMPLE_S": "float", "SCADA_HEALTH_ALARM_WARMUP_S": "float", "SCADA_TREND_DAYS": "float",
-    "SCADA_TREND_FLUSH_S": "float", "SCADA_ENERGY_DAYS": "float", "SCADA_TIME_PLC_S": "float", "SCADA_NET_STATE_DIR": "path", "SCADA_UPDATE_STATE_DIR": "path",
+    "SCADA_TREND_FLUSH_S": "float", "SCADA_ENERGY_DAYS": "float", "SCADA_TREND_ROLLUP_10M_DAYS": "float",
+    "SCADA_TREND_ROLLUP_HOUR_DAYS": "float", "SCADA_TIME_PLC_S": "float", "SCADA_NET_STATE_DIR": "path", "SCADA_UPDATE_STATE_DIR": "path",
     "SCADA_KEYS_DIR": "path", "SCADA_LLM_PORT": "port", "SCADA_TRUSTED_PROXIES": "str", "SCADA_TZ": "tz",
     # værktøj og udvikling (scada-tool, test) — kan stå i miljøet uden at være en fejl
     "SCADA_APP_DIR": "path", "SCADA_RELEASES_DIR": "path", "SCADA_OTA_HELPER": "str", "SCADA_KEYS_TRUSTED": "str",
@@ -58,6 +59,9 @@ def _int(text: str) -> int | None:
 # Fejl = tjenesten kan ikke starte (config.py kaster, eller porten kan ikke åbnes). Det config.py selv accepterer, er en advarsel.
 RATE_RANGE = (0.0, 9.0)                # SCADA_PLC_RATE: 0 < r <= 9 (Settings.__post_init__)
 POSITIVE = ("SCADA_POLL_FAST_S", "SCADA_POLL_SLOW_S", "SCADA_PLC_TIMEOUT_S")
+# Opbevaring af nedsamplet historik (dage): udenfor grænserne nægter serveren at starte (en 0 ville slette al historikken). Samme tal som
+# config.ROLLUP_*_LIMITS (envcheck importerer ikke config — kun standardbiblioteket); en test sikrer, at de er ens.
+RANGES = {"SCADA_TREND_ROLLUP_10M_DAYS": (7.0, 3650.0), "SCADA_TREND_ROLLUP_HOUR_DAYS": (30.0, 7300.0)}
 FINITE = ("SCADA_POLL_EXT_S",)       # 0 = eksterne slaver polles hver cyklus (plc_runtime) — kun inf/nan er en fejl
 
 
@@ -82,6 +86,10 @@ def _check_value(name: str, kind: str, value: str, errors: list[str], warnings: 
         elif name == "SCADA_PLC_RATE":             # (config.py kaster ved <= 0 eller > 9; NaN slipper forbi dens sammenligning — afvises her)
             if not (math.isfinite(v) and RATE_RANGE[0] < v <= RATE_RANGE[1]):
                 errors.append(f"{name}='{value}' skal være et endeligt tal over 0 og højst 9 forespørgsler pr. sekund (PLC'ens grænse er 10 pr. IP)")
+        elif name in RANGES:
+            lo, hi = RANGES[name]
+            if not (math.isfinite(v) and lo <= v <= hi):
+                errors.append(f"{name}='{value}' skal være et tal mellem {lo:g} og {hi:g} (dage) — ellers slettes den nedsamplede historik")
         elif name in POSITIVE:
             if not (math.isfinite(v) and v > 0):
                 errors.append(f"{name}='{value}' skal være et endeligt tal over 0 (sekunder)")

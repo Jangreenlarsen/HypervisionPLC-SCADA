@@ -266,7 +266,11 @@ def create_app(settings: Settings | None = None, transport_factory: TransportFac
         (settings.data_dir / "llm" / "receiving.tar").unlink(missing_ok=True)
         app.state.trend_recorder = TrendRecorder(manager, trend_db, flush_s=settings.trend_flush_s,
                                                  retention_days=settings.trend_days,
-                                                 energy_days=settings.energy_days)
+                                                 energy_days=settings.energy_days,
+                                                 rollup_10m_days=settings.trend_rollup_10m_days,
+                                                 rollup_hour_days=settings.trend_rollup_hour_days)
+        # NY-5: sletning af nedsamplet historik (kortere opbevaring) auditeres med antal rækker
+        app.state.trend_recorder.on_purge = lambda action, detail: app.state.audit_service.record("system", "", action, "", detail)
         # Slettet tag → historikken slettes, også værdier der endnu ligger i opsamlerens buffer
         app.state.tag_service.on_delete = app.state.trend_recorder.forget
         # Historik slået til/fra → opsamleren følger med straks (ikke først ved næste skrivning)

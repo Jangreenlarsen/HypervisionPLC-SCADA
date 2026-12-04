@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,19 @@ def _env_float(name: str, default: float) -> float:
         return float(raw)
     except ValueError:
         raise ValueError(f"Miljøvariablen {name} skal være et tal, ikke '{raw}'") from None
+
+
+# Opbevaring af nedsamplet historik (dage) — samme grænser som System › Konfiguration (sysconfig.TREND_LIMITS) og envcheck.RANGES.
+# En værdi udenfor (0, negativ, uendelig) ville slette al nedsamplet historik ved næste oprydning: serveren nægter at starte.
+ROLLUP_10M_LIMITS = (7.0, 3650.0)
+ROLLUP_HOUR_LIMITS = (30.0, 7300.0)
+
+
+def _env_float_range(name: str, default: float, lo: float, hi: float) -> float:
+    v = _env_float(name, default)
+    if not (math.isfinite(v) and lo <= v <= hi):
+        raise ValueError(f"Miljøvariablen {name} skal være et tal mellem {lo:g} og {hi:g} (dage), ikke '{os.environ.get(name)}'")
+    return v
 
 
 def _env_hours(name: str, default: float) -> float:
@@ -104,6 +118,10 @@ class Settings:
     trend_flush_s: float = field(default_factory=lambda: _env_float("SCADA_TREND_FLUSH_S", 5.0))
     # Energi-tags gemmes længere end anden historik, så måneds-/årsrapporter er mulige.
     energy_days: float = field(default_factory=lambda: _env_float("SCADA_ENERGY_DAYS", 400.0))
+    # Nedsampling (NY-5): rå punkter beholdes `trend_days`; ældre historik rulles op til 10-minuts- og timerækker (min/max/gns.),
+    # som opbevares så længe her (dage). Standard: 10 min i 1 år, 1 time i 5 år (ca. 3 + 2,5 MB pr. tag, uafhængigt af målefrekvensen, se docs/PLATFORM_OG_KRAV.md).
+    trend_rollup_10m_days: float = field(default_factory=lambda: _env_float_range("SCADA_TREND_ROLLUP_10M_DAYS", 365.0, *ROLLUP_10M_LIMITS))
+    trend_rollup_hour_days: float = field(default_factory=lambda: _env_float_range("SCADA_TREND_ROLLUP_HOUR_DAYS", 1825.0, *ROLLUP_HOUR_LIMITS))
     # Root-ejet mappe med status/log for netværksændringer (deploy/apply-config.sh); tjenesten kun læser den
     net_state_dir: Path = field(default_factory=lambda: Path(os.environ.get("SCADA_NET_STATE_DIR", "/var/lib/hypervisionplc-scada-net")))
     # Root-ejet mappe med status/log for OTA-opdateringer (deploy/apply-update.sh); tjenesten kun læser den

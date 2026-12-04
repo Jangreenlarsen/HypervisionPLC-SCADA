@@ -244,7 +244,7 @@ Alle skift står i auditloggen (uden nøgler og adgangskoder), og antallet af ha
 **Konfiguration** (admin) viser, hvor data ligger, hvor meget plads de fylder, og hvor meget der skrives til disken.
 
 - **Lagring**: datamappens placering, størrelsen på databaserne og mapperne, og ledig plads på disken.
-- **Trend-historik og skrivning**: antal gemte værdier, hvor længe de opbevares, og hvor mange rækker og skrivninger der er sket siden tjenesten startede (med et overslag pr. døgn efter 10 minutters drift). Det er nyttigt, hvis datamappen ligger på et SD-kort.
+- **Trend-historik og skrivning**: antal gemte værdier, hvor længe de opbevares, og hvor mange rækker og skrivninger der er sket siden tjenesten startede (med et overslag pr. døgn efter 10 minutters drift). Det er nyttigt, hvis datamappen ligger på et SD-kort. Under indstillingerne står også **nedsamplingen** af ældre historik: om den er à jour (ellers hvor meget der mangler), antal 10-minuts- og 1-times-rækker og ca. størrelse. Rå målinger slettes først, når de er rullet op; fejler opruldningen, vises det her og på *Status*, og de rå målinger bevares.
 - **Netværk**: værtsnavn, netkort med link, MAC og IPv4-adresser, gateway og DNS.
 - **Tid**: maskinens ur og tidsserver (chrony), tidszone og PLC'ernes ur — se *Tid* nedenfor.
 
@@ -255,6 +255,8 @@ Under trend-historikken kan du ændre tre **indstillinger**; de gemmes og gælde
 | **Opbevaring af historik** | Hvor mange dage trend-værdier gemmes; ældre slettes hver time | 1–365 dage |
 | **Skriveinterval** | Hvor ofte nye værdier skrives samlet til disken. Længere interval = færre skrivninger (skåner SD-kortet), men ved strømsvigt kan op til så mange sekunder gå tabt | 1–300 s |
 | **Opbevaring af energi** | Hvor længe energi-tags gemmes (til måneds- og årsrapporter); må ikke være kortere end historikken | 30–3650 dage |
+| **Opbevaring af 10-minuts-historik** | Hvor længe de nedsamplede 10-minuts-værdier (min, max, gennemsnit, antal) af ældre historik gemmes (standard 365 dage) | 7–3650 dage |
+| **Opbevaring af 1-times-historik** | Hvor længe de nedsamplede 1-times-værdier gemmes (standard 1825 dage = 5 år); må ikke være kortere end 10-minuts-historikken | 30–7300 dage |
 
 Forkerte værdier afvises med en besked. Ændringen skrives i auditloggen.
 

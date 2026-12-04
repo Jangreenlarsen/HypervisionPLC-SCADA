@@ -92,7 +92,8 @@
       <div class="card"><div class="muted small">Alarmer</div>
         <strong>{health.alarms.active} aktive</strong><div class="muted small">{health.alarms.unacked} ukvitterede · {health.alarms.high} høj prioritet</div></div>
       <div class="card"><div class="muted small">Trend-historik</div>
-        <strong>{fmtBytes(health.trends.db_bytes)}</strong><div class="muted small">{health.trends.rows} rækker skrevet siden start{health.trends.rows_per_day !== null ? ` · ca. ${health.trends.rows_per_day}/døgn` : ''}</div></div>
+        <strong>{fmtBytes(health.trends.db_bytes)}</strong><div class="muted small">{health.trends.rows} rækker skrevet siden start{health.trends.rows_per_day !== null ? ` · ca. ${health.trends.rows_per_day}/døgn` : ''}
+          {#if health.trends.rollup && health.trends.rollup.complete !== null} · nedsampling {health.trends.rollup.complete ? 'à jour' : `rest ${Math.round((health.trends.rollup.lag_s ?? 0) / 3600)} t`}{/if}</div></div>
       {#if health.assist && (health.assist.requests || health.assist.busy)}
         <div class="card"><div class="muted small">Hjælper (LLM)</div>
           <strong>{health.assist.busy ? 'arbejder' : 'klar'}{health.assist.waiting ? ` · ${health.assist.waiting} venter` : ''}</strong>
