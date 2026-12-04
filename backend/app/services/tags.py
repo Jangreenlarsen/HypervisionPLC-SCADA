@@ -271,6 +271,9 @@ class TagService:
         """`force`: slet selv om tagget vises via en automatisk binding (et element med samme navn som tagget)."""
         if names := self._schedules_using(name):
             raise ServiceError(409, f"Tagget '{name}' bruges i ugeprogram: {', '.join(names)} — slet eller ret dem først")
+        if users := self.db.remote_lock_signal_users(name):
+            raise ServiceError(409, f"Tagget '{name}' er lokal/fjern-signal for PLC {', '.join(users)} — vælg et andet signal (eller "
+                                    "fjern det) under PLC'er først, ellers står PLC'en spærret")
         if self.symbol_usage is not None and (symbols := self.symbol_usage(name)):
             raise ServiceError(409, f"Tagget '{name}' bruges af symbol: {', '.join(symbols[:5])}"
                                     f"{' …' if len(symbols) > 5 else ''} — ret dem under Bindinger først")

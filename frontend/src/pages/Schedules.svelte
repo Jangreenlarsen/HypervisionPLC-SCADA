@@ -15,7 +15,7 @@
     id: number; name: string; tag: string; enabled: boolean; default_value: number | null;
     entries: { days: number[]; start: string; end: string; value: number }[];
     exceptions: { date_from: string; date_to: string; value: number | null; note?: string }[];
-    status: { target: number | null; applied: boolean; error: string; last_write: number | null };
+    status: { target: number | null; applied: boolean; skipped?: boolean; error: string; last_write: number | null };
   }
   type Tag = TagOption & { min: number | null; max: number | null; description: string };
 
@@ -232,6 +232,7 @@
         <h3>{s.name}</h3>
         <span class="muted small">→ {tagOf(s.tag)?.description || s.tag}</span>
         {#if !s.enabled}<span class="badge">slået fra</span>
+        {:else if s.status.skipped}<span class="badge off" title={s.status.error}>sprunget over</span>
         {:else if s.status.error}<span class="badge error" title={s.status.error}>fejl</span>
         {:else if s.status.applied}<span class="badge connected">aktiv</span>{/if}
         <span class="spacer"></span>
@@ -239,7 +240,8 @@
         <button class="small" onclick={() => edit(s)} disabled={!!editing}>Redigér</button>
         <button class="small danger" onclick={() => remove(s)}>Slet</button>
       </div>
-      {#if s.status.error}<p class="small error">Kunne ikke skrive: {s.status.error} — prøver igen om lidt.</p>{/if}
+      {#if s.status.skipped}<p class="small muted">{s.status.error}</p>
+      {:else if s.status.error}<p class="small error">Kunne ikke skrive: {s.status.error} — prøver igen om lidt.</p>{/if}
       <p class="small">Nu: <strong>{fmtValue(s.now_value, bool, unitOf(s.tag))}</strong>
         {#if s.next_changes.length} · næste skift {fmtTime(s.next_changes[0].at)} → <strong>{fmtValue(s.next_changes[0].value, bool, unitOf(s.tag))}</strong>{/if}
         {#if s.exceptions.length} · {s.exceptions.length} undtagelse{s.exceptions.length > 1 ? 'r' : ''}{/if}</p>

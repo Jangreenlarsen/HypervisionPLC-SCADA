@@ -217,6 +217,10 @@ class PlcRemovalService:
         """Slet tagsene og alle henvisninger til dem i én transaktion. Bruges de, eller har de historik, tages backup
         først; ubrugte tags uden historik slettes direkte."""
         names = self._tag_names(raw)
+        for n in names:   # NY-12: et lokal/fjern-signal må ikke fjernes, så PLC'en står spærret uden at kunne frigives
+            if users := self.db.remote_lock_signal_users(n):
+                raise ServiceError(409, f"Tagget '{n}' er lokal/fjern-signal for PLC {', '.join(users)} — vælg et andet signal "
+                                        "(eller fjern det) under PLC'er først. Intet er slettet")
         scan = self._scan(set(names))
         self._check_api_keys(actor, scan)
         trend = any((self.db.get_tag(n) or {}).get("trend") for n in names)

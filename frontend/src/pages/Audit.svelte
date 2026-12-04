@@ -5,7 +5,7 @@
 
   interface Entry {
     id: number; ts: number; username: string; ip: string; action: string; target: string;
-    detail: Record<string, unknown>; result: 'ok' | 'warning' | 'error' | 'uncertain' | 'attempt'; message: string;
+    detail: Record<string, unknown>; result: 'ok' | 'warning' | 'error' | 'uncertain' | 'attempt' | 'rejected'; message: string;
   }
 
   // Forklaring på resultaterne (BET-5/BET-6): 'uncertain' = PLC'en svarede ikke, skrivningen kan være udført
@@ -13,6 +13,7 @@
     ok: 'Udført', warning: 'Udført med en bemærkning', error: 'Fejlet — se beskeden (ved en symbolbetjening står det, der nåede at blive skrevet)',
     uncertain: "Usikkert: PLC'en svarede ikke — skrivningen kan være udført; kontrollér værdien",
     attempt: "Sendt til PLC'en — udfaldet afventes",
+    rejected: "Afvist: fjernbetjening er spærret (lokal betjening eller manuel spærring) — intet er sendt til PLC'en",
   };
 
   const FILTERS = [
@@ -25,6 +26,7 @@
     { id: 'binding.', label: 'Bindinger' },
     { id: 'drawing.', label: 'Tegninger' },
     { id: 'plc.', label: "PLC'er" },
+    { id: 'remote_lock.', label: 'Fjernbetjening' },
     { id: 'user.', label: 'Brugere' },
   ];
 
@@ -82,7 +84,7 @@
             <td class="mono">{e.target}</td>
             <td class="small">{summary(e)}</td>
             <td>
-              <span class="badge {e.result === 'ok' ? 'ok' : e.result === 'error' ? 'error' : e.result === 'uncertain' ? 'uncertain' : e.result === 'warning' ? 'warn' : 'unknown'}"
+              <span class="badge {e.result === 'ok' ? 'ok' : e.result === 'error' ? 'error' : e.result === 'uncertain' ? 'uncertain' : e.result === 'warning' ? 'warn' : e.result === 'rejected' ? 'off' : 'unknown'}"
                     title={RESULT_TEXT[e.result] ?? ''}>{e.result}</span>
               {#if e.message}<div class="small">{e.message}</div>{/if}
             </td>

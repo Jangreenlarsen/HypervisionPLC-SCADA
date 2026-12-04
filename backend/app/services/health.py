@@ -563,6 +563,8 @@ class HealthService:
             "notifications": ({"sent": notifier.sent, "failed": notifier.failed, "dropped": notifier.dropped, "queued": len(notifier.pending)}
                               if notifier else None),
             "escalation": esc.status() if (esc := getattr(state, "escalation", None)) is not None else None,    # NY-4
+            # lokal/fjern-spærring (NY-12): spærrede PLC'er og afviste skrivninger siden start
+            "remote_lock": wg.status() if (wg := getattr(state.manager, "write_guard", None)) is not None else None,
         }
 
     @staticmethod

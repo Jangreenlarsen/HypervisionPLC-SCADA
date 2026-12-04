@@ -5,6 +5,7 @@
   import { ApiError, get, onUnauthorized, post, roleAtLeast, type Alarm, type AlarmSummary, type Me, type PlcSummary } from './lib/api';
   import { AlarmWatcher, announcement, playAlarm, soundEnabled, unlockAudio } from './lib/alarmSound';
   import { clockTitle, formatClock, plcChip, shortName } from './lib/topbar';
+  import { lockChip } from './lib/remoteLock';
   import { NAV_ICON, groupOf, navFor, navHref, pageFor } from './lib/nav';
   import { mayLeave } from './lib/leaveGuard';
   import { RELOGIN_EVENT, reloginOutcome } from './lib/sessionGuard';
@@ -85,6 +86,8 @@
   let plcsKnown = $state(false);                    // serveren har sendt PLC-status mindst én gang
   let liveError = $state<string | null>(null);     // serverens begrundelse, når live-forbindelsen afvises (fx for mange faner)
   const chip = $derived(plcChip(livePlcs, liveUp, liveError, plcsKnown));
+  // NY-12: fjernbetjening spærret (manuelt eller lokal betjening) — neutral indikator med tekst, vises kun når noget er spærret
+  const lock = $derived(lockChip(livePlcs));
   let now = $state(new Date());
   $effect(() => {
     if (!me || me.must_change_password) return;
@@ -321,6 +324,11 @@
       {/each}
     </nav>
     <span class="crumb"><span class="grp">{groupOf(page)?.label}</span> <span class="sep">›</span> <strong>{current.label}</strong></span>
+    {#if lock}
+      <span class="lockchip" role="status" aria-label="{lock.label}. {lock.title}" title={lock.title}>
+        <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="1.5" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg><span class="ltext">{lock.label}</span>
+      </span>
+    {/if}
     <span class="spacer"></span>
     {#if assist.available && assist.canAsk}
       <button class="helper" class:on={assist.open} onclick={() => (assist.open = !assist.open)} aria-pressed={assist.open}
@@ -527,6 +535,12 @@
   .bell.high { background: #c62828; color: #fff; border-color: #c62828; }
   .bell.unacked { animation: bell 1s steps(2, start) infinite; }
   @keyframes bell { to { opacity: .55; } }
+  /* NY-12: neutral indikator (ISA-101: tekst + ikon, ikke alarmfarve). Står FØR afstandsstykket, så resten af topbjælken (og versionen yderst
+     til højre) ikke flytter sig, når den kommer og går; ved smal skærm er det kun ikonet (teksten står i title/aria-label). */
+  .lockchip { display: inline-flex; align-items: center; gap: .3rem; flex: none; white-space: nowrap; padding: .15rem .5rem; border-radius: 4px;
+    border: 1px solid #aaa; color: #eee; font-size: .85rem; background: #4a4a4a; }
+  .ico.sm { width: 14px; height: 14px; }
+  @media (max-width: 940px) { .lockchip .ltext { display: none; } .lockchip { padding: .2rem .3rem; } }
   .plcchip {
     display: inline-flex; align-items: center; gap: .35rem; box-sizing: border-box; flex: none; width: 10rem; white-space: nowrap; overflow: hidden;
     padding: .15rem .5rem; border-radius: 4px; border: 1px solid #666; color: #ddd; font-size: .85rem;

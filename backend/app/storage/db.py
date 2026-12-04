@@ -21,7 +21,7 @@ from ..logthrottle import log_throttle
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 25   # 25: alarm_escalations + escalation_sends (sendelog til loftet) — eskalering af notifikationer for ikke-kvitterede alarmer, én række pr. (alarm-forekomst, trin) (NY-4, additiv, ingen backfill); 24: alarm_events.search (små bogstaver, til søgning) + indekser på bindings(tag) og alarm_state(tag) (v6.40.0; alarm_events(tag, ts) er målt og udeladt: ingen forespørgsel bruger det, og det gør den scopede historik 3-9 gange langsommere, PERF-3/4, additiv, backfill i _migrate); 23: pulse_pending + schedule_state — puls og ugeprogram overlever genstart (v6.26.0, additiv); 22: drawings.parent_id — tegningshierarki, ISA-101 (v6.22.0, additiv); 21: tags.alarm_consequence/alarm_action/alarm_response_min (v6.20.0, additiv); 20: alarm_shelf — udsatte alarme (v6.19.0, additiv); 19: tags.alarm_priority (v6.18.0, additiv); 18: sim_scenarios (v6.5.0, additiv); 17: connection_groups (v6.1.0, additiv); 14: tags.priority (FEATURE_TAG_PRIORITET); 15: signal_paths (v4.2.0, additiv); 16: signalvej som objekt (v5.0.0)
+SCHEMA_VERSION = 26   # 26: remote_lock — lokal/fjern-spærring pr. PLC (og for alle): manuel spærring med begrundelse + valgfrit lokal-signal-tag (NY-12, additiv, ingen backfill: ingen række = ikke spærret); 25: alarm_escalations + escalation_sends (sendelog til loftet) — eskalering af notifikationer for ikke-kvitterede alarmer, én række pr. (alarm-forekomst, trin) (NY-4, additiv, ingen backfill); 24: alarm_events.search (små bogstaver, til søgning) + indekser på bindings(tag) og alarm_state(tag) (v6.40.0; alarm_events(tag, ts) er målt og udeladt: ingen forespørgsel bruger det, og det gør den scopede historik 3-9 gange langsommere, PERF-3/4, additiv, backfill i _migrate); 23: pulse_pending + schedule_state — puls og ugeprogram overlever genstart (v6.26.0, additiv); 22: drawings.parent_id — tegningshierarki, ISA-101 (v6.22.0, additiv); 21: tags.alarm_consequence/alarm_action/alarm_response_min (v6.20.0, additiv); 20: alarm_shelf — udsatte alarme (v6.19.0, additiv); 19: tags.alarm_priority (v6.18.0, additiv); 18: sim_scenarios (v6.5.0, additiv); 17: connection_groups (v6.1.0, additiv); 14: tags.priority (FEATURE_TAG_PRIORITET); 15: signal_paths (v4.2.0, additiv); 16: signalvej som objekt (v5.0.0)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -157,6 +157,16 @@ CREATE TABLE IF NOT EXISTS escalation_sends (
     batch       TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS escalation_sends_ts ON escalation_sends(ts);
+CREATE TABLE IF NOT EXISTS remote_lock (
+    scope       TEXT PRIMARY KEY,
+    manual      INTEGER NOT NULL DEFAULT 0,
+    reason      TEXT NOT NULL DEFAULT '',
+    set_by      TEXT NOT NULL DEFAULT '',
+    set_at      REAL NOT NULL DEFAULT 0,
+    local_tag   TEXT,
+    local_by    TEXT NOT NULL DEFAULT '',
+    local_at    REAL NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS pulse_pending (
     tag         TEXT PRIMARY KEY,
     plc         TEXT NOT NULL,
@@ -580,6 +590,8 @@ class Database:
                                    "WHERE search IS NULL")
         except sqlite3.OperationalError as exc:
             log.warning("Søgekolonnen i alarmhistorikken kunne ikke udfyldes (%s) — prøves igen ved næste start; søgningen virker", exc)
+        # NY-12: spærringer for PLC'er, der ikke findes (fx efter en gendannelse af en anden database): ryddes
+        self._conn.execute("DELETE FROM remote_lock WHERE scope != '*' AND scope NOT IN (SELECT key FROM plcs)")
         self._conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
 
     def close(self) -> None:
@@ -784,7 +796,10 @@ class Database:
         return self._update("plcs", "key", key, changes, PLC_FIELDS)
 
     def delete_plc(self, key: str) -> bool:
-        return self._execute("DELETE FROM plcs WHERE key = ?", (key,)) > 0
+        with self.transaction():   # NY-12: PLC'en og dens spærring forsvinder samlet
+            deleted = self._execute("DELETE FROM plcs WHERE key = ?", (key,)) > 0
+            self._execute("DELETE FROM remote_lock WHERE scope = ?", (key,))
+        return deleted
 
     # ---------------------------------------------------- fjern PLC (v3.34.0, services/plc_removal.py)
 
@@ -805,6 +820,7 @@ class Database:
                     self._rollback(cur)
                     return False
                 cur.execute("DELETE FROM plcs WHERE key = ?", (key,))
+                cur.execute("DELETE FROM remote_lock WHERE scope = ?", (key,))
                 self._commit(cur)
                 return True
             except Exception:
@@ -884,6 +900,7 @@ class Database:
                 if key is not None:
                     counts["tags"] = cur.execute("DELETE FROM tags WHERE plc = ?", (key,)).rowcount
                     cur.execute("DELETE FROM plcs WHERE key = ?", (key,))
+                    cur.execute("DELETE FROM remote_lock WHERE scope = ?", (key,))
                 else:
                     counts["tags"] = sum(cur.execute("DELETE FROM tags WHERE name = ?", (n,)).rowcount for n in names)
                 self._commit(cur)
@@ -2192,6 +2209,32 @@ class Database:
         self._execute("DELETE FROM schedule_state WHERE schedule_id = ?", (sid,))
 
     # --- igangværende puls og "ikke nulstillet" (GEN-1): hvileværdien skrives igen efter en genstart midt i en puls
+    # ------------------------------------------------- lokal/fjern-spærring (NY-12, services/write_guard.py)
+
+    def list_remote_locks(self) -> list[dict[str, Any]]:
+        return self._query("SELECT * FROM remote_lock ORDER BY scope")
+
+    def set_remote_lock_manual(self, scope: str, locked: bool, reason: str, set_by: str, set_at: float) -> None:
+        """Sæt/hæv den manuelle spærring for `scope` (PLC-nøgle eller '*') — rører kun de manuelle felter (ingen read-modify-write)."""
+        self._execute(
+            "INSERT INTO remote_lock(scope, manual, reason, set_by, set_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(scope) DO UPDATE SET manual = excluded.manual, reason = excluded.reason, set_by = excluded.set_by, "
+            "set_at = excluded.set_at", (scope, 1 if locked else 0, reason, set_by, set_at))
+
+    def set_remote_lock_signal(self, scope: str, tag: str | None, set_by: str, set_at: float) -> None:
+        """Vælg (eller fjern med None) PLC'ens lokal-signal-tag — rører kun signalfelterne."""
+        self._execute(
+            "INSERT INTO remote_lock(scope, local_tag, local_by, local_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(scope) DO UPDATE SET local_tag = excluded.local_tag, local_by = excluded.local_by, "
+            "local_at = excluded.local_at", (scope, tag, set_by, set_at))
+
+    def remote_lock_signal_users(self, tag: str) -> list[str]:
+        """PLC'er, der bruger tagget som lokal-signal."""
+        return [r["scope"] for r in self._query("SELECT scope FROM remote_lock WHERE local_tag = ? ORDER BY scope", (tag,))]
+
+    def remote_lock_signal_tags(self) -> set[str]:
+        return {r["local_tag"] for r in self._query("SELECT local_tag FROM remote_lock WHERE local_tag IS NOT NULL")}
+
     def list_pulse_pending(self) -> list[dict[str, Any]]:
         return self._query("SELECT * FROM pulse_pending ORDER BY started_at")
 

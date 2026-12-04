@@ -185,9 +185,18 @@ export interface ShelvedAlarm {
   remaining_s: number;
 }
 
+/** Lokal/fjern-spærring (NY-12) for én PLC: spærret manuelt (`manual`/`all`) og/eller af PLC'ens lokal-signal (`local`). */
+export interface RemoteLockState {
+  locked: boolean;
+  sources: string[];
+  text: string;
+}
+
 export interface PlcSummary {
   name: string;
   state: string;
   message: string;
   sse: string | null;
+  /** Mangler hos en ældre server */
+  remote?: RemoteLockState;
 }

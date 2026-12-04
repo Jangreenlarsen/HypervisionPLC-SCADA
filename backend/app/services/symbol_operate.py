@@ -24,11 +24,12 @@ import threading
 import time
 from typing import Any
 
-from .audit import UNCERTAIN, AuditService
+from .audit import REJECTED, UNCERTAIN, AuditService
 from .auth import CurrentUser, verify_password
 from .errors import ServiceError
 from .operate import UNCERTAIN_STATUS, OperateService
 from .symbol_runtime import SymbolRuntime
+from .write_guard import LOCKED_STATUS
 from .symbols import mode_info, mode_of, needs_pin, needs_pin_mode, positions_between, write_plan
 
 log = logging.getLogger(__name__)
@@ -99,6 +100,11 @@ class SymbolOperateService:
             if s.get("tag") and self.cache.get(s["tag"]).quality != "good":
                 raise ServiceError(503, f"Ingen forbindelse til {s['tag']} — intet er skrevet")
 
+    def _remote_gate(self, cfg: dict[str, Any], extra: tuple[str, ...] = ()) -> None:
+        """NY-12: lokal/fjern-spærring — afvis (423) før kode, forventning og skriveplan, hvis en PLC, symbolet skriver til, er spærret.
+        Selve skrivningerne tjekkes igen i `OperateService._prepare` (en spærring sat midt i en plan stopper resten)."""
+        self.operate.check_remote([s["tag"] for s in cfg.get("signals", []) if s.get("tag")] + list(extra))
+
     def _mode_now(self, info: dict[str, Any]) -> str:
         """Driftsarten lige nu: 'auto', 'manual' eller 'unknown'. En værdi er kun frisk, når kvaliteten er god og `ts` er nyere end
         max(3 × langsom polling, 3 × ekstern polling, 10 s). NB: `ts` opdateres, hver gang pollingen udgiver tagget (også uændret) —
@@ -133,7 +139,8 @@ class SymbolOperateService:
                 error: ServiceError | None = None, attempt: int | None = None, result: str | None = None) -> None:
         """Audit. `attempt`: posten skrevet før første PLC-kald (BET-6) får udfaldet. Ukendt udfald (504) → uncertain."""
         if result is None:
-            result = (UNCERTAIN if error.status == UNCERTAIN_STATUS else "error") if error else "ok"
+            result = (UNCERTAIN if error.status == UNCERTAIN_STATUS else REJECTED if error.status == LOCKED_STATUS else "error"
+                      ) if error else "ok"
         message = error.message if error else ""
         if attempt is not None:
             self.audit.finish(attempt, actor.username, ip, action, f"{key[0]}#{key[1]}", detail, result, message)
@@ -297,6 +304,7 @@ class SymbolOperateService:
             if not 0 <= position < len(labels):
                 raise ServiceError(400, f"Positionen findes ikke (0–{len(labels) - 1})")
             detail["position"] = labels[position]
+            self._remote_gate(cfg)
             lock = self._lock(key)
         except ServiceError as exc:
             self._record(actor, ip, "symbol.operate", key, detail, exc)
@@ -372,7 +380,7 @@ class SymbolOperateService:
                        + f"ikke skrevet: {', '.join(missing) or 'intet'}. Kontrollér symbolet.")
                 err = ServiceError(exc.status, msg, {"writes": done, "uncertain": uncertain, "not_written": missing})
                 self._record(actor, ip, "symbol.operate", key, detail, err, attempt=attempt,
-                             result=UNCERTAIN if uncertain else "error")
+                             result=UNCERTAIN if uncertain else REJECTED if exc.status == LOCKED_STATUS and not done else "error")
                 log.warning("Symbol %s#%s: skift til %s stoppet efter %d skrivning(er): %s", drawing_id, element,
                             labels[position], len(done), exc.message)
                 raise err from exc
@@ -400,6 +408,7 @@ class SymbolOperateService:
         key = (drawing_id, element)
         try:
             cfg = self._config(drawing_id, element, "pulse")
+            self._remote_gate(cfg)
             self._blocked(cfg, quality=False)
             lock = self._lock(key)
         except ServiceError as exc:
@@ -414,6 +423,7 @@ class SymbolOperateService:
         key = (drawing_id, element)
         try:
             cfg = self._config(drawing_id, element, "entry")
+            self._remote_gate(cfg)
             self._blocked(cfg)
             lock = self._lock(key)
         except ServiceError as exc:
@@ -446,6 +456,7 @@ class SymbolOperateService:
             if info is None:
                 raise ServiceError(409, f"'{element}' har ingen driftsart sat op")
             detail["tag"] = info["write"]
+            self._remote_gate(cfg, (info["write"],))
             lock = self._lock(key)
         except ServiceError as exc:
             self._record(actor, ip, "symbol.mode", key, detail, exc)

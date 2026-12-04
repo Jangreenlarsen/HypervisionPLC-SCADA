@@ -31,6 +31,8 @@ Programmet skriver **ved hvert skift** (når en periode starter eller slutter) �
 
 **Serverens ur:** ugeprogrammerne følger serverens ur. Efter en opstart venter de, til uret er synkroniseret med en tidsserver (NTP), dog højst 5 minutter (status *Venter på at serverens ur bliver synkroniseret*); et anlæg uden tidsserver kører derefter på serverens eget ur, og **Status** advarer. **Bemærk:** går det ur forkert (fx en Raspberry Pi uden batteri-ur, hvis ur står på sidste nedlukning), skriver programmerne efter det forkerte ur — sørg for en tidsserver eller et batteri-ur på anlæg med ugeprogrammer. Står uret før den installerede version (fx en Raspberry Pi uden batteri-ur og uden net), er det med sikkerhed forkert: så skriver programmerne ikke, før uret er rettet. Den automatiske oprydning af gammel trendhistorik venter på samme måde.
 
+**Spærret fjernbetjening:** er PLC'en spærret (manuelt eller fordi den betjenes lokalt, se *PLC'er og tags › Fjernbetjening*), **springer** programmet målet over: intet skrives, og det vises ved programmet (*sprunget over*) og står i **Log**. Programmet skriver ikke det sprungne mål, når spærringen hæves — det genoptages ved **næste skift**, så der ikke kommer en samlet skrivning på én gang.
+
 Et ugeprogram kan **slås fra** og **redigeres** uden at slettes. Et tag, der bruges af et ugeprogram, kan ikke slettes.
 
 ## Eksempel: komfort på hverdage

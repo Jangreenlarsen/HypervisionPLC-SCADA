@@ -117,6 +117,15 @@ def render(d: dict[str, Any], auth_failures: int = 0) -> str:
     x.metric("scada_plc_poll_cycles_total", "counter", "Gennemførte poll-runder siden start", per("cycles"))
     x.metric("scada_plc_poll_errors_total", "counter", "Poll-runder med fejl siden start", per("errors"))
 
+    rl = d.get("remote_lock") or {}
+    if rl:        # NY-12: lokal/fjern-spærring
+        locked = {p["plc"] for p in rl.get("locked_plcs", [])}
+        x.metric("scada_remote_lock_active", "gauge", "Fjernbetjening er spærret for PLC'en (1) eller tilladt (0): manuelt, for alle eller via lokal-signal",
+                 [({"plc": p["key"]}, p["key"] in locked) for p in plcs])
+        x.counter("scada_remote_lock_rejected_total", "Skrivninger afvist, fordi fjernbetjening er spærret (siden start)", rl.get("rejected"))
+        x.counter("scada_remote_lock_schedule_skipped_total", "Ugeprogram-mål sprunget over, fordi fjernbetjening er spærret (siden start)",
+                  rl.get("schedule_skipped"))
+
     rp = d.get("reports") or {}
     x.counter("scada_reports_total", "Beregnede rapporter (Rapporter) siden start", rp.get("runs"))
     x.counter("scada_reports_rejected_total", "Afviste rapporter (loft, ugyldigt valg) siden start", rp.get("rejected"))

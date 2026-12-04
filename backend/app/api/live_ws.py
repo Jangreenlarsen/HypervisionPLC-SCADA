@@ -4,7 +4,7 @@ Protokol:
   klient → {"type": "subscribe", "tags": ["A", "B"]}
   server → {"type": "snapshot", "values": {...}}          (straks efter subscribe)
   server → {"type": "delta", "values": {...}}             (kun ændrede, kun abonnerede tags)
-  server → {"type": "plcs", "plcs": {key: {state, message, sse}}}   (ved ændring, tjekkes hvert 2. s)
+  server → {"type": "plcs", "plcs": {key: {state, message, sse, remote}}}   (ved ændring, tjekkes hvert 2. s; remote = lokal/fjern-spærring, NY-12)
   server → {"type": "alarms", "summary": {...}, "active": [...]}   (ved abonnement og ved ændring)
   server → {"type": "error", "error": "..."}              (ugyldig besked; ved udløbet session lukkes med 4401)
   server → {"type": "ping", "ts": <unix-tid>}             (livstegn hvert HEARTBEAT_S s — UI-1: klientens vagt erklærer
@@ -75,9 +75,14 @@ def _shared_status(manager: Any) -> dict[str, dict[str, Any]]:
     if cached is not None and now - cached[0] < STATUS_TTL_S and cached[2] == gen:
         return cached[1]            # type: ignore[no-any-return]
     full: dict[str, dict[str, Any]] = {}
-    for plc in _catalog(manager).plcs:
+    plcs = _catalog(manager).plcs
+    guard = getattr(manager, "write_guard", None)
+    remote = guard.snapshot([p["key"] for p in plcs]) if guard is not None else {}   # NY-12: lokal/fjern-spærring pr. PLC
+    for plc in plcs:
         st = manager.status(plc["key"])
         full[plc["key"]] = {"name": plc["name"], "state": st["state"], "message": st["message"], "sse": st.get("sse", {}).get("state")}
+        if plc["key"] in remote:
+            full[plc["key"]]["remote"] = remote[plc["key"]]
     try:
         manager._ws_status = (now, full, gen)
     except AttributeError:          # (en manager uden plads til attributten: ingen deling, men stadig korrekt)

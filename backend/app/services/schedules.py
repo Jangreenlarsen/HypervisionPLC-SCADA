@@ -22,6 +22,7 @@ from .clock import WAITING_STATES, Clock
 from .errors import ServiceError
 from .schedule_engine import DAY_NAMES, TZ, changes, desired, parse_hhmm, program_from, week_segments
 from .tagsource import TagSourceError, parse_source
+from .write_guard import LOCKED_STATUS
 from ..aio import wait_for
 from ..logthrottle import log_throttle
 
@@ -200,7 +201,8 @@ class ScheduleService:
     def _public(self, s: dict[str, Any], now: datetime) -> dict[str, Any]:
         st = self._state.get(s["id"], {})
         return {**s, **self._timeline(s, now),
-                "status": {"target": st.get("target"), "applied": st.get("done", False),
+                "status": {"target": st.get("target"), "applied": st.get("done", False) and not st.get("skipped", False),
+                           "skipped": bool(st.get("skipped", False)),
                            "error": st.get("error", "") or (self.clock_wait if s.get("enabled") else ""),
                            "last_write": st.get("last_write")}}
 
@@ -303,7 +305,7 @@ class ScheduleService:
             st.update(target=None, done=True, error="")
             return
         if st.get("target") != target:
-            st.update(target=target, done=False, error="", retry_at=0.0, last_seen=None, recheck=False, hist=[])
+            st.update(target=target, done=False, error="", retry_at=0.0, last_seen=None, recheck=False, hist=[], skipped=False)
         tag = tags.get(s["tag"])
         is_bool = _is_bool_tag(tag) if tag is not None else False
         live = self.manager.cache.get(s["tag"])
@@ -317,6 +319,8 @@ class ScheduleService:
             return bool(a) == bool(b) if is_bool else math.isclose(a, b, abs_tol=1e-6)
 
         if st.get("done"):
+            if st.get("skipped"):
+                return                      # NY-12: målet blev sprunget over (fjernbetjening spærret) — ingen opsamling, før næste skift
             if not good:
                 st["recheck"] = True        # forbindelsen er tabt: sammenlign, når der igen er en gyldig værdi
                 return
@@ -361,6 +365,8 @@ class ScheduleService:
             return
         actor = CurrentUser(username=self.actor_prefix + s["name"], role="admin", must_change_password=False,
                             token_hash="")
+        if self._skip_if_locked(s, tag, target, actor, st, seen, mono):
+            return
         try:
             await self.operate.write(actor, "ugeprogram", s["tag"], bool(target) if is_bool else target,
                                      action="schedule")
@@ -370,8 +376,45 @@ class ScheduleService:
                 self._persist(sid, st)
             log.info("Ugeprogram %s: %s = %s", s["name"], s["tag"], target)
         except ServiceError as exc:
+            if exc.status == LOCKED_STATUS and exc.extra.get("final") is True:
+                # spærringen blev sat mellem tjekket og skrivningen (OperateService har auditeret afvisningen): samme overspring
+                self._skip(s, tag, target, actor, st, seen, mono, exc.message, audit=False)
+                return
             st.update(error=exc.message, retry_at=mono + RETRY_S)
             log.warning("Ugeprogram %s kunne ikke skrive %s: %s", s["name"], s["tag"], exc.message)
+
+    def _skip_if_locked(self, s: dict[str, Any], tag: dict[str, Any], target: Any, actor: CurrentUser, st: dict[str, Any],
+                        seen: float | None, mono: float) -> bool:
+        """NY-12: er fjernbetjening ENDELIGT spærret for tagets PLC (manuelt, for alle, eller lokal-signal højt og friskt), springes
+        målet over: logges og auditeres én gang, vises i status, og der gøres intet mere, før næste skift (ingen opsamlet skrivning,
+        når spærringen hæves). Kan spærringen ikke afgøres (signalet kan ikke aflæses, databasen svarer ikke), er det ikke endeligt:
+        programmet venter og prøver igen. → sprunget over/venter (skriv ikke)."""
+        guard = getattr(self.manager, "write_guard", None)
+        if guard is None or not tag.get("plc"):
+            return False
+        state = guard.probe(tag["plc"])
+        if not state.locked:
+            return False
+        if not state.final:
+            st.update(error=f"Venter: {state.text}", retry_at=mono + RETRY_S)
+            return True
+        self._skip(s, tag, target, actor, st, seen, mono, state.text, audit=True)
+        return True
+
+    def _skip(self, s: dict[str, Any], tag: dict[str, Any], target: Any, actor: CurrentUser, st: dict[str, Any], seen: float | None,
+              mono: float, reason: str, audit: bool) -> None:
+        message = f"Sprunget over: {reason} — genoptages ved næste skift"
+        st.update(done=True, skipped=True, error=message)
+        # Husk PLC'ens nuværende værdi som "set": efter en genstart af SCADA ser programmet så ingen ændring og skriver intet, når
+        # spærringen er hævet (ellers ville det sprungne mål blive skrevet som en opsamling)
+        self._set_seen(st, seen, mono)
+        self._persist(s["id"], st)
+        guard = self.manager.write_guard
+        guard.schedule_skipped += 1
+        log.warning("Ugeprogram %s: målet %s for %s sprunget over — %s", s["name"], target, s["tag"], reason)
+        if audit:   # (en afvisning fra selve skrivningen er allerede auditeret af OperateService)
+            self.operate.audit.record(actor.username, "ugeprogram", "schedule", s["tag"],
+                                      {"requested": target, "skipped": True, "plc": tag["plc"]}, "rejected", message)
 
     def _plc_restarts(self, tag: dict[str, Any] | None) -> tuple[int, float, float] | None:
         """(antal, vægur for opdagelsen af seneste, anslået opstartstidspunkt for den) genstarter af tagets PLC set via driftstiden; None hvis manageren ikke kan sige det."""

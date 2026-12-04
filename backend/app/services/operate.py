@@ -24,12 +24,13 @@ from typing import Any
 
 from ..plc.client import ext_base
 from ..plc.errors import PlcApiError, PlcAuthError, PlcError, PlcForbidden, PlcHalfWritten, PlcRateLimited, PlcUnreachable
-from .audit import UNCERTAIN, AuditService
+from .audit import REJECTED, UNCERTAIN, AuditService
 from .auth import CurrentUser
 from .errors import ServiceError
 from .live_cache import LiveValue
 from .manager import PlcManager
 from .tagsource import ST_TYPE_MAP, TagSource, apply_scaling, decode_words, parse_source
+from .write_guard import LOCKED_STATUS
 
 log = logging.getLogger(__name__)
 
@@ -126,6 +127,7 @@ class OperateService:
         # snart PLC'en kan nås. Et sessions-id i stedet for uret: en Pi uden RTC kan starte med et ur, der går bagud.
         self._session = uuid.uuid4().hex
         self._recover_failed: set[str] = set()   # tags hvis første mislykkede genopretning allerede står i audit-loggen
+        self._recover_held: set[str] = set()     # tags hvis genopretning holdes tilbage af lokal betjening (afgørelsen er auditeret)
         try:
             for row in self.db.list_pulse_pending():
                 self.stuck[row["tag"]] = (row["plc"], row["stuck"] or (
@@ -236,6 +238,23 @@ class OperateService:
             current = [r for r in self.db.list_pulse_pending() if r["tag"] == name]
             if not current or current[0]["session"] == self._session:
                 return   # skrevet/afløst i mellemtiden (fx skrevet af en operatør efter opstarten)
+            # NY-12: er PLC'en i lokal betjening (lokal-signalet er højt eller ukendt), skrives hvileværdien IKKE — en tekniker ved
+            # tavlen kan have overtaget udgangen. Tjekket sker UNDER tag-låsen, lige før skrivningen. Alarmen står med en tekst, der
+            # siger det, og afgørelsen auditeres én gang; prøves igen, når signalet er lavt. (En manuel spærring i SCADA er fortsat
+            # undtaget: den skal ikke holde en tændt udgang tændt.)
+            guard = getattr(self.manager, "write_guard", None)
+            if guard is not None and "local" in guard.probe(source.plc).sources:
+                hold = (f"{name}: hvileværdien skrives ikke, mens PLC'en er i lokal betjening — kontrollér udgangen; prøves igen, "
+                        "når PLC'en er i fjernbetjening")
+                self.stuck[name] = (source.plc, hold)
+                if name not in self._recover_held:
+                    self._recover_held.add(name)
+                    log.warning("Afbrudt puls på %s: hvileværdien skrives ikke, mens PLC'en er i lokal betjening — alarmen står", name)
+                    self._log(actor, "", "pulse_recover", name, detail, error=ServiceError(LOCKED_STATUS, hold), result=REJECTED)
+                return
+            if name in self._recover_held:
+                self._recover_held.discard(name)
+                self.stuck[name] = (source.plc, f"{name}: SCADA stoppede midt i en puls — hvileværdien skrives igen, når PLC'en kan nås")
             try:
                 await self._write_rest(runtime, source, name, rest_raw)
             except (PlcError, ServiceError) as exc:
@@ -262,10 +281,29 @@ class OperateService:
         source = parse_source(tag["source"])
         if source.kind not in ("hr", "coil", "logic", "global"):
             raise ServiceError(403, f"Tagget '{tag_name}' kan ikke skrives ({source.kind} er kun-læs)")
+        # NY-12: lokal/fjern-spærring FØR alt andet, der kunne skrive — alle skrivestier (skriv, skift, puls, symboler, ugeprogrammer)
+        # går gennem `_prepare`. Hvileværdien efter en allerede startet puls (`_write_rest`) gør ikke og skal ikke.
+        self.manager.write_guard.check(source.plc)
         runtime = self.manager.runtimes.get(source.plc)
         if runtime is None:
             raise ServiceError(409, f"PLC '{source.plc}' er ikke aktiv: {self.manager.status(source.plc)['message']}")
         return tag, source, runtime
+
+    def check_remote(self, tag_names: list[str]) -> None:
+        """Tidligt tjek af lokal/fjern-spærringen for de PLC'er, tagsene ligger på (symbolbetjeningen: før kode og forventning
+        tælles, så en spærret PLC ikke bruger en kodeforsøg). Ukendte tags springes over — `_prepare` afviser dem senere."""
+        seen: set[str] = set()
+        for name in tag_names:
+            tag = self.db.get_tag(name)
+            if tag is None:
+                continue
+            try:
+                plc = parse_source(tag["source"]).plc
+            except Exception:   # noqa: BLE001 — en ulæselig kilde afvises af `_prepare`
+                continue
+            if plc not in seen:
+                seen.add(plc)
+                self.manager.write_guard.check(plc)
 
     async def _write_raw(self, runtime: Any, source: TagSource, raw: Any, urgent: bool = False) -> str:
         """→ "ok" når skrivningen er bekræftet; for eksterne slaver evt. "timeout"/"queued" (ikke bekræftet).
@@ -425,7 +463,8 @@ class OperateService:
         """Audit. `attempt`: posten fra `audit.begin` (skrevet før PLC-kaldet, BET-6) får udfaldet; ellers en ny post.
         En fejl med status 504 er en skrivning med ukendt udfald → `uncertain`."""
         if result is None:
-            result = (UNCERTAIN if error.status == UNCERTAIN_STATUS else "error") if error else ("warning" if warning else "ok")
+            result = (UNCERTAIN if error.status == UNCERTAIN_STATUS else REJECTED if error.status == LOCKED_STATUS else "error"
+                      ) if error else ("warning" if warning else "ok")
         message = error.message if error else warning
         if attempt is not None:
             self.audit.finish(attempt, actor.username, ip, action, tag, detail, result, message)
@@ -507,6 +546,7 @@ class OperateService:
                     self._check_limits(tag, source, value)
                     raw, actual = to_raw(value, source, tag["scale"], tag["offset"])
                     detail.update(raw=raw, written=actual)
+                self.manager.write_guard.check(source.plc)   # NY-12: igen UNDER låsen — spærringen kan være sat, mens vi ventede
                 attempt = self.audit.begin(actor.username, ip, action, tag_name, detail)   # spor FØR PLC-kaldet (BET-6)
                 try:
                     try:
@@ -608,6 +648,7 @@ class OperateService:
         self._check_limits(tag, source, value)
         raw, actual = to_raw(value, source, tag["scale"], tag["offset"])
         async with self._locks.setdefault(tag_name, asyncio.Lock()):
+            self.manager.write_guard.check(source.plc)   # NY-12: igen under låsen (spærringen kan være sat, mens vi ventede)
             try:
                 confirmed = await self._write_raw(runtime, source, raw)
             except PlcError as exc:
@@ -633,6 +674,7 @@ class OperateService:
         raw, _ = to_raw(value, source, tag["scale"], tag["offset"])
         rest_raw, _ = to_raw(rest, source, tag["scale"], tag["offset"])
         async with self._locks.setdefault(tag_name, asyncio.Lock()):
+            self.manager.write_guard.check(source.plc)   # NY-12: igen under låsen — før noget noteres eller skrives
             first_error: PlcError | None = None
             self._pending(tag_name, source, rest_raw)
             try:
@@ -687,6 +729,7 @@ class OperateService:
             on_raw: Any = True if source.kind == "coil" else 1
             off_raw: Any = False if source.kind == "coil" else 0
             async with self._locks.setdefault(tag_name, asyncio.Lock()):
+                self.manager.write_guard.check(source.plc)   # NY-12: igen under låsen — før noget noteres eller skrives
                 self._pending(tag_name, source, off_raw)
                 attempt = self.audit.begin(actor.username, ip, "pulse", tag_name, detail)   # spor FØR PLC-kaldet (BET-6)
                 try:

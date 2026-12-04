@@ -224,6 +224,15 @@ describe('buildHoverInfo — kan det betjenes?', () => {
     expect(o.text).toContain('Varme');
     expect(o.text).toContain('fejl');
   });
+  it('NY-12: fjernbetjening spærret på tagets PLC — forklaringen står i teksten og går forud for PLC-tilstanden', () => {
+    const locked: Record<string, PlcSummary> = { plc1: { name: 'Varme', state: 'ok', message: '', sse: null,
+      remote: { locked: true, sources: ['local'], text: "PLC'en er i lokal betjening — fjernbetjening er spærret (signal: Lokal)" } } };
+    const o = buildHoverInfo(base({ plcs: locked })).operation;
+    expect(o).toMatchObject({ can: false, reason: 'remote-locked' });
+    expect(o.text).toContain('lokal betjening');
+    const free: Record<string, PlcSummary> = { plc1: { name: 'Varme', state: 'ok', message: '', sse: null, remote: { locked: false, sources: [], text: '' } } };
+    expect(buildHoverInfo(base({ plcs: free })).operation).toMatchObject({ can: true });
+  });
   it('tagget kan ikke skrives', () => {
     expect(buildHoverInfo(base({ tags: { run: meta({ writable: false }) } })).operation).toMatchObject({ can: false, reason: 'tag-readonly' });
   });

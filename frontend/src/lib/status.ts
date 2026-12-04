@@ -36,6 +36,8 @@ export interface Health {
   /** Tid (TID-3): urets tilstand og PLC'ernes ur (hukommelsesmålinger); chrony-status fra root-hjælperen */
   time?: { plcs: { key: string; ntp_enabled: boolean; synced: boolean | null; offset_s: number | null; stale: boolean }[];
     clock: { state: string; synced_once: boolean }; tz: { scada: string; os: string | null } } | null;
+  /** Lokal/fjern-spærring (NY-12): spærrede PLC'er og afviste skrivninger siden start */
+  remote_lock?: { locked_plcs: { plc: string; sources: string[] }[]; rejected: number; schedule_skipped: number; all?: boolean } | null;
   time_server?: { fresh: boolean; chrony_installed: boolean; chrony_active: boolean; serving: boolean; clients: number | null;
     tracking: { synced: boolean; stratum: number | null; offset_s: number | null; ref: string; local: boolean } | null } | null;
 }
