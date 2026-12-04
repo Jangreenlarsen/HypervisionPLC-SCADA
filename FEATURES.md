@@ -36,7 +36,7 @@ Faseplan og detaljer: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.md#4-
 - [x] done v6.37.0 P2 — **Valgfri lyd ved ny ukvitteret alarm og aria-live; prioritet ikke kun som farve** (opgave NY-2; fund F-18; kriterier B9, A3).
 - [x] done v6.37.0 P2 — **Gammel og ny værdi i audit ved ændring af alarmgrænser** (opgave NY-3; fund -; kriterier B10).
 - [ ] planned P3 — **Flowberegning med grænser i live og hurtigere pivotvalg** (opgave PERF-5; fund P-20; kriterier F6).
-- [ ] planned P3 — **Arkitekturtest for lag og udgående HTTP; API-laget uden direkte DB-kald; delte testvektorer for backend/frontend-regler** (opgave QA-5; fund Q-10, Q-11, Q-16; kriterier G3).
+- [x] done v6.44.2 b0507 P3 — **Arkitekturtest for lag og udgående HTTP; API-laget uden direkte DB-kald; delte testvektorer for backend/frontend-regler** (opgave QA-5; fund Q-10, Q-11, Q-16; kriterier G3).
 - [ ] planned P3 — **Split gud-moduler: db.py, symbols.py, DrawEditor.svelte, SymbolGuide.svelte** (opgave QA-6; fund Q-12, Q-13; kriterier G3).
 - [x] done 2026-12-04 P3 — **Trusselsmodel og procedure for sikkerhedsopdateringer** (opgave DOK-4; fund -; kriterier E11). `docs/TRUSSELSMODEL.md` (aktiver, trusler pr. grænse, modforanstaltninger med kodehenvisninger, restrisici, procedure for sikkerhedsopdateringer).
 - [ ] planned P3 — **Eskalering af notifikationer for ikke-kvitterede alarmer** (opgave NY-4; fund -; kriterier B11).

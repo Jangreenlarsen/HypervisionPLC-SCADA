@@ -14,7 +14,7 @@ from fastapi import APIRouter, Request
 
 from ..services.errors import ServiceError
 from ..services.flow_calc import preview
-from ..services.flow_defs import merged, piece_types
+from ..services.flow_defs import piece_types
 from ..services.svg_sanitize import MAX_SVG_BYTES
 from .auth import ENGINEER
 
@@ -60,15 +60,14 @@ def _clean(body: dict[str, Any]) -> tuple[str, dict[str, float], dict[str, int],
 @router.post("/{drawing_id}/flow/preview", dependencies=[ENGINEER])
 async def flow_preview(drawing_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
     st = request.app.state
-    st.drawing_service._require(drawing_id)
+    st.drawing_service.require(drawing_id)
     if not st.scope_service.can_see_drawing(request.state.user, drawing_id):
         raise ServiceError(404, f"Tegningen '{drawing_id}' findes ikke")
     svg, rates, sim_positions, restricts = _clean(body)
-    db, cache = st.drawing_service.db, st.cache
+    cache = st.cache
     rt = getattr(st, "symbol_runtime", None)
-    configs = {r["element"]: r["config"] for r in db.list_symbol_configs(drawing_id)}
+    configs, defs = st.drawing_service.flow_inputs(drawing_id)
     positions = {e: getattr(rt.states.get((drawing_id, e)), "pos", None) if rt is not None else None for e in configs}
-    defs = merged(db.list_symbol_flow())
 
     def read(tag: str) -> Any:
         lv = cache.get(tag)

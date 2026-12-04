@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.44.2 build 0507] — 2026-12-04 — Arkitekturtest, API-laget uden direkte DB-kald, delte testvektorer (QA-5)
+
+`backend/tests/test_architecture.py` (stdlib `ast`) håndhæver lagrækkefølgen, udgående HTTP kun i `app/plc/` (allowlist med begrundelse: llm, notifier, github_releases, llm_catalog, backup_targets, tool, manager-typen), `subprocess` kun i en allowlist, og API uden DB (udløbsdateret allowlist, kan kun skrumpe; resten flyttes i QA-6). Flyttet til servicelaget: opgraderinger efter gendannelse (`services/migrations/post_restore.py`), symbolernes migrationsrapport, `DrawingService.require()`/`flow_inputs()`. Delte testvektorer `shared/testvectors/rules.json` (udtryk, alarm-rationalisering, svartid) læses af pytest og vitest. `ARCHITECTURE.md` nævner testen. Filer: `backend/app/api/{backup,flow,symbol_groups,symbols}.py`, `backend/app/services/{drawings,symbols}.py`, `backend/app/services/migrations/post_restore.py`, tests, `frontend/src/lib/sharedVectors.test.ts`, `shared/testvectors/`.
+
 ## [6.44.2 build 0506] — 2026-12-04 — fix: hover-info viser symbolets navn, PLC-tags og rigtig betjeningsstatus
 
 Hover-boksen bruger samme regel som klik (første forfader i `symbol_config`), viser *Symbol: <navn>*, symbolets position og *PLC tag: <tag>* for signalernes tags (ny `signal_tags` i `symbol_view` og i `drawings.view`-meta; Overview abonnerer — scope uændret, tagsene er allerede i `tags_for_drawing`). Interne tags (`sym:`, `flow:`, `path:`, `@` …) vises ikke. `backend/app/services/{symbols,drawings}.py`, `frontend/src/lib/{hoverInfo.ts,HoverInfo.svelte,symbolUi.ts}`, `pages/Overview.svelte`, `manual/02-drift.md`, tests.

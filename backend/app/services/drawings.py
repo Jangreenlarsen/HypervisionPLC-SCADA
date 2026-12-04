@@ -112,6 +112,15 @@ class DrawingService:
             raise ServiceError(404, f"Tegningen '{drawing_id}' findes ikke")
         return drawing
 
+    def require(self, drawing_id: str) -> dict[str, Any]:
+        """Tegningens række, eller ServiceError 404 (til API-laget, som ikke må røre databasen)."""
+        return self._require(drawing_id)
+
+    def flow_inputs(self, drawing_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(opsætning pr. symbol-element, flow-definitioner) til flow-preview."""
+        configs = {r["element"]: r["config"] for r in self.db.list_symbol_configs(drawing_id)}
+        return configs, merged_flow_defs(self.db.list_symbol_flow())
+
     def get(self, drawing_id: str) -> dict[str, Any]:
         drawing = self._require(drawing_id)
         versions = [{k: v[k] for k in ("version", "comment", "size", "width", "height", "created_at")}

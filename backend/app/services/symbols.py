@@ -1384,6 +1384,15 @@ class SymbolService:
         # Kaldes efter gem/slet (fx så runtime genberegner position og pseudo-tags)
         self.on_change: Callable[[str, str], None] | None = None
 
+    def migration_report(self) -> dict[str, Any] | None:
+        """Rapporten fra opgraderingen v5.1.0 (None = ingen rapport eller ryddet)."""
+        from .migrations import v51_symbols
+        return v51_symbols.report(self.db)
+
+    def clear_migration_report(self) -> None:
+        from .migrations import v51_symbols
+        v51_symbols.clear_report(self.db)
+
     def info(self, drawing_id: str, element: str, svg: str | None = None) -> dict[str, Any] | None:
         """Symbolets form (type, dele)."""
         return describe_element(self.drawings.svg(drawing_id) if svg is None else svg, element)
