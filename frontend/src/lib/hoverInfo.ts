@@ -7,9 +7,9 @@ import { alarmPriorityText, alarmTypeText } from './alarmType';
 import { bindingTags } from './canvas';
 import type { Alarm, Binding, LiveValue, PlcSummary, TagMeta } from './api';
 import { bindingBlock, connectionBlock, operateBlock } from './safeOperate';
-import { isOperable, STATE_TXT, type SymbolState, type SymbolView } from './symbolUi';
+import { isOperable, STATE_TXT, type SignalTag, type SymbolState, type SymbolView } from './symbolUi';
 
-export const MAX_TAGS = 8;
+export const MAX_TAGS = 12;
 export const MAX_ALARMS = 4;
 
 export interface HoverTag {
@@ -20,7 +20,15 @@ export interface HoverTag {
   qualityText: string;
   /** "for 3 s siden" — null når tidspunktet ikke kendes */
   age: string | null;
+  /** Tagget rolle i symbolets opsætning: "PLC tag kommando", "PLC tag kommando tilbagemelding", "PLC tag fejl tilbagemelding" — ellers "PLC tag" */
+  label: string;
+  /** Lille overskrift over gruppen (signalets navn, "Fejl" eller "Øvrige tags"); tom = ingen */
+  group: string;
 }
+
+const ROLE_LABEL: Record<SignalTag['role'], string> = {
+  cmd: 'PLC tag kommando', fb: 'PLC tag kommando tilbagemelding', fault: 'PLC tag fejl tilbagemelding',
+};
 export interface HoverAlarm { tag: string; level: string; type: string; priority: string; stateText: string; unacked: boolean; message: string }
 export interface HoverPlc { key: string; name: string; stateText: string; ok: boolean }
 
@@ -82,6 +90,10 @@ export function ageText(ts: number | undefined, nowMs: number): string | null {
 }
 
 const uniq = <T,>(xs: T[]): T[] => [...new Set(xs)];
+const uniqBy = <T,>(xs: T[], key: (x: T) => string): T[] => {
+  const seen = new Set<string>();
+  return xs.filter((x) => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; });
+};
 
 /** Bindinger der hører til symbolet: på selve elementet, på dets dele, eller dannet af en symbol-konfiguration for det. */
 export function bindingsOf(bindings: Binding[], element: string, members: string[]): Binding[] {
@@ -114,7 +126,7 @@ export function pickHoverElement(
   return null;
 }
 
-function tagOf(name: string, input: HoverInput, binds: Binding[]): HoverTag {
+function tagOf(name: string, input: HoverInput, binds: Binding[], label: string, group: string): HoverTag {
   const meta = input.tags[name];
   const live = input.values[name];
   const click = binds.find((b) => b.tag === name && b.anim === 'click:select');
@@ -127,7 +139,7 @@ function tagOf(name: string, input: HoverInput, binds: Binding[]): HoverTag {
   const quality = live?.quality ?? 'unknown';
   return {
     name, description: (meta?.description ?? '').trim(), value, quality,
-    qualityText: QUALITY_TEXT[quality] ?? quality, age: live ? ageText(live.ts, input.now) : null,
+    qualityText: QUALITY_TEXT[quality] ?? quality, age: live ? ageText(live.ts, input.now) : null, label, group,
   };
 }
 
@@ -183,10 +195,20 @@ export function buildHoverInfo(input: HoverInput): HoverContent {
   const allNames = uniq([
     ...binds.flatMap((b) => bindingTags(b)),
     ...(sym?.tag ? [sym.tag] : []),
-    ...(sym?.signal_tags ?? []),
+    ...(sym?.signal_tags ?? []).map((t) => t.tag),
   ].filter(Boolean));
-  const names = allNames.filter((n) => !isInternalTag(n));   // symbolets interne tilstands-tag er ikke et PLC-tag
-  const tags = names.slice(0, MAX_TAGS).map((n) => tagOf(n, input, binds));
+  // Symbolets opsætning først, pr. signal (kommando, tilbagemelding) og fejl — med rollen som etiket; derefter øvrige tags uden dubletter
+  const roleTags = uniqBy((sym?.signal_tags ?? []).filter((t) => t.tag && !isInternalTag(t.tag)), (t) => t.tag);
+  const many = new Set(roleTags.filter((t) => t.role !== 'fault').map((t) => t.signal)).size > 1;
+  const groupOf = (t: SignalTag): string => (!many ? '' : t.role === 'fault' ? 'Fejl' : t.label);
+  const inRoles = new Set(roleTags.map((t) => t.tag));
+  const others = allNames.filter((n) => !isInternalTag(n) && !inRoles.has(n));   // symbolets interne tilstands-tag er ikke et PLC-tag
+  const names = [...roleTags.map((t) => t.tag), ...others];
+  const all = [
+    ...roleTags.map((t) => ({ name: t.tag, label: ROLE_LABEL[t.role] ?? 'PLC tag', group: groupOf(t) })),
+    ...others.map((n) => ({ name: n, label: 'PLC tag', group: roleTags.length ? 'Øvrige tags' : '' })),
+  ];
+  const tags = all.slice(0, MAX_TAGS).map((t) => tagOf(t.name, input, binds, t.label, t.group));
 
   // PLC'er: dem symbolets tags kommer fra (alle tags, ikke kun de viste)
   const plcKeys = uniq(names.map((n) => input.tags[n]?.plc ?? '').filter(Boolean));

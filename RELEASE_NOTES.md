@@ -2,6 +2,10 @@
 
 ---
 
+## v6.44.3 — 2026-12-04 — Hover-info følger symbolets opsætning
+
+- Boksen viser nu symbolets status og for hvert signal **kommando**, **kommando-tilbagemelding** og **fejl-tilbagemelding** med værdi og alder — og den bliver ikke længere skåret af.
+
 ## v6.44.2 — 2026-12-04 — Hover-info rettet
 
 - Boksen viser nu **symbolets navn**, dets **PLC-tags** med værdi og alder, og om symbolet kan betjenes — betjenbare symboler blev før fejlagtigt vist som "kan ikke betjenes".

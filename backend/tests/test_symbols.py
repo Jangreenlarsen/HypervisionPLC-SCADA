@@ -336,25 +336,36 @@ def test_view_contains_symbol_bindings_and_summary(api):
     assert summary["op"] == "positions" and summary["labels"][0] == "1" and summary["has_pin"] is True
     assert summary["lock_positions"][6] is True and summary["pseudo"]["state"] == f"sym:{api.did}:V1:state"
     assert "1234" not in str(view) and "scrypt" not in str(view)
-    # NY-14: signalernes PLC-tags (skrive- og tilbagemeldingstag, uden dubletter) følger med, og deres metadata står i view["tags"]
-    assert summary["signal_tags"] == ["Bit0", "Bit0_fb", "Bit1", "Bit1_fb", "Bit2", "Bit2_fb"]
-    assert all(t in view["tags"] for t in summary["signal_tags"])
+    # NY-14: signalernes PLC-tags med rolle (kommando, tilbagemelding), og deres metadata står i view["tags"]
+    got = [(t["signal"], t["role"], t["tag"]) for t in summary["signal_tags"]]
+    assert got == [("S1", "cmd", "Bit0"), ("S1", "fb", "Bit0_fb"), ("S2", "cmd", "Bit1"), ("S2", "fb", "Bit1_fb"),
+                   ("S3", "cmd", "Bit2"), ("S3", "fb", "Bit2_fb")]
+    assert all(t["tag"] in view["tags"] for t in summary["signal_tags"])
 
 
-def test_signal_tags_skip_internal_and_duplicates():
+def test_signal_tags_roles_skip_internal_unset_and_duplicates():
     from app.services.symbols import signal_tags
     cfg = {"signals": [{"id": "S1", "tag": "A", "fb": "A"}, {"id": "S2", "tag": "sym:d:e:pos", "fb": "B"},
-                       {"id": "S3", "tag": "flow:x"}, {"id": "S4", "tag": ""}, {"id": "S5"}]}
-    assert signal_tags(cfg) == ["A", "B"]
+                       {"id": "S3", "tag": "flow:x"}, {"id": "S4", "tag": ""}, {"id": "S5"}, {"id": "S6", "tag": "C", "fb": ""}],
+           "fault": "Fejl1"}
+    assert signal_tags(cfg) == [
+        {"signal": "S1", "label": "S1", "role": "cmd", "tag": "A"},          # fb == tag: kun én gang
+        {"signal": "S2", "label": "S2", "role": "fb", "tag": "B"},           # tilbagemelding uden kommando-tag
+        {"signal": "S6", "label": "S6", "role": "cmd", "tag": "C"},
+        {"signal": "", "label": "", "role": "fault", "tag": "Fejl1"},
+    ]
     assert signal_tags({}) == []
+    assert signal_tags({"signals": [{"id": "S1", "tag": "A"}], "fault": "A"}) == [{"signal": "S1", "label": "S1", "role": "cmd", "tag": "A"}]
 
 
 def test_signal_tags_are_inside_the_drawing_scope(api):
     """De er en del af config_tags, og dermed af tags_for_drawing, som scope.visible_tags bruger — ingen udvidet adgang."""
-    assert put(api, dec_bin()).status_code == 200
+    assert put(api, dec_bin(fault="Lys")).status_code == 200
     from app.services.symbols import signal_tags
-    cfg = dec_bin()
-    assert set(signal_tags(cfg)) <= api.app.state.symbol_service.tags_for_drawing(api.did)
+    cfg = dec_bin(fault="Lys")
+    tags = {t["tag"] for t in signal_tags(cfg)}
+    assert tags >= {"Bit0", "Bit0_fb", "Lys"}
+    assert tags <= api.app.state.symbol_service.tags_for_drawing(api.did)
 
 
 def test_flicker_animation_on_flame(api):

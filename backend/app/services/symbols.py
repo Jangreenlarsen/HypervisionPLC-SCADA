@@ -763,14 +763,24 @@ def state_look_bindings(drawing_id: str, element: str, cfg: dict[str, Any], type
     return out
 
 
-def signal_tags(cfg: dict[str, Any]) -> list[str]:
-    """De PLC-tags symbolets signaler skriver til (`tag`) og læser tilbagemelding fra (`fb`), uden dubletter og uden interne
-    værdier (`sym:`, `flow:` …). Del af `config_tags`, så de allerede er inden for tegningens adgang (scope.visible_tags)."""
-    out: list[str] = []
+def signal_tags(cfg: dict[str, Any]) -> list[dict[str, str]]:
+    """De PLC-tags symbolets opsætning bruger, med rollen: `cmd` (signalets `tag`, kommandoen), `fb` (tilbagemeldingen) og `fault`
+    (fejltilbagemeldingen). `signal` er signalets id (tomt for fejl), `label` den tekst boksen viser som overskrift. Uden dubletter (første
+    rolle vinder) og uden interne værdier (`sym:`, `flow:` …). Alle indgår i `config_tags`, dermed i tegningens adgang (scope.visible_tags)."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(signal: str, label: str, role: str, name: Any) -> None:
+        if (isinstance(name, str) and name and not name.startswith("@") and name not in seen
+                and not name.startswith(("sym:", "path:", "flow:", "flowp:", "flowlvl:"))):
+            seen.add(name)
+            out.append({"signal": signal, "label": label, "role": role, "tag": name})
+
     for s in cfg.get("signals", []):
-        for name in (s.get("tag"), s.get("fb")):
-            if isinstance(name, str) and name and not name.startswith("@") and not name.startswith(("sym:", "path:", "flow:", "flowp:", "flowlvl:")) and name not in out:
-                out.append(name)
+        sid = str(s.get("id") or "")
+        add(sid, sid, "cmd", s.get("tag"))
+        add(sid, sid, "fb", s.get("fb"))
+    add("", "", "fault", cfg.get("fault"))
     return out
 
 

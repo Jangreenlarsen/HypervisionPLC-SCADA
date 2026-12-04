@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.44.3 build 0508] — 2026-12-04 — fix: hover-boksen tilpasser sig indholdet og viser tagsenes roller
+
+Boksen måles efter render (`getBoundingClientRect`+ceil, ResizeObserver) og får sin naturlige højde (max-bredde 360 px); max-størrelse kun når den ellers ikke kan være i vinduet. Indhold efter symbolets opsætning: *Symbol: <navn>*, *Symbol status: …*, pr. signal *PLC tag kommando*, *PLC tag kommando tilbagemelding*, *PLC tag fejl tilbagemelding* (værdi, kvalitet/alder), øvrige tags sidst, uden dubletter. `symbol_view.signal_tags` er nu `[{signal, label, role, tag}]` (scope uændret). `backend/app/services/{symbols,drawings}.py`, `frontend/src/lib/{HoverInfo.svelte,hoverInfo.ts,symbolUi.ts}`, `pages/Overview.svelte`, `manual/02-drift.md`, tests.
+
 ## [6.44.2 build 0507] — 2026-12-04 — Arkitekturtest, API-laget uden direkte DB-kald, delte testvektorer (QA-5)
 
 `backend/tests/test_architecture.py` (stdlib `ast`) håndhæver lagrækkefølgen, udgående HTTP kun i `app/plc/` (allowlist med begrundelse: llm, notifier, github_releases, llm_catalog, backup_targets, tool, manager-typen), `subprocess` kun i en allowlist, og API uden DB (udløbsdateret allowlist, kan kun skrumpe; resten flyttes i QA-6). Flyttet til servicelaget: opgraderinger efter gendannelse (`services/migrations/post_restore.py`), symbolernes migrationsrapport, `DrawingService.require()`/`flow_inputs()`. Delte testvektorer `shared/testvectors/rules.json` (udtryk, alarm-rationalisering, svartid) læses af pytest og vitest. `ARCHITECTURE.md` nævner testen. Filer: `backend/app/api/{backup,flow,symbol_groups,symbols}.py`, `backend/app/services/{drawings,symbols}.py`, `backend/app/services/migrations/post_restore.py`, tests, `frontend/src/lib/sharedVectors.test.ts`, `shared/testvectors/`.

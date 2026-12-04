@@ -42,7 +42,7 @@ describe('buildHoverInfo — indhold', () => {
     const c = buildHoverInfo(input({
       bindings: [bind('pumpe', 'temp')], tags: { temp: meta({ unit: '°C', decimals: 1, description: 'Fremløb' }) }, values: { temp: live(21.456, 'good', 3) },
     }));
-    expect(c.tags).toEqual([{ name: 'temp', description: 'Fremløb', value: '21.5 °C', quality: 'good', qualityText: 'frisk', age: 'for 3 s siden' }]);
+    expect(c.tags).toEqual([{ name: 'temp', description: 'Fremløb', value: '21.5 °C', quality: 'good', qualityText: 'frisk', age: 'for 3 s siden', label: 'PLC tag', group: '' }]);
     expect(c.plcs).toEqual([{ key: 'plc1', name: 'Varme', stateText: 'ok', ok: true }]);
   });
 
@@ -154,17 +154,40 @@ describe('buildHoverInfo — symboler med symbolbetjening (NY-14 rettelse)', () 
     expect(c.plcs.map((p) => p.key)).toEqual(['plc1', 'plc2']);
     expect(c.alarms.length).toBe(1);
   });
-  it('symbolets signal-tags vises som PLC-tags med beskrivelse, værdi, enhed og kvalitet — uden dubletter', () => {
-    const s = sym({ ...vippe, signal_tags: ['kontakt', 'kontakt_fb'] });
+  const st = (signal: string, role: 'cmd' | 'fb' | 'fault', tag: string) => ({ signal, label: signal || 'Fejl', role, tag });
+
+  it('ét signal: kommando og tilbagemelding med rollen som etiket, værdi/enhed/kvalitet, ingen gruppeoverskrift', () => {
+    const s = sym({ ...vippe, signal_tags: [st('S1', 'cmd', 'kontakt'), st('S1', 'fb', 'kontakt_fb')] });
     const c = buildHoverInfo(vippeInput({
-      symbol: s, bindings: [bind('vippe_spor', 'kontakt_fb', 'fill', { symbol: 'vippe' }), bind('vippe_spor', PSEUDO, 'fill', { symbol: 'vippe' })],
-      tags: { kontakt: meta({ description: 'Auto/manuel' }), kontakt_fb: meta({ unit: 'bar' }) },
+      symbol: s, tags: { kontakt: meta({ description: 'Auto/manuel' }), kontakt_fb: meta({ unit: 'bar' }) },
       values: { kontakt: live(1), kontakt_fb: live(2, 'comm_error', 40) },
     }));
-    expect(c.tags.map((t) => t.name)).toEqual(['kontakt_fb', 'kontakt']);
-    expect(c.tags[1]).toMatchObject({ description: 'Auto/manuel', value: '1', qualityText: 'frisk' });
-    expect(c.tags[0]).toMatchObject({ value: '2 bar', qualityText: 'kommunikationsfejl', age: 'for 40 s siden' });
+    expect(c.tags.map((t) => [t.label, t.name, t.group])).toEqual([
+      ['PLC tag kommando', 'kontakt', ''], ['PLC tag kommando tilbagemelding', 'kontakt_fb', ''],
+    ]);
+    expect(c.tags[0]).toMatchObject({ description: 'Auto/manuel', value: '1', qualityText: 'frisk' });
+    expect(c.tags[1]).toMatchObject({ value: '2 bar', qualityText: 'kommunikationsfejl', age: 'for 40 s siden' });
     expect(c.plcs.map((p) => p.key)).toEqual(['plc1']);
+  });
+  it('flere signaler grupperes pr. signal; fejltilbagemeldingen har sin egen etiket og gruppe', () => {
+    const s = sym({ ...vippe, signal_tags: [st('S1', 'cmd', 'a'), st('S1', 'fb', 'a_fb'), st('S2', 'cmd', 'b'), st('', 'fault', 'fejl')] });
+    const c = buildHoverInfo(vippeInput({ symbol: s }));
+    expect(c.tags.map((t) => [t.group, t.label, t.name])).toEqual([
+      ['S1', 'PLC tag kommando', 'a'], ['S1', 'PLC tag kommando tilbagemelding', 'a_fb'], ['S2', 'PLC tag kommando', 'b'],
+      ['Fejl', 'PLC tag fejl tilbagemelding', 'fejl'],
+    ]);
+  });
+  it('tags uden for opsætningen står sidst under "Øvrige tags", uden dubletter af signalerne; interne og tomme tags udelades', () => {
+    const s = sym({ ...vippe, signal_tags: [st('S1', 'cmd', 'a'), st('S1', 'fb', 'a'), st('S1', 'cmd', ''), st('S1', 'fb', 'sym:tegn:vippe:state')] });
+    const c = buildHoverInfo(vippeInput({
+      symbol: s, bindings: [bind('vippe_spor', 'a', 'fill', { symbol: 'vippe' }), bind('vippe_spor', 'temp', 'text', { symbol: 'vippe' }), bind('vippe_spor', PSEUDO, 'fill', { symbol: 'vippe' })],
+    }));
+    expect(c.tags.map((t) => [t.group, t.name])).toEqual([['', 'a'], ['Øvrige tags', 'temp']]);
+    expect(c.moreTags).toBe(0);
+  });
+  it('uden signal-opsætning: alle tags er bare "PLC tag" uden gruppe', () => {
+    const c = buildHoverInfo(input({ bindings: [bind('pumpe', 'temp')], tags: { temp: meta() } }));
+    expect(c.tags.map((t) => [t.label, t.group])).toEqual([['PLC tag', '']]);
   });
   it('del af symbolet løses op til symbolet', () => {
     const chain = [{ id: 'vippe_spor', name: '' }, { id: 'vippe', name: 'Auto / manuel' }];
