@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.0 build 0518] — 2026-12-04 — Test: SSE-fallback-testen tåler at mock-PLC'en lukker strømmen igen
+
+`test_runtime_falls_back_to_polling_while_sse_is_down_then_resumes_sse` fejlede i Release-kørslen for v6.51.0: mock-PLC'en lukkede SSE-strømmen igen, før værdien 200 kom, så den blev leveret af pollingen. Tjekket for et SSE-event gælder nu kun, mens strømmen holder; ellers kræves, at SSE prøver igen. `backend/tests/test_qa3_sse_drop.py`.
+
 ## [6.51.0 build 0517] — 2026-12-04 — Natvisning, kiosk i UI og smal visning (NY-10)
 
 Natvisning: `data-theme="night"` med dæmpede tokens (ISA-101; farve kun til alarmer/afvigelser; målt kontrast 5,0–12,7:1, testet i `theme.test.ts` direkte fra app.css). Valg Dag/Nat/Auto (22–06)/Auto (system) pr. bruger i browseren (`lib/theme.ts`, `theme.svelte.ts`, `ThemeChoice.svelte`; lagring der kaster → dag + besked), i brugermenuen og som knap i panelet; `?theme=`/`?dark=`. Tegningen filtreres aldrig selv: standard er en dæmpet lys flade (`brightness(.62)` på `.canvas`), mørk flade som valg. TrendChart med nat-palet. Kiosk (panel-rollen, `lib/kiosk.ts`): `?kiosk=1` (huskes) viser kun tegning, Log ud, alarmklokke, version og AGPL-link; ingen markering/kontekstmenu; Wake Lock (fail-soft). Panelet viser nu også version og alarmklokke. Smal visning: 23 sider ved 500 px uden vandret sidescroll; driftskærmens tekst dækker ikke tegningen. Manual 01/02, e2e (natvisningstrin). BUGS: dagpalettens AA registreret.
