@@ -17,5 +17,6 @@ export default defineConfig({
   },
   // Komponenttests (jsdom) skal bruge Svelte-browserudgaven, ikke serverudgaven
   resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
-  test: { environment: 'jsdom' },
+  // e2e/ er Playwright-røgtests under `node --test` (npm run e2e), ikke vitest
+  test: { environment: 'jsdom', exclude: ['**/node_modules/**', 'e2e/**'] },
 });

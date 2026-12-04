@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.40.0 build 0500] — 2026-12-04 — CI: vitest springer e2e/ over; OTA-testen tillader at den nye version migrerer skemaet
+
+vitest forsøgte at køre `e2e/smoke.test.mjs` (node:test) — `e2e/**` er nu undtaget. OTA-testen sammenlignede fra trin 4 med den gamle versions schema_version (23), men den nye version migrerer lovligt til 24; skemaet aflæses igen efter trin 3. `frontend/vite.config.ts`, `.github/ci/ota-test.sh`.
+
 ## [6.40.0 build 0499] — 2026-12-04 — Bølge 6e: ydelse i hot paths, indekser og søgekolonne, testhuller (PERF-3, PERF-4, QA-3)
 
 - **PERF-3**: symbol-runtimen tjekker en versionstæller (`Database.symbol_gen`, talt op via trace for drawings/drawing_versions/symbol_config, ved tilbagerulning og eksplicit for meta symbolflow/symbolports) i stedet for en SQL-signatur hver runde (0,34 → 0,001 ms). Flow-jobs grupperes i én gennemgang (2,6 → 1,2 ms). Live-WS beregner PLC-status én gang for alle forbindelser (højst hver 0,5 s eller ved ny katalog-generation) og filtrerer pr. bruger (scope og fejltekst, SIK-7 uændret). `_names_in` med bisect (664 → 1,8 ms).
