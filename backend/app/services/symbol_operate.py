@@ -29,7 +29,7 @@ from .auth import CurrentUser, verify_password
 from .errors import ServiceError
 from .operate import UNCERTAIN_STATUS, OperateService
 from .symbol_runtime import SymbolRuntime
-from .symbols import needs_pin, write_plan
+from .symbols import needs_pin, positions_between, write_plan
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +39,7 @@ SYMBOL_TRIES = 10      # forkerte koder for symbolet i alt (alle brugere), før 
 # gennemprøves på ~2 døgn). Nulstilles ved rigtig kode, eller når en tekniker sætter/fjerner koden.
 PIN_LOCK_STEPS = (60.0, 300.0, 900.0, 3600.0)
 PIN_LOCK_S = PIN_LOCK_STEPS[0]
+PIN_MONO_MAX = 256     # højst så mange monotone udløb i hukommelsen, før de udløbne ryddes
 # En sidst valgt position tæller som "den nuværende" for hurtige tryk så længe (mindst) så mange sekunder (BET-2)
 CHOSEN_FRESH_S = 5.0
 
@@ -59,6 +60,8 @@ class SymbolOperateService:
         # Nøglelås pr. symbol: {"sym": {count, level, until}, "users": {navn: {count, level, until}}}. Gemt i databasen
         # (setting pinlock.<tegning>.<element>), så en genstart ikke nulstiller spærringen (G3). PIN tjekkes i en tråd.
         self._pin_guard = threading.Lock()
+        self._mono = time.monotonic        # (kan erstattes i tests)
+        self._pin_mono: dict[tuple[tuple[str, str], str], tuple[float, float]] = {}   # (symbol, bruger|"") → (until, monotont udløb)
         self._background: set[asyncio.Task[Any]] = set()
 
     # ------------------------------------------------------------- fælles tjek
@@ -134,6 +137,8 @@ class SymbolOperateService:
         """Ny eller fjernet kode: spærringer og fejltællere for symbolet gælder ikke længere."""
         with self._pin_guard:
             self.db.set_setting(self._pin_key((drawing_id, element)), None)
+            for k in [k for k in self._pin_mono if k[0] == (drawing_id, element)]:
+                del self._pin_mono[k]
 
     @staticmethod
     def _bump(entry: dict[str, Any], limit: int, now: float) -> float:
@@ -143,19 +148,42 @@ class SymbolOperateService:
             return 0.0
         level = int(entry.get("level", 0))
         lock_s = PIN_LOCK_STEPS[min(level, len(PIN_LOCK_STEPS) - 1)]
-        entry.update(count=0, level=level + 1, until=now + lock_s)
+        entry.update(count=0, level=level + 1, until=now + lock_s, lock_s=lock_s)
         return lock_s
+
+    def _lock_left(self, key: tuple[str, str], who: str, entry: dict[str, Any]) -> float:
+        """Resterende spærretid i sekunder (≤ 0 = ikke spærret). Målt på det monotone ur i processen, så et ur der stilles,
+        hverken forkorter eller forlænger spærringen. Udløbet gemmes i databasen som vægur (`until`) og bruges kun, når
+        processen første gang ser spærringen (efter en genstart): resten er højst den gemte spærretid (`lock_s`), så et
+        ur, der er stillet tilbage, ikke kan give en spærring på timer eller dage."""
+        until = float(entry.get("until", 0))
+        if until <= 0:
+            return 0.0
+        mono = self._mono()
+        if len(self._pin_mono) > PIN_MONO_MAX:
+            # Ryd udløbne poster — kun dem, hvor BÅDE vægurets udløb og det monotone er passeret: en post slettet for tidligt
+            # genberegnes fra vægurets rest, og et ur stillet tilbage ville så låse igen
+            wall = time.time()
+            for k in [k for k, v in self._pin_mono.items() if v[1] <= mono and v[0] < wall]:
+                del self._pin_mono[k]
+        cached = self._pin_mono.get((key, who))
+        if cached is None or cached[0] != until:
+            left = until - time.time()
+            lock_s = float(entry.get("lock_s", PIN_LOCK_STEPS[-1]))
+            cached = (until, mono + min(left, lock_s, PIN_LOCK_STEPS[-1]))
+            self._pin_mono[(key, who)] = cached
+        return cached[1] - mono
 
     def _check_pin(self, actor: CurrentUser, ip: str, key: tuple[str, str], pin: str | None, label: str) -> None:
         now = time.time()
         with self._pin_guard:
             state = self._pin_state(key)
-        user_until = float(state["users"].get(actor.username, {}).get("until", 0))
-        sym_until = float(state["sym"].get("until", 0))
-        until = max(user_until, sym_until)
-        if until > now:
-            who = "symbolet (for mange forkerte koder i alt)" if sym_until >= user_until else "dig"
-            raise ServiceError(429, f"For mange forkerte koder — betjening er spærret for {who} i {_fmt_wait(until - now)}")
+            user_left = self._lock_left(key, actor.username, state["users"].get(actor.username, {}))
+            sym_left = self._lock_left(key, "", state["sym"])
+        left = max(user_left, sym_left)
+        if left > 0:
+            who = "symbolet (for mange forkerte koder i alt)" if sym_left >= user_left else "dig"
+            raise ServiceError(429, f"For mange forkerte koder — betjening er spærret for {who} i {_fmt_wait(left)}")
         stored = self.db.get_symbol_pin_hash(*key)
         if stored is None:
             raise ServiceError(409, f"{label} er låst, og der er ingen kode — en tekniker skal sætte en kode")
@@ -168,6 +196,9 @@ class SymbolOperateService:
                 user_lock = self._bump(mine, PIN_TRIES, now)
                 sym_lock = self._bump(state["sym"], SYMBOL_TRIES, now)
                 attempts = mine.get("count", 0)
+                for who, entry, lock in ((actor.username, mine, user_lock), ("", state["sym"], sym_lock)):
+                    if lock:   # ny spærring: det monotone udløb sættes straks (vægurets `until` er kun til genstart)
+                        self._pin_mono[(key, who)] = (float(entry["until"]), self._mono() + lock)
                 self.db.set_setting(self._pin_key(key), json.dumps(state))
             lock_s = max(user_lock, sym_lock)
             if lock_s:
@@ -179,6 +210,8 @@ class SymbolOperateService:
             raise ServiceError(403, f"Forkert kode ({attempts} af {PIN_TRIES} forsøg)")
         with self._pin_guard:
             self.db.set_setting(self._pin_key(key), None)   # rigtig kode: alle tællere og niveauer nulstilles
+            for k in [k for k in self._pin_mono if k[0] == key]:
+                del self._pin_mono[k]
         self._record(actor, ip, "symbol.unlock", key, {"position": label})
 
     # ------------------------------------------------------------- betjening
@@ -202,6 +235,8 @@ class SymbolOperateService:
         fresh = ch is not None and chosen is not None and (
             (st is not None and st.state == "pending")
             or time.time() - float(ch["chosen_at"]) < max(float(cfg.get("validate_s", 5)), CHOSEN_FRESH_S))
+        # Har PLC'en selv forladt både udgangspositionen og valget (X → Y), er valget ikke længere "den nuværende"
+        fresh = fresh and self.runtime.chosen_is_current(key, st.remote if st else None)
         if expected == shown or (fresh and expected == chosen):
             return
         detail["actual"] = labels[shown] if shown is not None else None
@@ -211,6 +246,17 @@ class SymbolOperateService:
                     key[0], key[1], labels[position], seen_txt, now_txt, actor.username)
         raise ServiceError(409, f"Positionen er ændret til {now_txt}, siden du åbnede dialogen (du så {seen_txt}) "
                                 "— tjek og prøv igen. Intet er skrevet")
+
+    def _between(self, cfg: dict[str, Any], key: tuple[str, str], remote: int | None, position: int) -> set[int]:
+        """Positioner PLC'en må passere på vejen til `position` (fra `remote`). Ved hurtige tryk, før det forrige valg er nået,
+        regnes også det forrige valgs vej og selve valget med."""
+        out = positions_between(cfg, remote, position)
+        prev, rec = self.runtime.chosen.get(key), self.runtime.chosen_from.get(key)
+        if (prev is not None and rec is not None and rec["between"] is not None and not rec["reached"]
+                and rec["at"] == prev["chosen_at"] and prev["chosen"] is not None
+                and time.time() - float(prev["chosen_at"]) < max(float(cfg.get("validate_s", 5)), CHOSEN_FRESH_S)):
+            out |= set(rec["between"]) | {int(prev["chosen"])}
+        return out
 
     async def operate_position(self, actor: CurrentUser, ip: str, drawing_id: str, element: str, position: int,
                                pin: str | None = None, expected: int | None = None) -> dict[str, Any]:
@@ -313,7 +359,8 @@ class SymbolOperateService:
             detail["writes"] = done
             # Udfaldet registreres FØR runtimens tilstand opdateres: fejler det, er skrivningerne stadig korrekt sporet
             self._record(actor, ip, "symbol.operate", key, detail, attempt=attempt)
-            self.runtime.set_chosen(key, position, actor.username)
+            self.runtime.set_chosen(key, position, actor.username,
+                                    between=self._between(cfg, key, st.remote if st else None, position))
             self.runtime.evaluate(flow=False)     # (flowet beregnes af runtimens løkke, i en tråd)
         log.info("Symbol %s#%s: %s valgt af %s (%d skrivning(er))", drawing_id, element, labels[position],
                  actor.username, len(done))

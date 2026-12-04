@@ -56,25 +56,9 @@ async def restore(request: Request, user: CurrentUser = Depends(require("admin")
         request.app.state.audit_service.record(user.username, client_ip(request),
                                                "backup.restore", "", {}, "error", exc.message[:500])
         raise
-    # En ældre backup kan have den gamle symbolmodel (før v5.1.0): konvertér den gendannede tegningsopsætning med det samme
-    from ..services.migrations import v51_symbols
-    try:
-        report = await asyncio.to_thread(v51_symbols.migrate, request.app.state.symbol_service.db, request.app.state.symbol_service,
-                                         request.app.state.backup_service, True)
-        if report:
-            result = {**result, "symbol_migration": {"converted": len(report["converted"]), "manual": len(report["manual"])}}
-    except Exception as exc:     # gendannelsen ER gennemført — opgraderingen af symbolerne prøves igen ved næste opstart
-        log.exception("Opgradering v5.1.0 efter gendannelse fejlede")
-        request.app.state.symbol_service.db.set_meta(v51_symbols.DONE_KEY, None)
-        result = {**result, "symbol_migration": {"error": str(exc)[:200]}}
-    try:     # signalvejene er fjernet (v6.0.0-b0395): symboler i backuppen, der læste en vejs eller et symbols signal, står i rapporten
-        from ..services.migrations import remove_paths
-        rep = await asyncio.to_thread(remove_paths.migrate, request.app.state.symbol_service.db, None, True)
-        if rep:
-            result = {**result, "signal_path_removal": {"setups": rep["setups"], "readers": len(rep["readers"])}}
-    except Exception as exc:     # gendannelsen ER gennemført: fejlen vises
-        log.exception("Oprydning efter signalvejene ved gendannelse fejlede")
-        result = {**result, "signal_path_removal": {"error": str(exc)[:200]}}
+    # Opgraderinger af den gendannede database (symbolmodel v5.1.0, signalveje v6.0.0) ligger i servicelaget
+    from ..services.migrations import post_restore
+    result = await asyncio.to_thread(post_restore.run, request.app.state.symbol_service, request.app.state.backup_service, result)
     audit(request, "backup.restore", "", result)
     return result
 

@@ -1,0 +1,52 @@
+{
+  "_about": "Regler, der findes i både backend (Python) og frontend (TypeScript). Begge sider læser denne fil: backend/tests/test_shared_vectors.py og frontend/src/lib/sharedVectors.test.ts. Ændres en regel, ændres den begge steder og her (QA-5).",
+  "expression": {
+    "_about": "backend/app/services/expression.py (evaluate/validate_expression) og frontend/src/lib/expression.ts (evalExpression/expressionError). expect null = ugyldigt resultat (fx division med 0).",
+    "eval": [
+      {"src": "x / 10", "x": 128, "expect": 12.8},
+      {"src": "x", "x": 7, "expect": 7},
+      {"src": "-x", "x": 7, "expect": -7},
+      {"src": "x * 2 + 1", "x": 3, "expect": 7},
+      {"src": "(x + 1) * 2", "x": 3, "expect": 8},
+      {"src": "2,5 * x", "x": 4, "expect": 10},
+      {"src": "VÆRDI * 2", "x": 4, "expect": 8},
+      {"src": "parameter - 1", "x": 4, "expect": 3},
+      {"src": "x % 3", "x": 7, "expect": 1},
+      {"src": "x % 3", "x": -7, "expect": -1},
+      {"src": "x % 0", "x": 7, "expect": null},
+      {"src": "x / 0", "x": 7, "expect": null},
+      {"src": "abs(x)", "x": -3.5, "expect": 3.5},
+      {"src": "round(x)", "x": 2.5, "expect": 3},
+      {"src": "round(x)", "x": -2.5, "expect": -3},
+      {"src": "round(x)", "x": 2.4, "expect": 2},
+      {"src": "floor(x)", "x": -1.5, "expect": -2},
+      {"src": "ceil(x)", "x": 1.2, "expect": 2},
+      {"src": "sqrt(x)", "x": 9, "expect": 3},
+      {"src": "sqrt(x)", "x": -1, "expect": null},
+      {"src": "min(x; 5)", "x": 8, "expect": 5},
+      {"src": "max(x; 5; 9)", "x": 8, "expect": 9}
+    ],
+    "invalid": ["x +", "foo(x)", "x $ 2", "min(x)", "(x", "x x", "round()", "x / (", "1 2"],
+    "too_long": 81
+  },
+  "rationale_text": {
+    "_about": "Konsekvens/handling for en alarm: trimmet, gentagne mellemrum kollapset, tom = ingen (null), højst 200 tegn (kodepunkter). services/tags.py::rationale_text og frontend tagAlarm.ts::rationale.",
+    "cases": [
+      {"input": "Pumpen tørløber", "expect": "Pumpen tørløber"},
+      {"input": "  Luk  ventilen   nu ", "expect": "Luk ventilen nu"},
+      {"input": "", "expect": null},
+      {"input": "   ", "expect": null},
+      {"input": "æøå ÆØÅ", "expect": "æøå ÆØÅ"},
+      {"repeat": "a", "count": 200, "expect_same": true},
+      {"repeat": "a", "count": 201, "expect": "error"},
+      {"repeat": "æ", "count": 200, "expect_same": true},
+      {"repeat": "😀", "count": 200, "expect_same": true},
+      {"repeat": "😀", "count": 201, "expect": "error"}
+    ]
+  },
+  "rationale_minutes": {
+    "_about": "Svartid i hele minutter 0..1440 (0 er gyldigt). services/tags.py::rationale_minutes og frontend tagAlarm.ts::rationale (responseMin som tekst).",
+    "valid": [0, 1, 15, 60, 1440],
+    "invalid": [-1, 1441, 1.5, 100000]
+  }
+}

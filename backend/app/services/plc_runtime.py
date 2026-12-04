@@ -23,7 +23,7 @@ import collections
 import logging
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Callable
 
 from ..plc.client import PlcClient, coerce_register, ext_base
 from ..plc.errors import PlcApiError, PlcAuthError, PlcError, PlcForbidden, PlcRateLimited, PlcUnreachable
@@ -67,6 +67,13 @@ COOL_MAX_S = 20.0
 EXT_STALE_MIN_S = 10.0
 EXT_STALE_INTERVALS = 5
 
+# PLC-genstart uden kommunikationsfejl opdages af PLC'ens `uptime_ms` (GET /api/status): den skal vokse som uret. Falder den
+# mere end tolerancen under det forventede, er PLC'en genstartet (også en kort genstart, som ingen læsning nåede at fejle på).
+STATUS_INTERVAL_S = 10.0
+UPTIME_TOLERANCE_MS = 1500
+STALE_PREFIX = "Forældet:"   # fejlteksten på en forældet ekstern værdi (kendes igen i `_publish`)
+UPTIME_WRAP_MS = 2**32      # millis() på 32 bit løber rundt efter ca. 49,7 døgn — det er ikke en genstart
+
 
 @dataclass
 class RuntimeStatus:
@@ -98,6 +105,8 @@ class PlcRuntime:
         rate_limit_grace_s: float = RATE_LIMIT_GRACE_S,
         ext_stale_s: float | None = None,
         sse_listener: SseListener | None = None,
+        status_interval_s: float = STATUS_INTERVAL_S,
+        on_restart: Callable[[float], None] | None = None,
     ):
         self.key = key
         self.client = client
@@ -113,6 +122,15 @@ class PlcRuntime:
         # (tid, kald i alt) pr. cyklus — så en afvisning kan logges med hvor mange kald vi faktisk sendte
         self._req_samples: collections.deque[tuple[float, int]] = collections.deque(maxlen=400)
         self.status = RuntimeStatus()
+        self.status_interval_s = status_interval_s
+        self.on_restart = on_restart
+        self.uptime_ms: int | None = None       # PLC'ens seneste driftstid
+        self.restarts = 0                       # genstarter af PLC'en set siden denne runtime startede
+        self.last_restart: float = 0.0          # vægur for den seneste (epoch)
+        self.last_boot: float = 0.0             # anslået opstartstidspunkt (monotont ur) efter den seneste genstart
+        self._uptime_seen: tuple[int, float] | None = None   # (uptime_ms, monotonic ved svaret) ved forrige aflæsning
+        self._status_next = 0.0
+        self._status_api = True                 # False: PLC'en har ikke /api/status (ældre firmware)
         self._tags: list[RuntimeTag] = []
         self._names_idx: dict[tuple, tuple[list[int], list[tuple[int, int, str]], int]] = {}   # se _names_index
         self._names_idx_src: list[RuntimeTag] | None = None
@@ -132,6 +150,14 @@ class PlcRuntime:
         self._multi_ext: set[tuple[tuple, int]] = set()
         # Hvornår PLC'en sidst havde et nyt svar for en ekstern adresse (monotonic, korrigeret med PLC'ens `age_ms`) (DAT-6)
         self._ext_at: dict[tuple[tuple, int], float] = {}
+        # Forældede eksterne områder (stigende age_ms, PLC'en svarer stadig ok): tags vises som kommunikationsfejl (`_ext_value`),
+        # og området står i `_partial`, så alarmen `plc:<nøgle>:partial` rejses. `_ext_epoch`: hvornår PLC'en sidst kom tilbage
+        # eller blev genstartet — først `ext_stale_s` derefter regnes en slave som død i alarmen (en genstartet PLC skal have tid
+        # til at læse slaverne igen; ingen støj ved genstart). `_stale_whats`: poster i `_partial`, som staleness har rejst.
+        self._ext_epoch = float("-inf")
+        self._stale_whats: set[str] = set()
+        self._last_stale: list[tuple[tuple, int, str]] = []
+        self._stale_before: set[str] = set()
         # Sekvens pr. adresse for SSE-værdier: et poll-svar, der var undervejs, mens SSE leverede en nyere værdi, må ikke
         # overskrive den (DAT-5, fund P-08 — ellers flimrer et DI ON-OFF-ON med falske alarmer)
         self._sse_seq = 0
@@ -373,11 +399,17 @@ class PlcRuntime:
             await self._poll_ext(failures, attempts)
         if failures and len(failures) >= attempts[0]:
             raise failures[0].exc   # intet virkede: hele PLC'en er tabt (som før)
+        if self.status.state == "error":
+            self._ext_epoch = time.monotonic()   # PLC'en er kommet tilbage: slaverne får tid til at svare igen
         failed = {n for f in failures for n in f.names}
         self._publish(logic, globals_, skip=failed)
         for f in failures:   # kun de tags, det fejlede kald dækker, mister forbindelsen — resten viser friske værdier
             self.cache.mark_comm_error(f.names, f.exc.message)
         self.status.partial = [{"what": w, **p} for w, p in self._partial.items()]
+        if await self._poll_uptime():   # (efter publicering: et ekstra kald må aldrig forsinke værdierne eller fejlmarkeringen)
+            # genstart opdaget i denne cyklus: nådefristen gælder fra nu — et nyt forældet område når ikke ind før den
+            self._publish_stale(self._last_stale, rerun=True)
+            self.status.partial = [{"what": w, **p} for w, p in self._partial.items()]
         self.status.state = "ok"
         self.status.message = ""
         if failures:
@@ -388,6 +420,59 @@ class PlcRuntime:
         self.status.last_ok = time.time()
         self.status.cycles += 1
         self._req_samples.append((time.monotonic(), self._requests_sent()))
+
+    async def _poll_uptime(self) -> bool:
+        """Aflæs PLC'ens driftstid hvert `status_interval_s` og opdag en genstart. Et mislykket kald er ikke en fejl i
+        cyklussen (ingen kommunikationsfejl, intet i `_partial`) — det er kun et supplement."""
+        now = time.monotonic()
+        if not self._status_api or now < self._status_next:
+            return False
+        self._status_next = now + self.status_interval_s
+        sent = time.monotonic()
+        try:
+            up = await self.client.uptime_ms()
+        except PlcApiError as exc:
+            if exc.status in (404, 405):
+                self._status_api = False
+                log.info("PLC %s har ikke /api/status — genstart opdages kun via kommunikationsfejl", self.key)
+            return False
+        except PlcError:
+            return False   # tabt forbindelse m.m. fanges af de egentlige læsninger
+        except Exception:   # noqa: BLE001 — et supplement må aldrig vælte cyklussen
+            log.debug("PLC %s: uptime kunne ikke aflæses", self.key, exc_info=True)
+            return False
+        if up is None:
+            return False
+        return self.note_uptime(up, sent, time.monotonic())
+
+    def note_uptime(self, up: int, sent: float, received: float | None = None) -> bool:
+        """Registrér en aflæsning (`sent` = lige før kaldet, `received` = svaret, begge monotone); → True, hvis den viser en
+        genstart siden forrige aflæsning. PLC'en aflæste sit ur et sted mellem afsendelse og svar, så det mindst forløbne
+        er forrige svar → dette kalds afsendelse: en langsom svartid giver aldrig en falsk genstart."""
+        received = sent if received is None else received
+        prev = self._uptime_seen
+        self.uptime_ms = up
+        self._uptime_seen = (up, received)
+        if prev is None:
+            return False
+        expected = prev[0] + max(0.0, sent - prev[1]) * 1000.0
+        if up + UPTIME_TOLERANCE_MS >= expected:
+            return False
+        if expected >= UPTIME_WRAP_MS - UPTIME_TOLERANCE_MS and abs(up - (expected - UPTIME_WRAP_MS)) <= UPTIME_TOLERANCE_MS:
+            return False   # 32-bit-tæller, der løb rundt
+        self.restarts += 1
+        self.last_restart = time.time()
+        # anslået opstartstidspunkt på det MONOTONE ur (ugeprogrammet ser bort fra det, der er set efter; et ur, der springer, må
+        # ikke flytte det)
+        self.last_boot = received - up / 1000.0
+        self._ext_epoch = received
+        log.warning("PLC %s: genstart opdaget (driftstid %.0f s, forventet mindst %.0f s)", self.key, up / 1000.0, expected / 1000.0)
+        if self.on_restart is not None:
+            try:
+                self.on_restart(self.last_boot)
+            except Exception:   # noqa: BLE001
+                log.exception("PLC %s: genstart-callback fejlede", self.key)
+        return True
 
     def _names_index(self) -> dict[tuple, tuple[list[int], list[tuple[int, int, str]], int]]:
         """Tags med en adresse, sorteret efter adresse pr. register-type (`("reg", kind)`) og pr. ekstern gruppe (`("ext", gruppe)`):
@@ -488,7 +573,7 @@ class PlcRuntime:
                 except PlcApiError as exc:
                     return exc   # PLC'en svarede med en fejl for netop dette område: markeres nedenfor
             names = self._names_in(rng.kind, rng.start, rng.start + rng.count - 1, group=rng.group)
-            what = f"ekstern {':'.join(str(x) for x in rng.group[:4] if x is not None)} {rng.start}–{rng.start + rng.count - 1}"
+            what = _ext_what(rng)
             mark = self._sse_seq
             items = await self._guarded(what, names, call, failures, attempts)
             if items is None:
@@ -573,12 +658,16 @@ class PlcRuntime:
                  skip: set[str] | frozenset[str] = frozenset()) -> None:
         now = time.time()
         changes: dict[str, LiveValue] = {}
+        stale: list[tuple[tuple, int, str]] = []   # forældede eksterne tags: (gruppe, adresse, tekst)
         for tag in self._tags:
             if tag.name in skip:
                 continue   # kaldet der dækker tagget fejlede: markeres som kommunikationsfejl af kalderen
             src = tag.source
             if src.is_external:
-                changes[tag.name] = self._ext_value(tag, now)
+                value = self._ext_value(tag, now)
+                changes[tag.name] = value
+                if value.quality == "comm_error" and (value.error or "").startswith(STALE_PREFIX):
+                    stale.append((src.ext_group, src.addr, value.error or ""))   # type: ignore[arg-type]
             elif src.is_register:
                 changes[tag.name] = self._register_value(tag, now)
             elif src.kind == "logic":
@@ -588,6 +677,42 @@ class PlcRuntime:
             elif src.kind == "global":
                 changes[tag.name] = _variable_value(tag, now, {"variables": globals_ or [], "compiled": True}, "GLOBAL_VAR")
         self.cache.update(changes)
+        self._last_stale = stale
+        self._publish_stale(stale)
+
+    def _publish_stale(self, stale: list[tuple[tuple, int, str]], rerun: bool = False) -> None:
+        """Forældede eksterne værdier → `_partial` (så `plc:<nøgle>:partial` rejses med samme forsinkelse som andre delvise
+        fejl). En slave, PLC'en bliver ved med at svare *ok* for med stigende `age_ms`, ellers kun synlig i tegningen. Først
+        `ext_stale_s` efter, at PLC'en kom tilbage eller blev genstartet, regnes den som død (ingen støj ved genstart)."""
+        if rerun:   # samme cyklus igen, nu med nådefristen: træk det tilbage, denne cyklus selv rejste
+            for what in self._stale_whats - self._stale_before:
+                if (self._partial.get(what) or {}).get("message", "").startswith(STALE_PREFIX):
+                    del self._partial[what]
+            self._stale_whats = set(self._stale_before)
+        else:
+            self._stale_before = set(self._stale_whats)
+        mono = time.monotonic()
+        grace = mono - self._ext_epoch < self.ext_stale_s     # lige efter en genstart/genoprettet forbindelse
+        found: dict[str, list[Any]] = {}   # område → [antal tags, tekst]
+        for group, addr, message in stale:
+            rng = next((r for r in self._ext_plan if r.group == group and r.start <= addr < r.start + r.count), None)
+            if rng is None:
+                continue
+            what = _ext_what(rng)
+            if grace and what not in self._stale_whats:
+                continue    # nye områder undertrykkes (ingen støj ved genstart) — en allerede stående alarm beholdes (ingen ny ukvitteret)
+            found.setdefault(what, [0, message])[0] += 1
+        for what in self._stale_whats - found.keys():
+            if (self._partial.get(what) or {}).get("message", "").startswith(STALE_PREFIX):
+                del self._partial[what]    # frisk igen
+        for what, (count, message) in found.items():
+            if what not in self._partial:   # en egentlig fejl for området (kaldet fejlede) har forrang
+                self._partial[what] = {"message": message, "tags": count}
+                if what not in self._stale_whats:
+                    log.warning("PLC %s: %s er forældet — %s", self.key, what, message)
+            elif what in self._stale_whats:
+                self._partial[what]["tags"] = count
+        self._stale_whats = set(found)
 
     def _register_value(self, tag: RuntimeTag, now: float, override: dict[int, int] | None = None) -> LiveValue:
         src = tag.source
@@ -623,8 +748,13 @@ class PlcRuntime:
             if age > self.ext_stale_s:
                 # PLC'en har ikke fået et nyt svar fra slaven længe: sidste værdi vises, men ikke som god (DAT-6)
                 return LiveValue(value=value, quality="comm_error", ts=now,
-                                 error=f"Forældet: seneste svar fra {src.device} er {age:.0f} s gammelt")
+                                 error=f"{STALE_PREFIX} seneste svar fra {src.device} er {age:.0f} s gammelt")
         return LiveValue(value=value, quality="good", ts=now)
+
+
+def _ext_what(rng: ExtRange) -> str:
+    """Områdets navn i `_partial` og i fejlteksterne."""
+    return f"ekstern {':'.join(str(x) for x in rng.group[:4] if x is not None)} {rng.start}–{rng.start + rng.count - 1}"
 
 
 def _group_source(group: tuple) -> TagSource:

@@ -130,13 +130,67 @@ jobs:
       - name: Build
         run: npm run build
 
+  # SIK-13: sårbarhedsscanning, SBOM og licenstjek (docs/SIKKERHED_CI.md). Værktøjerne (pip-audit, cyclonedx-bom, cyclonedx-npm; Apache-2.0)
+  # er kun CI: pinnet i .github/security/requirements-tools.txt hhv. her, aldrig i requirements.lock eller package.json.
+  security:
+    name: Sikkerhed (pip-audit, npm audit, SBOM, licenser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Værktøjer (pinnede versioner, eget venv)
+        run: |
+          python -m venv /tmp/tools
+          /tmp/tools/bin/python -m pip install -q --disable-pip-version-check -r .github/security/requirements-tools.txt
+      # Enhver kendt sårbarhed i den låste, hashede runtime fejler — undtagen dem i pip-audit-ignore.txt (med udløbsdato; udløbet = fejl)
+      - name: pip-audit (backend/requirements.lock)
+        run: |
+          ARGS=$(python deploy/pip_audit_ignores.py .github/security/pip-audit-ignore.txt)
+          /tmp/tools/bin/pip-audit -r backend/requirements.lock --require-hashes --disable-pip --strict $ARGS
+      - run: npm ci
+        working-directory: frontend
+      # Høj/kritisk i produktionsafhængigheder fejler; fuld audit (inkl. udviklingsværktøjer) er kun en advarsel
+      - name: npm audit
+        working-directory: frontend
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm audit > /tmp/npm-audit-full.txt 2>&1 || {
+            cat /tmp/npm-audit-full.txt
+            echo "::warning::npm audit (inkl. udviklingsværktøjer) fandt sårbarheder — se loggen; blokerer ikke (kun produktion fejler ved høj/kritisk)"
+          }
+      # Python-SBOM fra et venv med præcis de låste biblioteker (så licenserne kommer med); npm-SBOM af produktionsafhængighederne
+      - name: SBOM (CycloneDX)
+        run: |
+          python -m venv /tmp/rt
+          /tmp/rt/bin/python -m pip install -q --disable-pip-version-check --require-hashes --no-deps -r backend/requirements.lock
+          /tmp/tools/bin/cyclonedx-py environment /tmp/rt/bin/python --of JSON --output-reproducible -o sbom-python.cdx.json
+          (cd frontend && npx --yes --package=@cyclonedx/cyclonedx-npm@7.0.1 cyclonedx-npm --omit dev --output-format JSON \
+            --output-reproducible --output-file ../sbom-npm.cdx.json)
+          ls -l sbom-python.cdx.json sbom-npm.cdx.json
+      - name: Licenstjek (AGPL-kompatible licenser)
+        run: python deploy/check_licenses.py --exceptions .github/security/license-exceptions.txt sbom-python.cdx.json sbom-npm.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: |
+            sbom-python.cdx.json
+            sbom-npm.cdx.json
+          retention-days: 30
+
   # QA-3: røgtest i en rigtig browser (login, Overview, Alarmer, Trends, log ud) mod backend + mock-PLC + bygget frontend.
-  # Informativ (continue-on-error), til den har kørt stabilt i CI; så fjernes linjen, og jobbet bliver en del af kravene.
+  # Krav (grøn i CI fra v6.44.0; continue-on-error fjernet i v6.44.1).
   e2e:
     name: E2E-røgtest (Playwright)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

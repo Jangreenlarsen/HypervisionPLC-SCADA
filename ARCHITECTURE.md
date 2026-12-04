@@ -43,6 +43,8 @@ Baggrund og begrundelser: [docs/RESEARCH_OG_DESIGN.md](docs/RESEARCH_OG_DESIGN.m
 └──────────────────────┘
 ```
 
+**Håndhævet af `backend/tests/test_architecture.py` (QA-5):** lagrækkefølgen (api → services → storage/plc/llm, intet baglæns), udgående HTTP kun i `app/plc/` (plus en begrundet allowlist), `subprocess` kun i en begrundet allowlist, og API-laget uden direkte DB-kald (en udløbsdateret allowlist, der kun kan skrumpe). Regler, der findes i både backend og frontend, testes mod de samme vektorer i `shared/testvectors/`.
+
 ---
 
 ## Lag-beskrivelse

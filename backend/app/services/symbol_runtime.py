@@ -18,6 +18,7 @@ import asyncio
 import logging
 import math
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -128,6 +129,8 @@ class SymbolRuntime:
         self.tick_s = tick_s
         self.symbols: dict[tuple[str, str], dict[str, Any]] = {}     # (tegning, element) → config (aktive)
         self.chosen: dict[tuple[str, str], dict[str, Any]] = {}      # → {"chosen", "chosen_at", "chosen_by"}
+        # → {"at": chosen_at, "between": positioner på vejen, "reached": PLC'en har været i den valgte position}
+        self.chosen_from: dict[tuple[str, str], dict[str, Any]] = {}
         self.states: dict[tuple[str, str], SymbolState] = {}
         self.names: dict[tuple[str, str], str] = {}
         self._signature: int | None = None   # Database.symbol_gen ved sidste indlæsning
@@ -202,6 +205,10 @@ class SymbolRuntime:
             if ch is None and cfg.get("display") == "local" and remote is not None:
                 # Første gang: start med det PLC'en viser (ikke en afvigelse fra en position ingen har valgt)
                 ch = self.set_chosen(key, remote, "start", now - float(cfg.get("validate_s", 5)))
+            if ch is not None and not comm and remote is not None and remote == ch["chosen"]:
+                rec = self.chosen_from.get(key)
+                if rec is not None and rec["at"] == ch["chosen_at"]:
+                    rec["reached"] = True    # PLC'en har bekræftet valget: går den videre bagefter, er det dens egen flytning
             st = compute_state(cfg, remote, comm, ch["chosen"] if ch else None, ch["chosen_at"] if ch else 0.0, now)
             st.read_tags = read
             self.states[key] = st
@@ -221,13 +228,38 @@ class SymbolRuntime:
             except Exception:
                 log.exception("Fejl i flowberegningen")
 
-    def set_chosen(self, key: tuple[str, str], position: int | None, by: str, at: float | None = None) -> dict[str, Any]:
-        """Sidst valgte position (betjening, accept, start) — gemmes så den overlever genstart."""
+    def set_chosen(self, key: tuple[str, str], position: int | None, by: str, at: float | None = None,
+                   between: Iterable[int] | None = None) -> dict[str, Any]:
+        """Sidst valgte position (betjening, accept, start) — gemmes så den overlever genstart.
+        `between`: de positioner PLC'en må passere på vejen til valget (udgangspositionen, valget og mellemkoder; kun i hukommelsen,
+        bundet til `chosen_at`) — kun da godtages en forventet position, mens PLC'en endnu ikke har nået valget (se
+        `chosen_is_current`). `None` (accept, start, genstart): kun selve valget.
+        """
         at = time.time() if at is None else at
         row = {"drawing_id": key[0], "element": key[1], "chosen": position, "chosen_at": at, "chosen_by": by}
         self.db.set_symbol_state(key[0], key[1], position, at, by)
         self.chosen[key] = row
+        self.chosen_from[key] = {"at": at, "between": None if between is None else frozenset(between), "reached": False}
         return row
+
+    def chosen_is_current(self, key: tuple[str, str], remote: int | None) -> bool:
+        """Må det friske valg stadig tælle som "den nuværende" position (en forventet position = valget godtages)?
+        - PLC'en står i valget, eller positionen er ukendt/på vej: ja.
+        - Før PLC'en har nået valget: ja, mens den står i udgangspositionen eller en position på vejen (`between`; et binært
+          symbol skrives bit for bit, så mellemkoderne er andre gyldige positioner). Springer den til en position, der ikke
+          ligger på vejen (afviser valget og går selv et andet sted hen), er valget ikke længere "den nuværende".
+        - Efter at valget er nået (`reached`): kun selve valget — er PLC'en derefter selv gået videre eller tilbage til
+          udgangspositionen, har den flyttet sig, og et match ville gå mod en anden position end den, operatøren så.
+        Ukendt udgangsposition (genstart, accept, start): kun selve valget."""
+        ch = self.chosen.get(key)
+        if ch is None:
+            return False
+        if remote is None or remote == ch["chosen"]:
+            return True
+        rec = self.chosen_from.get(key)
+        if rec is None or rec["at"] != ch["chosen_at"] or rec["reached"]:
+            return False
+        return rec["between"] is not None and remote in rec["between"]
 
     def state(self, drawing_id: str, element: str) -> SymbolState | None:
         return self.states.get((drawing_id, element))

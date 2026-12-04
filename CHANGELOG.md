@@ -4,6 +4,34 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.44.3 build 0508] — 2026-12-04 — fix: hover-boksen tilpasser sig indholdet og viser tagsenes roller
+
+Boksen måles efter render (`getBoundingClientRect`+ceil, ResizeObserver) og får sin naturlige højde (max-bredde 360 px); max-størrelse kun når den ellers ikke kan være i vinduet. Indhold efter symbolets opsætning: *Symbol: <navn>*, *Symbol status: …*, pr. signal *PLC tag kommando*, *PLC tag kommando tilbagemelding*, *PLC tag fejl tilbagemelding* (værdi, kvalitet/alder), øvrige tags sidst, uden dubletter. `symbol_view.signal_tags` er nu `[{signal, label, role, tag}]` (scope uændret). `backend/app/services/{symbols,drawings}.py`, `frontend/src/lib/{HoverInfo.svelte,hoverInfo.ts,symbolUi.ts}`, `pages/Overview.svelte`, `manual/02-drift.md`, tests.
+
+## [6.44.2 build 0507] — 2026-12-04 — Arkitekturtest, API-laget uden direkte DB-kald, delte testvektorer (QA-5)
+
+`backend/tests/test_architecture.py` (stdlib `ast`) håndhæver lagrækkefølgen, udgående HTTP kun i `app/plc/` (allowlist med begrundelse: llm, notifier, github_releases, llm_catalog, backup_targets, tool, manager-typen), `subprocess` kun i en allowlist, og API uden DB (udløbsdateret allowlist, kan kun skrumpe; resten flyttes i QA-6). Flyttet til servicelaget: opgraderinger efter gendannelse (`services/migrations/post_restore.py`), symbolernes migrationsrapport, `DrawingService.require()`/`flow_inputs()`. Delte testvektorer `shared/testvectors/rules.json` (udtryk, alarm-rationalisering, svartid) læses af pytest og vitest. `ARCHITECTURE.md` nævner testen. Filer: `backend/app/api/{backup,flow,symbol_groups,symbols}.py`, `backend/app/services/{drawings,symbols}.py`, `backend/app/services/migrations/post_restore.py`, tests, `frontend/src/lib/sharedVectors.test.ts`, `shared/testvectors/`.
+
+## [6.44.2 build 0506] — 2026-12-04 — fix: hover-info viser symbolets navn, PLC-tags og rigtig betjeningsstatus
+
+Hover-boksen bruger samme regel som klik (første forfader i `symbol_config`), viser *Symbol: <navn>*, symbolets position og *PLC tag: <tag>* for signalernes tags (ny `signal_tags` i `symbol_view` og i `drawings.view`-meta; Overview abonnerer — scope uændret, tagsene er allerede i `tags_for_drawing`). Interne tags (`sym:`, `flow:`, `path:`, `@` …) vises ikke. `backend/app/services/{symbols,drawings}.py`, `frontend/src/lib/{hoverInfo.ts,HoverInfo.svelte,symbolUi.ts}`, `pages/Overview.svelte`, `manual/02-drift.md`, tests.
+
+## [6.44.1 build 0505] — 2026-12-04 — Fejlrettelser: betjening, ugeprogram efter PLC-genstart, forældede eksterne områder, PIN-lås, skrivefejl
+
+- Betjening (BUGS P2): et friskt valg godtages kun mens PLC'en står i udgangspositionen, på vejen (`symbols.positions_between`) eller i valget; når valget er nået, kun selve valget.
+- Ugeprogram (BUGS P2): PLC-genstart opdages via `uptime_ms` (`PlcClient.uptime_ms`, `/api/status` hvert 10. s; monotont ur, svartid kan ikke give falsk genstart); målet genskrives, hvis værdien efter genstarten afviger fra den sidst sete FØR opstarten (monotont boot-anslag) — en bevidst overstyring bevares. `plc_restarts` på Status. Ældre firmware uden `/api/status`: som før.
+- Forældede RS485/expansion-områder kommer i `_partial` → `plc:<key>:partial` (COMM-alarm), med nådefrist efter genstart/genforbindelse og log kun ved nyt område (BUGS P2).
+- PIN-låsen bruger monotont ur i processen, vægur kun som øvre grænse ved start (BUGS P3).
+- Ugeprogrammets tilstand ryddes for programmer, der ikke findes mere (fx efter gendannelse) (BUGS P3).
+- Skrivefejl (BUGS P3): fejl før noget er sendt (login, PoolTimeout, `bindings()`-timeout) meldes 503 *intet sendt* (`PlcUnreachable.not_sent`, intern API); 32-bit via input-register, hvor kun første ord er skrevet, giver `PlcHalfWritten` → 504 *kun delvist skrevet*, audit `uncertain`/`half_written`; en puls går stadig hvileværdi-vejen og ender i stuck-alarmen.
+- CI: e2e-jobbet er nu et krav (`continue-on-error` fjernet).
+
+Reviewer: tre runder (opus/high), godkendt. Filer: `backend/app/plc/{client,errors}.py`, `backend/app/services/{manager,operate,plc_runtime,schedules,symbol_operate,symbol_runtime,symbols,timesync}.py`, `backend/mock_plc/app.py`, tests (`test_plc_restart_detect.py` ny), `.github/workflows/ci.yml`, `BUGS.md`.
+
+## [6.44.0 build 0504] — 2026-12-04 — Sårbarhedsscanning, SBOM og licenstjek i CI (SIK-13)
+
+Nyt CI-job `security`: `pip-audit` mod `requirements.lock` (enhver kendt sårbarhed fejler; begrundede undtagelser med udløbsdato i `.github/security/pip-audit-ignore.txt`, udløbet undtagelse fejler), `npm audit --omit=dev --audit-level=high` (fuld audit kun som advarsel), CycloneDX-SBOM for Python og npm (artefakt, og på GitHub-udgivelsen) og licenstjek mod AGPL-kompatibel allowlist (`deploy/check_licenses.py`, undtagelser i `.github/security/license-exceptions.txt`). Værktøjer kun i CI, pinnet: pip-audit 2.10.1, cyclonedx-bom 8.0.1, @cyclonedx/cyclonedx-npm 7.0.1. Fund: paramiko 3.5.1 PYSEC-2026-2858 undtaget til 2027-01-31 (opgradering registreret). `.github/workflows/{ci,release}.yml`, `.github/security/`, `deploy/{check_licenses,pip_audit_ignores}.py`, `backend/tests/test_security_ci.py`, `docs/SIKKERHED_CI.md`.
+
 ## [6.43.0 build 0503] — 2026-12-04 — Tid: SCADA's adresse set fra PLC'erne kan angives (opfølgning på TID-3)
 
 Valgfrit felt "Adresse til PLC'erne" under System › Konfiguration › Tid (`PUT /api/system/time/scada-address`, kun admin, audit gammel → ny kun ved ændring, bruger i loggen). Tom = udled fra ruten til PLC'en som før. *Brug SCADA som tidsserver* (enkelt og alle) bruger den angivne adresse; forudsætningerne (tilbyd tid, tilladte net, chrony, ur) gælder uændret. Validering som tidsserverne, højst 47 tegn; værtsnavne hvis sidste label er numerisk eller hex (fx `0x7f000001`, `127.1`) afvises — også for tidsserverne — da inet_aton-resolvere læser dem som IP. En ugyldig gemt værdi ignoreres med én advarsel. `backend/app/services/timesync.py`, `backend/app/api/system_time.py`, `frontend/src/lib/{TimeConfig.svelte,timeConfig.ts}`, `manual/13-system.md`, tests.

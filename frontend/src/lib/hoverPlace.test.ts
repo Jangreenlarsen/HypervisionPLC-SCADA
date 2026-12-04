@@ -49,4 +49,20 @@ describe('placeBox', () => {
     const p = placeBox(a, box, view);
     expect(overlaps(a, p, { width: p.maxWidth, height: p.maxHeight })).toBe(false);
   });
+  it('placeres ud fra den målte højde: en høj boks (alle linjer) flyttes op, så den nederste linje er synlig, og begrænses ikke', () => {
+    const tall = { width: 360, height: 380 };   // fx symbol + status + 6 tags + PLC + betjeningslinjen
+    for (const top of [0, 300, 500, 690]) {
+      const a = { left: 100, top, width: 60, height: 40 };
+      const p = placeBox(a, tall, view);
+      expect(p.top).toBeGreaterThanOrEqual(8);
+      expect(p.top + tall.height).toBeLessThanOrEqual(view.height - 8);   // nederste kant inden for vinduet
+      expect(p.maxHeight).toBeGreaterThanOrEqual(tall.height);            // ingen afskæring
+      expect(p.maxWidth).toBeGreaterThanOrEqual(tall.width);
+    }
+  });
+  it('er boksen højere end vinduet, begrænses højden til vinduet (aldrig større end det)', () => {
+    const p = placeBox({ left: 100, top: 100, width: 60, height: 40 }, { width: 360, height: 900 }, view);
+    expect(p.maxHeight).toBe(view.height - 16);
+    expect(p.top).toBe(8);
+  });
 });

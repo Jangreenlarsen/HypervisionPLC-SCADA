@@ -149,7 +149,12 @@ class PlcClient:
             return self._handle(resp)
 
     async def _login_locked(self) -> None:
-        resp = await self._send("POST", "/api/login", auth=(self._username, self._password), use_token=False)
+        try:
+            resp = await self._send("POST", "/api/login", auth=(self._username, self._password), use_token=False)
+        except PlcUnreachable as exc:
+            # Login er ikke selve kaldet: intet af det, kaldet skulle gøre (fx en skrivning), er sendt — også en read-timeout her
+            exc.unsent = True
+            raise
         if resp.status_code == 401:
             body, text = _parse(resp)
             raise PlcAuthError(
@@ -194,6 +199,9 @@ class PlcClient:
             if timing is not None:
                 timing["received"] = time.time()
             return resp
+        except httpx.PoolTimeout as exc:
+            # ingen ledig forbindelse i puljen: kaldet blev aldrig sendt
+            raise PlcUnreachable(f"Ingen ledig forbindelse til PLC'en ({self.base_url})", unsent=True) from exc
         except httpx.ConnectTimeout as exc:
             raise PlcUnreachable(f"PLC'en svarede ikke inden for tidsgrænsen ({self.base_url})", connect=True) from exc
         except httpx.ConnectError as exc:
@@ -340,6 +348,15 @@ class PlcClient:
 
     async def write_coil(self, addr: int, value: bool, urgent: bool = False) -> Any:
         return await self.request("POST", f"/api/registers/coils/{addr}", json={"value": bool(value)}, urgent=urgent)
+
+    async def uptime_ms(self) -> int | None:
+        """PLC'ens driftstid i ms (GET /api/status, B.2) — falder kun, når PLC'en er genstartet. None, hvis svaret ikke har
+        et gyldigt `uptime_ms`."""
+        body = await self.request("GET", "/api/status")
+        value = body.get("uptime_ms") if isinstance(body, dict) else None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            return None
+        return int(value)
 
     async def sse_status(self) -> dict[str, Any]:
         body = await self.request("GET", "/api/events/status")

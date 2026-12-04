@@ -91,6 +91,9 @@ class MockPlcState:
     ntp_offset_s: float = 0.0
     ntp_api: bool = True       # False = ældre firmware uden /api/ntp (404)
     saves: int = 0             # antal POST /api/system/save
+    started: float = field(default_factory=time.monotonic)   # GET /api/status: uptime_ms regnes herfra
+    uptime_ms: int | None = None   # Test: fast driftstid (None = regnes fra `started`); sæt lavere for at ligne en genstart
+    status_api: bool = True    # False = ældre firmware uden /api/status (404)
     saved_ntp: dict[str, Any] | None = None   # NTP-opsætningen ved seneste save
 
     def apply_locks(self) -> None:
@@ -244,6 +247,15 @@ def create_mock_plc(state: MockPlcState | None = None, *, simulate_process: bool
         st.logins += 1
         return JSONResponse({"authenticated": True, "username": user, "roles": "api",
                              "privilege": "read/write", "mode": "rbac", "token": token})
+
+    @app.get("/api/status")
+    async def status(request: Request) -> Response:
+        if (denied := _auth(request)) is not None:
+            return denied
+        if not st.status_api:
+            return _err(404, "Not found")
+        up = st.uptime_ms if st.uptime_ms is not None else int((time.monotonic() - st.started) * 1000)
+        return JSONResponse({"version": "mock", "build": 0, "uptime_ms": up, "heap_free": 100000, "wifi_connected": False})
 
     @app.post("/api/logout")
     async def logout(request: Request) -> Response:

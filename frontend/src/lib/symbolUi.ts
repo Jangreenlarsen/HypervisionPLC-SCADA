@@ -1,6 +1,9 @@
 // Symbolstandard på Overview: klik-regler, nøglelås og tilstandsmærker (rene funktioner — testet i symbolUi.test.ts).
 // Reference: prototypens `clickSymbol`, `needsPin`, `GLYPH`, `STATE_TXT`. Serveren håndhæver det samme.
 
+/** Et PLC-tag i symbolets opsætning med rollen: `cmd` = signalets kommando, `fb` = dets tilbagemelding, `fault` = fejltilbagemeldingen. */
+export interface SignalTag { signal: string; label: string; role: 'cmd' | 'fb' | 'fault'; tag: string }
+
 export interface SymbolView {
   op: 'positions' | 'pulse' | 'entry' | 'view';
   labels: string[];
@@ -18,6 +21,8 @@ export interface SymbolView {
   /** 'step' = tryk venstre/højre side af symbolet for at skifte position (v1.11.0) */
   click?: 'dialog' | 'step';
   tag?: string;
+  /** PLC-tags symbolets signaler skriver til og læser tilbagemelding fra (til hover-info) */
+  signal_tags?: SignalTag[];
   pseudo?: { pos: string; remote: string; state: string; locked: string };
   /** Trendgraf (v0.91.0). */
   chart?: import('./chartGraphic').ChartCfg | null;

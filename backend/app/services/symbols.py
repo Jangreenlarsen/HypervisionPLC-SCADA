@@ -583,6 +583,23 @@ def targets(cfg: dict[str, Any], k: int) -> dict[str, float]:
     return out
 
 
+def positions_between(cfg: dict[str, Any], origin: int | None, target: int) -> set[int]:
+    """Positionerne på vejen fra `origin` til `target`: dem hvor hvert signal har enten udgangspositionens eller målets værdi
+    (et binært symbol skrives bit for bit, så PLC'en kan passere mellemkoder). Altid med `origin` og `target`. Ukendt
+    udgangsposition → kun målet. Signaler, en position ikke rører, giver ingen begrænsning."""
+    if origin is None:
+        return {target}
+    a, b = targets(cfg, origin), targets(cfg, target)
+    allowed = {sid: [v for v in (a.get(sid), b.get(sid)) if v is not None] for sid in {*a, *b}}
+    out = {origin, target}
+    for j in range(len(cfg.get("positions", []))):
+        t = targets(cfg, j)
+        if all(sid not in t or any(math.isclose(float(t[sid]), float(v), abs_tol=1e-9) for v in vals)
+               for sid, vals in allowed.items() if vals):
+            out.add(j)
+    return out
+
+
 def write_plan(cfg: dict[str, Any], k: int, current: Callable[[str], Any] | None = None) -> list[dict[str, Any]]:
     """Skriveplanen for et skift til position k (prototypens `plannedWrites`):
     - sat-signaler springes over hvis kommando-tagget allerede har værdien (`current(tag)`; None = ukendt → skriv);
@@ -746,6 +763,27 @@ def state_look_bindings(drawing_id: str, element: str, cfg: dict[str, Any], type
     return out
 
 
+def signal_tags(cfg: dict[str, Any]) -> list[dict[str, str]]:
+    """De PLC-tags symbolets opsætning bruger, med rollen: `cmd` (signalets `tag`, kommandoen), `fb` (tilbagemeldingen) og `fault`
+    (fejltilbagemeldingen). `signal` er signalets id (tomt for fejl), `label` den tekst boksen viser som overskrift. Uden dubletter (første
+    rolle vinder) og uden interne værdier (`sym:`, `flow:` …). Alle indgår i `config_tags`, dermed i tegningens adgang (scope.visible_tags)."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(signal: str, label: str, role: str, name: Any) -> None:
+        if (isinstance(name, str) and name and not name.startswith("@") and name not in seen
+                and not name.startswith(("sym:", "path:", "flow:", "flowp:", "flowlvl:"))):
+            seen.add(name)
+            out.append({"signal": signal, "label": label, "role": role, "tag": name})
+
+    for s in cfg.get("signals", []):
+        sid = str(s.get("id") or "")
+        add(sid, sid, "cmd", s.get("tag"))
+        add(sid, sid, "fb", s.get("fb"))
+    add("", "", "fault", cfg.get("fault"))
+    return out
+
+
 def symbol_view(drawing_id: str, element: str, cfg: dict[str, Any], has_pin: bool) -> dict[str, Any]:
     """Det Overview behøver om et konfigureret symbol (afsnit 6) — aldrig koden, kun om den er sat."""
     view = {"op": cfg.get("op"), "labels": [p["label"] for p in cfg.get("positions", [])],
@@ -755,6 +793,7 @@ def symbol_view(drawing_id: str, element: str, cfg: dict[str, Any], has_pin: boo
             "fault": cfg.get("fault") or "", "pulse_ms": cfg.get("pulse_ms"),
             "click": cfg.get("click") if cfg.get("op") == "positions" and cfg.get("click") == "step" else "dialog",
             "passive": bool(cfg.get("passive")), "badge": cfg.get("badge", True) is not False}
+    view["signal_tags"] = signal_tags(cfg)
     if cfg.get("op") == "positions":
         view["pseudo"] = {k: pseudo_tag(drawing_id, element, k) for k in PSEUDO_KINDS}
     if cfg.get("op") in ("pulse", "entry") and cfg.get("signals"):
@@ -1354,6 +1393,15 @@ class SymbolService:
         self.drawings = drawings
         # Kaldes efter gem/slet (fx så runtime genberegner position og pseudo-tags)
         self.on_change: Callable[[str, str], None] | None = None
+
+    def migration_report(self) -> dict[str, Any] | None:
+        """Rapporten fra opgraderingen v5.1.0 (None = ingen rapport eller ryddet)."""
+        from .migrations import v51_symbols
+        return v51_symbols.report(self.db)
+
+    def clear_migration_report(self) -> None:
+        from .migrations import v51_symbols
+        v51_symbols.clear_report(self.db)
 
     def info(self, drawing_id: str, element: str, svg: str | None = None) -> dict[str, Any] | None:
         """Symbolets form (type, dele)."""

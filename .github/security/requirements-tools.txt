@@ -1,0 +1,5 @@
+# Værktøjer til CI-jobbet 'security' (SIK-13) — kun CI, aldrig i backend/requirements.lock eller i pakken. Alle Apache-2.0 (godkendt af Jan 2026-12-04).
+# Eksakte versioner, mindst 2 uger gamle ved valget (2026-12-04): pip-audit 2.10.1 (2026-06-10), cyclonedx-bom 8.0.1 (2026-11-04).
+# @cyclonedx/cyclonedx-npm@7.0.1 (2026-11-13) pinnes i ci.yml (npm, ikke pip).
+pip-audit==2.10.1
+cyclonedx-bom==8.0.1

@@ -1,5 +1,5 @@
 # Udgivelse: når et versions-tag (fx v3.13.0) på main pushes, kører hele CI, og den pakke CI har bygget og installeret
-# (den samme som OTA-opdateringen bruger) lægges på GitHub som en Release med kontrolsum og udgiverens signatur (.sig, SIK-4). Tagget sættes af /release. deploy/bootstrap.sh installerer en ny Raspberry Pi fra den nyeste Release.
+# (den samme som OTA-opdateringen bruger) lægges på GitHub som en Release med kontrolsum og udgiverens signatur (.sig, SIK-4) og SBOM'erne for Python og npm (sbom-python.cdx.json, sbom-npm.cdx.json, SIK-13). Tagget sættes af /release. deploy/bootstrap.sh installerer en ny Raspberry Pi fra den nyeste Release.
 name: Release
 
 on:
@@ -40,6 +40,12 @@ jobs:
         with:
           name: scada-package
 
+      # SIK-13: CycloneDX-SBOM'erne, som CI-jobbet 'security' har lavet i denne kørsel (licenstjek og pip-audit er bestået)
+      - name: Hent SBOM'erne
+        uses: actions/download-artifact@v4
+        with:
+          name: sbom
+
       - name: Kontrolsum
         run: for f in scada-*.tar; do sha256sum "$f" > "$f.sha256"; cat "$f.sha256"; done
 
@@ -71,4 +77,4 @@ jobs:
       - name: Udgiv
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" scada-*.tar scada-*.tar.sha256 scada-*.tar.sig --title "HypervisionPLC SCADA $GITHUB_REF_NAME" --notes-file notes.md
+        run: gh release create "$GITHUB_REF_NAME" scada-*.tar scada-*.tar.sha256 scada-*.tar.sig --title "HypervisionPLC SCADA $GITHUB_REF_NAME" --notes-file notes.md sbom-python.cdx.json sbom-npm.cdx.json

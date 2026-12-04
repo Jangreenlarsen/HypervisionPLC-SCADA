@@ -30,11 +30,30 @@ class PlcRateLimited(PlcError):
 
 class PlcUnreachable(PlcError):
     """Netværksfejl/timeout — PLC'en svarer ikke. `connect`: der kunne slet ikke oprettes forbindelse (afvist eller
-    connect-timeout) — så er hele PLC'en nede, ikke kun ét langsomt kald (DAT-3)."""
+    connect-timeout) — så er hele PLC'en nede, ikke kun ét langsomt kald (DAT-3).
+    `unsent`: kaldet er BEVISELIGT ikke sendt (login-kaldet før en skrivning fejlede, ingen ledig forbindelse i puljen), så
+    en skrivning er ikke udført. Uden `connect`/`unsent` ved en timeout efter afsendelsen er udfaldet ukendt (BET-5)."""
 
-    def __init__(self, message: str, status: int | None = None, *, connect: bool = False):
+    def __init__(self, message: str, status: int | None = None, *, connect: bool = False, unsent: bool = False):
         super().__init__(message, status)
         self.connect = connect
+        self.unsent = unsent
+
+    @property
+    def not_sent(self) -> bool:
+        """Intet er sendt til PLC'en (forbindelsen kunne ikke oprettes, eller kaldet nåede aldrig ud)."""
+        return self.connect or self.unsent
+
+
+class PlcHalfWritten(PlcUnreachable):
+    """En skrivning over flere registre (32-bit via input-register) er kun delvist udført: de første ord er skrevet, et senere
+    fejlede. Udfaldet er ukendt/ufuldstændigt — behandles som alle andre skrivninger med ukendt udfald (en puls sender fx stadig
+    hvileværdien), aldrig som "intet sendt" (`not_sent` er altid falsk)."""
+
+    def __init__(self, message: str, *, words_written: int, words_total: int):
+        super().__init__(message)
+        self.words_written = words_written
+        self.words_total = words_total
 
 
 class PlcApiError(PlcError):

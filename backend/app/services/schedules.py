@@ -28,6 +28,12 @@ from ..logthrottle import log_throttle
 log = logging.getLogger(__name__)
 TICK_S = 15.0
 RETRY_S = 60.0
+# Efter en opdaget PLC-genstart (uptime) sammenlignes værdien først, når cachen har en læsning fra EFTER genstarten — men
+# højst så længe, ellers ville en uændret værdi (ingen ny læsning) blokere overstyringsregistreringen
+RESTART_SETTLE_S = 20.0
+# Anslået opstartstidspunkt (monotont ur minus driftstid) er ikke eksakt: værdier set inden for så mange sekunder før regnes som set efter
+BOOT_MARGIN_S = 2.0
+HIST_MAX = 4
 MAX_ENTRIES = 50
 MAX_EXCEPTIONS = 100
 
@@ -214,7 +220,28 @@ class ScheduleService:
             return
         for sid, row in saved.items():
             self._state.setdefault(sid, {"target": row["target"], "done": True, "error": "",
-                                         "last_seen": row["last_seen"], "recheck": True})
+                                         "last_seen": row["last_seen"], "recheck": True,
+                                         "hist": [] if row["last_seen"] is None else [(row["last_seen"], float("-inf"))]})
+
+    @staticmethod
+    def _set_seen(st: dict[str, Any], value: float | None, mono: float) -> None:
+        """Husk den værdi PLC'en har nu (også en manuel overstyring) med tidspunktet — de seneste få gemmes, så en
+        PLC-genstart, der opdages EFTER at en værdi er set, kan se bort fra det, der blev set efter opstarten."""
+        st["last_seen"] = value
+        if value is None:
+            return
+        hist = st.setdefault("hist", [])
+        hist.append((value, mono))   # monotont ur: et ur, der springer, ændrer ikke rækkefølgen mod opstartstidspunktet
+        del hist[:-HIST_MAX]
+
+    @staticmethod
+    def _seen_before(st: dict[str, Any], boot: float) -> float | None:
+        """Den seneste værdi, der blev set FØR PLC'en startede (anslået `boot`) — standardværdien efter en genstart kan ellers
+        være gemt som 'overstyring', hvis ugeprogrammet kørte mellem genstarten og opdagelsen af den."""
+        for value, at in reversed(st.get("hist", [])):
+            if at < boot - BOOT_MARGIN_S:
+                return float(value)
+        return None
 
     def _persist(self, sid: int, st: dict[str, Any]) -> None:
         try:
@@ -250,7 +277,14 @@ class ScheduleService:
         if not self._loaded:
             self._load()
         tags = self._tags()
-        for s in self.db.list_schedules():
+        programs = self.db.list_schedules()
+        # En gendannet backup (eller en kaskade ved sletning af en PLC/et tag) erstatter ugeprogrammerne med nye id'er: tilstand
+        # for programmer, der ikke findes mere, hører ikke til nogen — den ryddes (id'er genbruges aldrig: AUTOINCREMENT)
+        live_ids = {p["id"] for p in programs}
+        for gone in [sid for sid in self._state if sid not in live_ids]:
+            del self._state[gone]
+            log.info("Ugeprogram %s findes ikke mere (slettet eller gendannet fra backup) — tilstanden ryddet", gone)
+        for s in programs:
             try:
                 await self._tick_one(s, now, mono, dt, tags)
             except Exception:   # noqa: BLE001 — ét program med fejl (fx en ikke-numerisk værdi) må ikke stoppe de andre
@@ -269,11 +303,12 @@ class ScheduleService:
             st.update(target=None, done=True, error="")
             return
         if st.get("target") != target:
-            st.update(target=target, done=False, error="", retry_at=0.0, last_seen=None, recheck=False)
+            st.update(target=target, done=False, error="", retry_at=0.0, last_seen=None, recheck=False, hist=[])
         tag = tags.get(s["tag"])
         is_bool = _is_bool_tag(tag) if tag is not None else False
         live = self.manager.cache.get(s["tag"])
         good = live.quality == "good" and live.value is not None
+        restarts = self._plc_restarts(tag)
         seen = (1.0 if live.value else 0.0) if good and is_bool else (float(live.value) if good else None)
 
         def same(a: float | None, b: float | None) -> bool:
@@ -285,16 +320,31 @@ class ScheduleService:
             if not good:
                 st["recheck"] = True        # forbindelsen er tabt: sammenlign, når der igen er en gyldig værdi
                 return
-            if st.pop("recheck", False) and st.get("last_seen") is not None \
-                    and not same(seen, st["last_seen"]) and not same(seen, target):
+            if restarts is not None and st.get("restarts_seen", restarts[0]) != restarts[0]:
+                # PLC'en er genstartet uden at give en kommunikationsfejl (kort genstart; en RS485-slave i `pending` beholder
+                # sin sidste værdi som god): en ændret værdi er så et tab af værdien, ikke en manuel overstyring
+                log.info("Ugeprogram %s: PLC'en er genstartet — værdien af %s sammenlignes med målet", s["name"], s["tag"])
+                st.update(recheck=True, restart_wall=restarts[1], restart_wait_until=mono + RESTART_SETTLE_S,
+                          restart_ref=self._seen_before(st, restarts[2]))
+            if restarts is not None:
+                st["restarts_seen"] = restarts[0]
+            if st.get("recheck") and st.get("restart_wall") is not None:
+                if live.ts <= st["restart_wall"] and mono < st.get("restart_wait_until", 0.0):
+                    return                  # endnu ingen læsning fra efter genstarten
+                st.pop("restart_wall", None)
+            recheck = st.pop("recheck", False)
+            ref = st.pop("restart_ref") if "restart_ref" in st else st.get("last_seen")   # (efter en genstart: set før opstarten)
+            if recheck and ref is not None and not same(seen, ref) and not same(seen, target):
                 log.warning("Ugeprogram %s: %s er %s efter genstart/genoprettet forbindelse (før %s) — PLC'en har mistet "
-                            "værdien; %s skrives igen", s["name"], s["tag"], seen, st["last_seen"], target)
+                            "værdien; %s skrives igen", s["name"], s["tag"], seen, ref, target)
                 st.update(done=False, retry_at=0.0)
             else:
                 if not same(seen, st.get("last_seen")):
-                    st["last_seen"] = seen   # også en manuel overstyring huskes, så den overlever en genstart
+                    self._set_seen(st, seen, mono)   # også en manuel overstyring huskes, så den overlever en genstart
                     self._persist(sid, st)
                 return
+        if restarts is not None:
+            st["restarts_seen"] = restarts[0]   # (ikke anvendt endnu: målet skrives uanset)
         if mono < st.get("retry_at", 0.0):
             return
         if tag is None:
@@ -305,7 +355,8 @@ class ScheduleService:
             st["error"] = f"Venter på en gyldig værdi fra PLC'en ({live.error or live.quality})"
             return
         if same(seen, target):
-            st.update(done=True, error="", last_seen=seen)  # PLC'en har allerede værdien — skriv ikke
+            st["done"], st["error"] = True, ""   # PLC'en har allerede værdien — skriv ikke
+            self._set_seen(st, seen, mono)
             self._persist(sid, st)
             return
         actor = CurrentUser(username=self.actor_prefix + s["name"], role="admin", must_change_password=False,
@@ -313,13 +364,26 @@ class ScheduleService:
         try:
             await self.operate.write(actor, "ugeprogram", s["tag"], bool(target) if is_bool else target,
                                      action="schedule")
-            st.update(done=True, error="", last_write=now, last_seen=float(target), recheck=False)
+            st.update(done=True, error="", last_write=now, recheck=False)
+            self._set_seen(st, float(target), mono)
             if self._state.get(sid) is st:   # programmet er ikke redigeret, mens vi skrev (ellers er tilstanden forældet)
                 self._persist(sid, st)
             log.info("Ugeprogram %s: %s = %s", s["name"], s["tag"], target)
         except ServiceError as exc:
             st.update(error=exc.message, retry_at=mono + RETRY_S)
             log.warning("Ugeprogram %s kunne ikke skrive %s: %s", s["name"], s["tag"], exc.message)
+
+    def _plc_restarts(self, tag: dict[str, Any] | None) -> tuple[int, float, float] | None:
+        """(antal, vægur for opdagelsen af seneste, anslået opstartstidspunkt for den) genstarter af tagets PLC set via driftstiden; None hvis manageren ikke kan sige det."""
+        fn = getattr(self.manager, "plc_restarts", None)
+        if fn is None or tag is None or not tag.get("plc"):
+            return None
+        try:
+            n, at, boot = fn(tag["plc"])
+            return int(n), float(at), float(boot)
+        except Exception:   # noqa: BLE001 — et supplement: uden det gælder kun kommunikationsfejl-reglen
+            log.debug("PLC-genstarter kunne ikke aflæses", exc_info=True)
+            return None
 
     async def run(self) -> None:
         while True:

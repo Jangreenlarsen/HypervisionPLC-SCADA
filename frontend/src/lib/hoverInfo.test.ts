@@ -42,7 +42,7 @@ describe('buildHoverInfo — indhold', () => {
     const c = buildHoverInfo(input({
       bindings: [bind('pumpe', 'temp')], tags: { temp: meta({ unit: '°C', decimals: 1, description: 'Fremløb' }) }, values: { temp: live(21.456, 'good', 3) },
     }));
-    expect(c.tags).toEqual([{ name: 'temp', description: 'Fremløb', value: '21.5 °C', quality: 'good', qualityText: 'frisk', age: 'for 3 s siden' }]);
+    expect(c.tags).toEqual([{ name: 'temp', description: 'Fremløb', value: '21.5 °C', quality: 'good', qualityText: 'frisk', age: 'for 3 s siden', label: 'PLC tag', group: '' }]);
     expect(c.plcs).toEqual([{ key: 'plc1', name: 'Varme', stateText: 'ok', ok: true }]);
   });
 
@@ -121,6 +121,80 @@ describe('buildHoverInfo — indhold', () => {
   });
 });
 
+describe('buildHoverInfo — symboler med symbolbetjening (NY-14 rettelse)', () => {
+  const PSEUDO = 'sym:tegn:vippe:pos';
+  const vippe = sym({ labels: ['Fra', 'Til'], pseudo: { pos: PSEUDO, remote: 'sym:tegn:vippe:remote', state: 'sym:tegn:vippe:state', locked: 'sym:tegn:vippe:locked' } });
+  const vippeInput = (o: Partial<HoverInput> = {}) => input({
+    element: 'vippe', name: 'Auto / manuel', members: ['vippe', 'vippe_spor'], symbol: vippe,
+    bindings: [bind('vippe_spor', PSEUDO, 'fill', { symbol: 'vippe' })], tags: {}, values: { [PSEUDO]: live(1) }, ...o,
+  });
+
+  it('et symbol med symbolbetjening er betjenbart, også uden klik-bindinger', () => {
+    expect(buildHoverInfo(vippeInput()).operation).toMatchObject({ can: true, reason: null });
+  });
+  it('symbolets navn står som titel (ikke en dels id)', () => {
+    expect(buildHoverInfo(vippeInput()).title).toBe('Auto / manuel');
+  });
+  it('det interne sym:-tag vises ikke som PLC-tag; positionen vises som tekst', () => {
+    const c = buildHoverInfo(vippeInput({ values: { [PSEUDO]: live(1), 'sym:tegn:vippe:state': live('confirmed') } }));
+    expect(c.tags).toEqual([]);
+    expect(c.moreTags).toBe(0);
+    expect(c.symbolStatus).toBe('Til · Bekræftet');
+  });
+  it('flere PLC-tags: de rigtige vises, de interne gør ikke; alarmer på det interne tag tæller stadig', () => {
+    const c = buildHoverInfo(vippeInput({
+      bindings: [
+        bind('vippe_spor', PSEUDO, 'fill', { symbol: 'vippe' }), bind('vippe', 'flow:t1:x', 'flow', { symbol: 'vippe' }),
+        bind('vippe_spor', 'temp', 'text', { symbol: 'vippe' }), bind('vippe', 'tryk', 'text', { symbol: 'vippe' }),
+      ],
+      tags: { temp: meta({ unit: '°C' }), tryk: meta({ unit: 'bar', plc: 'plc2' }) }, values: { temp: live(20), tryk: live(2) },
+      alarms: [alarm('sym:tegn:vippe:state', { key: 'sym', kind: 'symbol', level: 'AFV', message: 'Afvigelse' })],
+    }));
+    expect(c.tags.map((t) => t.name)).toEqual(['temp', 'tryk']);
+    expect(c.plcs.map((p) => p.key)).toEqual(['plc1', 'plc2']);
+    expect(c.alarms.length).toBe(1);
+  });
+  const st = (signal: string, role: 'cmd' | 'fb' | 'fault', tag: string) => ({ signal, label: signal || 'Fejl', role, tag });
+
+  it('ét signal: kommando og tilbagemelding med rollen som etiket, værdi/enhed/kvalitet, ingen gruppeoverskrift', () => {
+    const s = sym({ ...vippe, signal_tags: [st('S1', 'cmd', 'kontakt'), st('S1', 'fb', 'kontakt_fb')] });
+    const c = buildHoverInfo(vippeInput({
+      symbol: s, tags: { kontakt: meta({ description: 'Auto/manuel' }), kontakt_fb: meta({ unit: 'bar' }) },
+      values: { kontakt: live(1), kontakt_fb: live(2, 'comm_error', 40) },
+    }));
+    expect(c.tags.map((t) => [t.label, t.name, t.group])).toEqual([
+      ['PLC tag kommando', 'kontakt', ''], ['PLC tag kommando tilbagemelding', 'kontakt_fb', ''],
+    ]);
+    expect(c.tags[0]).toMatchObject({ description: 'Auto/manuel', value: '1', qualityText: 'frisk' });
+    expect(c.tags[1]).toMatchObject({ value: '2 bar', qualityText: 'kommunikationsfejl', age: 'for 40 s siden' });
+    expect(c.plcs.map((p) => p.key)).toEqual(['plc1']);
+  });
+  it('flere signaler grupperes pr. signal; fejltilbagemeldingen har sin egen etiket og gruppe', () => {
+    const s = sym({ ...vippe, signal_tags: [st('S1', 'cmd', 'a'), st('S1', 'fb', 'a_fb'), st('S2', 'cmd', 'b'), st('', 'fault', 'fejl')] });
+    const c = buildHoverInfo(vippeInput({ symbol: s }));
+    expect(c.tags.map((t) => [t.group, t.label, t.name])).toEqual([
+      ['S1', 'PLC tag kommando', 'a'], ['S1', 'PLC tag kommando tilbagemelding', 'a_fb'], ['S2', 'PLC tag kommando', 'b'],
+      ['Fejl', 'PLC tag fejl tilbagemelding', 'fejl'],
+    ]);
+  });
+  it('tags uden for opsætningen står sidst under "Øvrige tags", uden dubletter af signalerne; interne og tomme tags udelades', () => {
+    const s = sym({ ...vippe, signal_tags: [st('S1', 'cmd', 'a'), st('S1', 'fb', 'a'), st('S1', 'cmd', ''), st('S1', 'fb', 'sym:tegn:vippe:state')] });
+    const c = buildHoverInfo(vippeInput({
+      symbol: s, bindings: [bind('vippe_spor', 'a', 'fill', { symbol: 'vippe' }), bind('vippe_spor', 'temp', 'text', { symbol: 'vippe' }), bind('vippe_spor', PSEUDO, 'fill', { symbol: 'vippe' })],
+    }));
+    expect(c.tags.map((t) => [t.group, t.name])).toEqual([['', 'a'], ['Øvrige tags', 'temp']]);
+    expect(c.moreTags).toBe(0);
+  });
+  it('uden signal-opsætning: alle tags er bare "PLC tag" uden gruppe', () => {
+    const c = buildHoverInfo(input({ bindings: [bind('pumpe', 'temp')], tags: { temp: meta() } }));
+    expect(c.tags.map((t) => [t.label, t.group])).toEqual([['PLC tag', '']]);
+  });
+  it('del af symbolet løses op til symbolet', () => {
+    const chain = [{ id: 'vippe_spor', name: '' }, { id: 'vippe', name: 'Auto / manuel' }];
+    expect(pickHoverElement(chain, boundElements(vippeInput().bindings), { vippe }, {})).toBe('vippe');
+  });
+});
+
 describe('buildHoverInfo — kan det betjenes?', () => {
   const toggle = [bind('pumpe', 'run', 'click:toggle')];
   const base = (o: Partial<HoverInput> = {}) => input({ bindings: toggle, tags: { run: meta() }, values: { run: live(true) }, ...o });
@@ -172,7 +246,8 @@ describe('pickHoverElement og ageText', () => {
   const bound = boundElements([bind('del', 't'), bind('x', 't', 'fill', { symbol: 'sym2' })]);
   it('vælger det nærmeste led med symbol, binding, navn eller forklaring — ellers intet', () => {
     expect(pickHoverElement([{ id: 'ren', name: '' }, { id: 'grp', name: '' }], bound, symbols, {})).toBe('grp');
-    expect(pickHoverElement([{ id: 'del', name: '' }, { id: 'grp', name: '' }], bound, symbols, {})).toBe('del');
+    expect(pickHoverElement([{ id: 'del', name: '' }, { id: 'grp', name: '' }], bound, symbols, {})).toBe('grp');   // en del af et symbol giver hele symbolet
+    expect(pickHoverElement([{ id: 'del', name: '' }, { id: 'andet', name: '' }], bound, symbols, {})).toBe('del');
     expect(pickHoverElement([{ id: 'a', name: 'Navn' }], bound, {}, {})).toBe('a');
     expect(pickHoverElement([{ id: 'a', name: '' }], bound, {}, { a: 'Forklaring' })).toBe('a');
     expect(pickHoverElement([{ id: 'sym2', name: '' }], bound, {}, {})).toBe('sym2');

@@ -23,7 +23,7 @@ import uuid
 from typing import Any
 
 from ..plc.client import ext_base
-from ..plc.errors import PlcApiError, PlcAuthError, PlcError, PlcForbidden, PlcRateLimited, PlcUnreachable
+from ..plc.errors import PlcApiError, PlcAuthError, PlcError, PlcForbidden, PlcHalfWritten, PlcRateLimited, PlcUnreachable
 from .audit import UNCERTAIN, AuditService
 from .auth import CurrentUser
 from .errors import ServiceError
@@ -58,8 +58,12 @@ def _plc_error(exc: PlcError, what: str) -> ServiceError:
 def _write_error(exc: PlcError, what: str) -> ServiceError:
     """Fejl ved en skrivning. Intet svar, efter at kaldet er sendt (timeout), er IKKE "intet er skrevet": PLC'en kan have
     udført det, kun svaret gik tabt → 504, ubekræftet (BET-5, fund P-10). Kunne forbindelsen slet ikke oprettes, er intet
-    sendt → som `_plc_error` (503)."""
-    if isinstance(exc, PlcUnreachable) and not exc.connect:
+    sendt (også login-kaldet før skrivningen, `unsent`) → som `_plc_error` (503). En kun delvist udført skrivning (første ord
+    skrevet) er ukendt/ufuldstændig → 504 med forklaringen, aldrig "intet sendt"."""
+    if isinstance(exc, PlcHalfWritten):
+        return ServiceError(UNCERTAIN_STATUS, f"{what}: {exc.message}",
+                            {"half_written": True, "words_written": exc.words_written, "words_total": exc.words_total})
+    if isinstance(exc, PlcUnreachable) and not exc.not_sent:
         return ServiceError(504, f"{what}: intet svar fra PLC'en — skrivningen kan være udført, kontrollér værdien "
                                  f"({exc.message})")
     return _plc_error(exc, what)
@@ -332,7 +336,11 @@ class OperateService:
     async def _write_via_input_binding(self, runtime: Any, source: TagSource, raw: Any, urgent: bool = False) -> str:
         """Skriv det register, som ST-variablen er bundet til som INPUT (HR eller coil). → "HR 18" (til audit og besked).
         32-bit-typer skrives som to registre, lav ord først (som PLC'ens input-binding læser dem)."""
-        items = await runtime.client.bindings(urgent=urgent)
+        try:
+            items = await runtime.client.bindings(urgent=urgent)
+        except PlcUnreachable as exc:
+            exc.unsent = True   # (kun en læsning: den egentlige skrivning er endnu ikke sendt)
+            raise
         mine = [b for b in items if b.get("direction") == "input" and b.get("program") == source.program
                 and b.get("name") == source.var]
         if not mine:
@@ -359,7 +367,17 @@ class OperateService:
         else:
             raise ServiceError(409, f"'{source.var}' ({vtype}) kan ikke skrives via sit input-register")
         for i, w in enumerate(words):
-            await runtime.client.write_hr(addr + i, w, "uint", urgent=urgent)
+            try:
+                await runtime.client.write_hr(addr + i, w, "uint", urgent=urgent)
+            except PlcError as exc:
+                if i == 0:
+                    raise    # intet skrevet endnu: fejlen oversættes som ved en almindelig skrivning
+                # De første ord er skrevet: værdien står halvt i PLC'en (nyt lav ord, gammelt høj ord) — aldrig "intet sendt".
+                # En PlcError (ikke en ServiceError), så puls og hvileværdi behandler den som en skrivning med ukendt udfald
+                message = (f"{source.var} blev kun delvist skrevet: HR {addr}–{addr + i - 1} er skrevet, men HR {addr + i} "
+                           f"fejlede ({exc.message}) — værdien i PLC'en er ufuldstændig; kontrollér og skriv den igen")
+                log.error("Halvt udført skrivning af %s via input-register: %s (typen %s, %d ord)", source, message, vtype, len(words))
+                raise PlcHalfWritten(message, words_written=i, words_total=len(words)) from exc
         return f"HR {addr}" + (f"–{addr + len(words) - 1}" if len(words) > 1 else "")
 
     def _show(self, tag_name: str, value: Any) -> None:
@@ -493,9 +511,11 @@ class OperateService:
                 try:
                     try:
                         confirmed = await self._write_raw(runtime, source, raw)
+                    except PlcHalfWritten:
+                        raise   # første ord er skrevet: udfaldet er kendt som ufuldstændigt — ingen tilbagelæsning-som-bekræftelse
                     except PlcUnreachable as exc:
-                        if exc.connect:
-                            raise   # forbindelsen kunne ikke oprettes: intet er sendt
+                        if exc.not_sent:
+                            raise   # forbindelsen kunne ikke oprettes, eller kaldet nåede aldrig ud: intet er sendt
                         # Kaldet er sendt, men svaret udeblev: PLC'en kan have udført det — tilbagelæsningen afgør (BET-5)
                         confirmed = "no_answer"
                         detail["write_result"] = f"intet svar: {exc.message}"
@@ -524,6 +544,8 @@ class OperateService:
                 self._show(tag_name, readback)
             runtime.poke()
         except ServiceError as exc:
+            if exc.extra.get("half_written"):   # to-ords-skrivning via input-register: første ord er skrevet (audit: uncertain)
+                detail.update(half_written=True, words_written=exc.extra.get("words_written"))
             self._log(actor, ip, action, tag_name, detail, error=exc, attempt=attempt)
             raise
         except asyncio.CancelledError:

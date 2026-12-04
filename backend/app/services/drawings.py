@@ -112,6 +112,15 @@ class DrawingService:
             raise ServiceError(404, f"Tegningen '{drawing_id}' findes ikke")
         return drawing
 
+    def require(self, drawing_id: str) -> dict[str, Any]:
+        """Tegningens række, eller ServiceError 404 (til API-laget, som ikke må røre databasen)."""
+        return self._require(drawing_id)
+
+    def flow_inputs(self, drawing_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(opsætning pr. symbol-element, flow-definitioner) til flow-preview."""
+        configs = {r["element"]: r["config"] for r in self.db.list_symbol_configs(drawing_id)}
+        return configs, merged_flow_defs(self.db.list_symbol_flow())
+
     def get(self, drawing_id: str) -> dict[str, Any]:
         drawing = self._require(drawing_id)
         versions = [{k: v[k] for k in ("version", "comment", "size", "width", "height", "created_at")}
@@ -437,7 +446,7 @@ class DrawingService:
         configured = {r["element"]: symbol_view(drawing_id, r["element"], r["config"], (drawing_id, r["element"]) in pins)
                       for r in self.db.list_symbol_configs(drawing_id) if r["element"] in index}
         for v in configured.values():
-            for name in [v.get("fault"), v.get("tag"), *((v.get("chart") or {}).get("tags") or [])]:
+            for name in [v.get("fault"), v.get("tag"), *(st["tag"] for st in v.get("signal_tags") or []), *((v.get("chart") or {}).get("tags") or [])]:
                 if name and name in tags and name not in meta:
                     meta[name] = self._meta(tags[name])
         return {"id": drawing["id"], "name": drawing["name"], "version": drawing["active_version"],

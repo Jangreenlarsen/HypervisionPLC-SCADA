@@ -11,7 +11,6 @@ from fastapi import Depends
 
 from ..services.auth import CurrentUser
 from ..services.errors import ServiceError
-from ..services.migrations import v51_symbols
 from ..services.symbol_operate import SymbolOperateService
 from ..services.symbols import SymbolService, validate_config, write_plan
 from .auth import ENGINEER, VIEWER, audit, client_ip, require
@@ -221,10 +220,10 @@ async def preview(drawing_id: str, element: str, body: PreviewBody, request: Req
 async def migration_report(request: Request) -> dict[str, Any] | None:
     """Rapporten fra opgraderingen v5.1.0 (den gamle symbolmodel fjernet): konverterede symboler og dem, der skal sættes op
     i guiden. None = ingen rapport (eller ryddet)."""
-    return v51_symbols.report(request.app.state.symbol_service.db)
+    return request.app.state.symbol_service.migration_report()
 
 
 @report_router.delete("/symbol-migration", status_code=204, dependencies=[ENGINEER])
 async def clear_migration_report(request: Request) -> None:
-    v51_symbols.clear_report(request.app.state.symbol_service.db)
+    request.app.state.symbol_service.clear_migration_report()
     audit(request, "symbol.migration_report_cleared", "", {})

@@ -57,8 +57,7 @@ def _svc(request: Request) -> SymbolGroupService:
 def _check(request: Request, drawing_id: str) -> None:
     if not request.app.state.scope_service.can_see_drawing(request.state.user, drawing_id):
         raise ServiceError(404, f"Tegningen '{drawing_id}' findes ikke")
-    if request.app.state.drawing_service.db.get_drawing(drawing_id) is None:
-        raise ServiceError(404, f"Tegningen '{drawing_id}' findes ikke")
+    request.app.state.drawing_service.require(drawing_id)
 
 
 @router.get("/{drawing_id}/groups", dependencies=[VIEWER])
