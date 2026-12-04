@@ -5,6 +5,7 @@ Status: `open` | `investigating` | `fixed`
 
 ---
 
+- [open] v6.39.2 — P3: **Nøglelåsens PIN-lås bruger vægur** (`backend/app/services/symbol_operate.py:150`; reviewer TID-3 2026-12-03): et ur, der stilles, kan forkorte eller forlænge låsen. Låsens udløb gemmes i databasen, så et monotont ur alene virker ikke over en genstart — kombinér (monotont i processen, vægur som øvre grænse ved start).
 - [fixed] v6.39.0 — P1: **Tid-siden kunne ikke gemme opsætningen på Debian**: chronyds AppArmor-profil afviste `chronyd -p` på kandidatfilen i hjælperens arbejdsmappe ("Permission denied"), så alle gem blev afvist (intet ændret). Fundet på scada.laces.dk. **Løsning (6.39.1):** kandidaten tjekkes fra `/etc/chrony/.hv-check-dropin`. CI har ingen AppArmor — afprøves på målmaskinen.
 - [fixed] v6.34.1 — P3: **Opdateringshjælperen efterlod en udpakket pakke (`work.*` i `/var/lib/hypervisionplc-scada-update`), når den blev dræbt efter udpakning** (strømsvigt/kill; fundet af CI-OTA-testens trin 19, som fik Release v6.34.0 til at fejle). Løsning: hjælperen fjerner gamle `work.*`-mapper ved start (`deploy/apply-update.sh`; kun én hjælper kører ad gangen).
 

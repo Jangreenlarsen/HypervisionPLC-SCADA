@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import collections
 import logging
 import time
@@ -113,6 +114,8 @@ class PlcRuntime:
         self._req_samples: collections.deque[tuple[float, int]] = collections.deque(maxlen=400)
         self.status = RuntimeStatus()
         self._tags: list[RuntimeTag] = []
+        self._names_idx: dict[tuple, tuple[list[int], list[tuple[int, int, str]], int]] = {}   # se _names_index
+        self._names_idx_src: list[RuntimeTag] | None = None
         self._plan: list[ReadRange] = []
         self._units: dict[str, set[tuple[int, int]]] = {}
         self._last_full = 0.0
@@ -386,18 +389,43 @@ class PlcRuntime:
         self.status.cycles += 1
         self._req_samples.append((time.monotonic(), self._requests_sent()))
 
+    def _names_index(self) -> dict[tuple, tuple[list[int], list[tuple[int, int, str]], int]]:
+        """Tags med en adresse, sorteret efter adresse pr. register-type (`("reg", kind)`) og pr. ekstern gruppe (`("ext", gruppe)`):
+        {nøgle: (adresser, [(placering i `_tags`, ord, navn)], største ordtal)}. Bygges igen, når `_tags` er sat om (PERF-3)."""
+        if self._names_idx_src is not self._tags:
+            built: dict[tuple, list[tuple[int, int, int, str]]] = {}
+            for i, t in enumerate(self._tags):
+                s = t.source
+                if s.addr is None:
+                    continue
+                if s.is_external:
+                    key: tuple | None = ("ext", s.ext_group)
+                elif s.is_register:
+                    key = ("reg", s.kind)
+                else:
+                    key = None
+                if key is not None:
+                    built.setdefault(key, []).append((s.addr, i, s.words, t.name))
+            index: dict[tuple, tuple[list[int], list[tuple[int, int, str]], int]] = {}
+            for key, rows in built.items():
+                rows.sort()
+                index[key] = ([r[0] for r in rows], [(r[1], r[2], r[3]) for r in rows], max(r[2] for r in rows))
+            self._names_idx = index
+            self._names_idx_src = self._tags
+        return self._names_idx
+
     def _names_in(self, kind: str, first: int, last: int, group: tuple | None = None) -> list[str]:
-        """Tags der læser (en del af) adresseområdet — PLC'ens egne registre, eller en ekstern slaves (`group`)."""
-        out = []
-        for t in self._tags:
-            s = t.source
-            if group is not None:
-                hit = s.is_external and s.ext_group == group
-            else:
-                hit = s.is_register and not s.is_external and s.kind == kind
-            if hit and s.addr is not None and s.addr <= last and s.addr + s.words > first:
-                out.append(t.name)
-        return out
+        """Tags der læser (en del af) adresseområdet — PLC'ens egne registre, eller en ekstern slaves (`group`). Binær søgning på
+        adressen (PERF-3), i `_tags`' rækkefølge. Et tag dækker `addr` … `addr + ord - 1`."""
+        entry = self._names_index().get(("ext", group) if group is not None else ("reg", kind))
+        if entry is None:
+            return []
+        addrs, rows, widest = entry
+        lo = bisect.bisect_left(addrs, first - widest + 1)     # et tag med addr + ord > first har addr > first - ord ≥ first - widest
+        hi = bisect.bisect_right(addrs, last)                  # addr <= last
+        hits = [(pos, name) for (pos, words, name), addr in zip(rows[lo:hi], addrs[lo:hi]) if addr + words > first]
+        hits.sort()
+        return [name for _, name in hits]
 
     async def _guarded(self, what: str, names: list[str], call: Any, failures: list[_Failure], attempts: list[int]) -> Any:
         """Kør ét kald. En fejl isoleres til kaldets tags (og kaldet hvile et øjeblik), så ét langsomt register eller én

@@ -277,7 +277,9 @@ NEW_TIMEOUT=120 "$HELPER" || die "opdateringen med den nye hjælper fejlede"
 [ "$(stat -c %U "$W/last-update-db.sqlite")" = root ] || die "databasekopien ejes ikke af root"
 [ ! -e "$APP.prev" ] || die "$APP.prev (den gamle hjælpers kopi) er ikke ryddet"
 health_is "$NV" "$CB" || die "$C svarer ikke"
-echo "OK: $B -> $C"
+# Fra nu af er "skemaet før opdateringen" det, $C kører med — den nye version kan lovligt have migreret (fx schema 23 → 24)
+SCHEMA0=$(schema)
+echo "OK: $B -> $C (schema_version $SCHEMA0)"
 
 step "4. Den nye version svarer ikke → tilbage til $C (skemaet uændret: databasen beholdes)"
 DB=$(next_build "$NB" 2)

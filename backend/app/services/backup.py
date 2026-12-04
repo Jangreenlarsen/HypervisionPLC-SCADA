@@ -1045,6 +1045,7 @@ class BackupService:
             except Exception:
                 log.exception("Restore fejlede i databasen — gamle tegningsfiler gendannes")
                 self.files.swap_back(old_dir)
+                self.db.invalidate_symbols()   # runtimen kan have indlæst nye filer med den gamle database imellem (PERF-3)
                 raise ServiceError(500, "Restore fejlede — den tidligere tilstand er bevaret") from None
             shutil.rmtree(old_dir, ignore_errors=True)
             from .drawings import PRUNE_DONE_KEY

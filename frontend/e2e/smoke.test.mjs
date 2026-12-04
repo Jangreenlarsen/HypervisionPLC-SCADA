@@ -1,0 +1,99 @@
+// QA-3: røgtest af hele kæden i en rigtig browser — mock-PLC → SCADA-backend → bygget frontend.
+//   cd frontend && npm run build && npm run e2e
+// Fem trin, der deler én browser og kører efter hinanden: login → Overview → Alarmer → Trends → log ud.
+// Backend, mock-PLC og data oprettes i en midlertidig mappe (harness.mjs) og fjernes igen.
+import { after, before, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { LEVEL_TEXT, TAG_LEVEL, startEnv } from './harness.mjs';
+
+const STEP_MS = 20000;
+
+async function launchBrowser() {
+  const channel = process.env.SCADA_E2E_CHANNEL;           // fx "msedge", hvis Playwrights egen chromium ikke er installeret
+  try {
+    return await chromium.launch(channel ? { channel } : {});
+  } catch (e) {
+    if (channel) throw e;
+    return chromium.launch({ channel: 'msedge' });
+  }
+}
+
+describe('SCADA røgtest', { concurrency: false }, () => {
+  let env;
+  let browser;
+  let page;
+  const pageErrors = [];
+
+  before(async () => {
+    env = await startEnv();
+    browser = await launchBrowser();
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, locale: 'da-DK', timezoneId: 'Europe/Copenhagen' });
+    page = await ctx.newPage();
+    page.setDefaultTimeout(STEP_MS);
+    page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+  });
+
+  after(async () => {
+    await browser?.close();
+    await env?.stop();
+  });
+
+  const go = async (hash) => {
+    await page.evaluate((h) => { location.hash = h; }, hash);
+  };
+
+  test('login: forkert adgangskode afvises, rigtig åbner appen med version i topmenuen', async () => {
+    await page.goto(env.base + '/');
+    await page.getByLabel('Brugernavn').fill(env.adminUser);
+    await page.getByLabel('Adgangskode').fill('forkert-kode-123');
+    await page.getByRole('button', { name: 'Log ind' }).click();
+    await page.getByRole('alert').waitFor();                       // fejlen vises, vi er stadig på login-siden
+    assert.ok(await page.getByLabel('Brugernavn').isVisible());
+
+    await page.getByLabel('Adgangskode').fill(env.adminPass);
+    await page.getByRole('button', { name: 'Log ind' }).click();
+    await page.locator('.menu.user .top').waitFor();
+    assert.match(await page.locator('.menu.user .top').innerText(), /admin/i);
+    // installeret version yderst til højre (CLAUDE.md: "Version i UI")
+    await page.getByText(/v\d+\.\d+\.\d+\s*·\s*b\d+/).first().waitFor();
+  });
+
+  test('Overview: tegningen vises, og et tag er bundet live til værdien fra mock-PLC', async () => {
+    await go('overview');
+    await page.locator('.canvas svg #tank').waitFor({ state: 'attached' });
+    await page.waitForFunction(
+      (src) => new RegExp(src).test(document.querySelector('.canvas svg #niveau_txt')?.textContent ?? ''),
+      LEVEL_TEXT.source,
+    );
+    const live = await page.locator('.canvas svg #niveau_txt').textContent();
+    assert.match(live, LEVEL_TEXT);
+    assert.match(live, /%/);
+  });
+
+  test('Alarmer: grænsealarmen for niveauet er aktiv og vises i tabellen og i klokken', async () => {
+    await go('alarms');
+    const row = page.locator('.t-active tbody tr', { hasText: TAG_LEVEL }).first();
+    await row.waitFor();
+    assert.match(await row.innerText(), /H/);
+    await page.locator('a.bell .count').filter({ hasText: /^[1-9]/ }).waitFor();
+  });
+
+  test('Trends: siden åbner, tagget kan vælges, og grafen tegnes', async () => {
+    await go('trends');
+    await page.getByRole('heading', { name: 'Tags' }).waitFor();
+    const box = page.getByRole('checkbox', { name: /E2E niveau/ });      // listen viser tagets beskrivelse
+    await box.waitFor();
+    await box.check();
+    await page.locator('.charts canvas, .charts .uplot').first().waitFor();
+  });
+
+  test('log ud: sessionen afsluttes og login-siden vises igen', async () => {
+    await page.locator('.menu.user .top').click();
+    await page.getByRole('menuitem', { name: /Log ud/ }).click();
+    await page.getByLabel('Brugernavn').waitFor();
+    const me = await page.evaluate(async () => (await fetch('/api/auth/me')).status);
+    assert.equal(me, 401);
+    assert.deepEqual(pageErrors, [], `uventede sidefejl: ${pageErrors.join(' | ')}`);
+  });
+});

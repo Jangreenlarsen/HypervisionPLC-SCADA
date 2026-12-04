@@ -28,6 +28,7 @@ import contextlib
 import logging
 import time
 from collections import deque
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -47,25 +48,49 @@ SUBSCRIBE_WINDOW_S = 10.0
 FLOOD_MAX = 60                # flere beskeder end dette pr. vindue er en oversvømmelse: forbindelsen lukkes (1008)
 
 
+STATUS_TTL_S = 0.5            # PLC-status beregnes højst så ofte for hele serveren — ikke pr. forbindelse og pr. gennemløb (PERF-3)
+
+
+def _catalog(manager: Any) -> Any:
+    """PLC'er og tags som det delte, gemte billede (PERF-1) — ingen SQL pr. kald. Kun en database uden `catalog()` (testdobbelt) læses direkte."""
+    db = manager.db
+    if hasattr(db, "catalog"):
+        return db.catalog()
+    return SimpleNamespace(plcs=db.list_plcs(), tags=db.list_tags())
+
+
 def _allowed_plcs(manager: Any, visible: set[str] | None) -> set[str] | None:
     """PLC'er en begrænset bruger må se status for: dem, der har tags i brugerens synlige tags. None = alle (ingen begrænsning)."""
     if visible is None:
         return None
-    return {t["plc"] for t in manager.db.list_tags() if t["name"] in visible}
+    return {t["plc"] for t in _catalog(manager).tags if t["name"] in visible}
+
+
+def _shared_status(manager: Any) -> dict[str, dict[str, Any]]:
+    """Status for ALLE PLC'er inkl. fejltekst — beregnet én gang pr. `STATUS_TTL_S` og delt mellem alle forbindelser. Må aldrig sendes
+    uden om `_plc_summary` (som fjerner fejlteksten og de PLC'er, brugeren ikke må se, SIK-7)."""
+    now = time.monotonic()
+    gen = getattr(manager.db, "catalog_gen", None)     # slettet/omdøbt PLC slår igennem straks, ikke først efter TTL
+    cached = getattr(manager, "_ws_status", None)
+    if cached is not None and now - cached[0] < STATUS_TTL_S and cached[2] == gen:
+        return cached[1]            # type: ignore[no-any-return]
+    full: dict[str, dict[str, Any]] = {}
+    for plc in _catalog(manager).plcs:
+        st = manager.status(plc["key"])
+        full[plc["key"]] = {"name": plc["name"], "state": st["state"], "message": st["message"], "sse": st.get("sse", {}).get("state")}
+    try:
+        manager._ws_status = (now, full, gen)
+    except AttributeError:          # (en manager uden plads til attributten: ingen deling, men stadig korrekt)
+        pass
+    return full
 
 
 def _plc_summary(manager: Any, user: CurrentUser, allowed: set[str] | None = None) -> dict[str, Any]:
     """PLC-status til brugeren. Fejlteksten (kan indeholde interne adresser) sendes kun til teknikere og admin (SIK-7);
-    begrænsede brugere får kun de PLC'er, deres tegninger bruger."""
+    begrænsede brugere får kun de PLC'er, deres tegninger bruger. Det delte billede (`_shared_status`) filtreres HER, pr. bruger."""
     detailed = role_at_least(user.role, "engineer")
-    out = {}
-    for plc in manager.db.list_plcs():
-        if allowed is not None and plc["key"] not in allowed:
-            continue
-        st = manager.status(plc["key"])
-        out[plc["key"]] = {"name": plc["name"], "state": st["state"], "message": st["message"] if detailed else "",
-                           "sse": st.get("sse", {}).get("state")}
-    return out
+    return {key: {**st, "message": st["message"] if detailed else ""} for key, st in _shared_status(manager).items()
+            if allowed is None or key in allowed}
 
 
 async def _next_event(queue: asyncio.Queue, alarm_queue: asyncio.Queue,
