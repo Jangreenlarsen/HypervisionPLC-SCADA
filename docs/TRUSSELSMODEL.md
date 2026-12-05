@@ -102,7 +102,6 @@ Der er **ingen diskkryptering og ingen beskyttelse mod en person med fysisk adga
 | Ingen diskkryptering; `secrets.json` i klartekst (0600) | Fysisk tyveri afslører PLC-adgang | Fysisk beskyttelse; skift PLC-adgangskoder ved tyveri |
 | Ingen to-faktor-login | Stjålen adgangskode er nok | Login-låsning, sessionsloft; kun scrypt-adgangskoder (grep `totp`/`2fa` i `backend/app` giver ingen kode). Accepteret restrisiko: MFA er udskudt efter beslutning 2026-12-04 (FEATURES NY-9) |
 | Kompromitteret udgiverkonto + stjålen privat nøgle | Kode som root på alle anlæg | Nøglen er kun hos udgiveren og i GitHub-secret; tilbagekaldelse kræver root på hvert anlæg (`UDGIVELSESPROCES.md`) |
-| paramiko 3.5.1 (PYSEC-2026-2858, SHA-1 i RSA) | SCADA bruger kun Ed25519-klientnøgler | Undtaget til 2027-01-31 (`.github/security/pip-audit-ignore.txt`); opgradering planlagt (FEATURES.md, *Opgradér paramiko til 5.x*) |
 | Admin kan afprøve interne adresser via webhook-test | SSRF mod LAN | Accepteret, kun admin (`ARCHITECTURE.md`, lag 3) |
 | PIN-hash (korte koder) kan knækkes offline af den, der får katastrofekopien | Omgåelse af nøglelås | Katastrofekopi sendes kun til destinationer, der selv slår den til (`KATASTROFEOEVELSE.md`) |
 | Én enhed, ingen hot standby | Tab af overblik, ikke af proces | `docs/REDUNDANS.md` |

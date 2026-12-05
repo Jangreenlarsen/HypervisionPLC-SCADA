@@ -402,3 +402,10 @@ async def test_host_key_is_only_trusted_if_it_matches_the_fingerprint_shown(sche
     assert not r["ok"] and "ikke den, du godkendte" in r["error"] and sched._get(t["id"])["host_key"] is None
     r = await sched.test(t["id"], trust_fingerprint=now_key["fingerprint"])
     assert r["ok"] and sched._get(t["id"])["host_key"]["key"] == "BBBB"
+
+
+def test_host_key_fingerprint_has_one_sha256_prefix():
+    """paramiko giver allerede "SHA256:…"; visningen må ikke få præfikset to gange (set mod en rigtig sshd, v6.51.2)."""
+    from app.services.backup_targets import _sha256_fp
+    assert _sha256_fp("SHA256:abc") == "SHA256:abc"
+    assert _sha256_fp("abc") == "SHA256:abc"

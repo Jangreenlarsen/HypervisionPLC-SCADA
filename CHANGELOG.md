@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.2 build 0523] — 2026-12-05 — paramiko 5.1 (PYSEC-2026-2858 løst); værtsnøglens fingeraftryk vises med ét SHA256-præfiks
+
+`backend/requirements.txt` `paramiko>=5.1,<6`, ny `backend/requirements.lock` (pip-compile i CI, Linux/Python 3.13; ny transitiv `invoke`, BSD-2-Clause). Undtagelsen i `.github/security/pip-audit-ignore.txt` er fjernet. Afprøvet mod en rigtig OpenSSH-server med `_Sftp`/`_Scp`/`_ssh_connect`: ukendt/ændret værtsnøgle afvises, forkert adgangskode afvises, put/list/delete med både SFTP og SCP. Samtidig rettet: fingeraftrykket blev vist som `SHA256:SHA256:…` (paramiko giver allerede præfikset) — `_sha256_fp` med test. `backend/app/services/backup_targets.py`, `backend/tests/test_backup_targets.py`, `docs/SIKKERHED_CI.md`, `docs/TRUSSELSMODEL.md`, `FEATURES.md`.
+
 ## [6.51.1 build 0522] — 2026-12-05 — Ustabile tests: Windows-fillås ved omdøbning og faste frister
 
 Rodårsag til de fleste tilfældige testfejl under parallel kørsel: `os.replace` fejler på Windows med WinError 5, når virusscanneren kortvarigt holder en nyskrevet fil åben (set i `safeio.write_text_durable` → secrets.json, `drawings.staging`, repair-venv). Ny `safeio.replace`: på Linux (drift) uændret ét `os.replace`; kun på Windows prøves igen i op til ca. 2 s. Brugt alle steder, hvor app'en omdøber filer/mapper. Desuden: notifier-testen venter på tælleren i stedet for at antage den (øges først efter svaret), health-alarm- og netconfig-testene har tidsbaserede frister (20 s / 60 s). Fem fulde kørsler i træk uden fejl (før: fejl i ca. hver anden). `backend/app/safeio.py`, `backend/app/storage/files.py`, `backend/app/storage/trends_db.py`, `backend/app/services/backup.py`, `backend/app/services/tls_admin.py`, `backend/app/tool.py`, `backend/tests/test_safeio.py`, `backend/tests/test_notifier.py`, `backend/tests/test_health_alarms.py`, `backend/tests/test_netconfig.py`, `BUGS.md`.

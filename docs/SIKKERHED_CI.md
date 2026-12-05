@@ -26,7 +26,7 @@ Projektet er AGPL-3.0-or-later, så afhængigheder skal være AGPL-kompatible. A
 ## Sådan tilføjes en undtagelse
 Kun efter en begrundet vurdering (og Jans OK for nye afhængigheder). Én linje pr. undtagelse, `#` er kommentar:
 - **Licens**: `.github/security/license-exceptions.txt`, format `pakke | licens | begrundelse`. `licens` er den tekst, SBOM'en angiver (se jobbets log, som viser den i fejlen); ændres pakkens licens, gælder undtagelsen ikke længere og tjekket fejler igen. I dag: `paramiko` (LGPL-2.1+; Pythons classifier har intet versionsnummer).
-- **Sårbarhed**: `.github/security/pip-audit-ignore.txt`, format `ID | begrundelse | udløbsdato (ÅÅÅÅ-MM-DD)`. ID er PYSEC-/GHSA-/CVE-nummeret fra pip-audit. Udløbsdatoen er påkrævet (sæt den kort, højst få måneder); er den passeret, fejler CI, til sårbarheden er vurderet igen — ret biblioteket (`deploy/lock_deps.sh --upgrade`) eller forny undtagelsen med ny begrundelse og dato. I dag: PYSEC-2026-2858 (paramiko; SCADA bruger kun Ed25519-klientnøgler, rettelsen kræver paramiko 5).
+- **Sårbarhed**: `.github/security/pip-audit-ignore.txt`, format `ID | begrundelse | udløbsdato (ÅÅÅÅ-MM-DD)`. ID er PYSEC-/GHSA-/CVE-nummeret fra pip-audit. Udløbsdatoen er påkrævet (sæt den kort, højst få måneder); er den passeret, fejler CI, til sårbarheden er vurderet igen — ret biblioteket (`deploy/lock_deps.sh --upgrade`) eller forny undtagelsen med ny begrundelse og dato. I dag: ingen (PYSEC-2026-2858 for paramiko blev løst med opgraderingen til paramiko 5 i v6.51.2).
 - **npm**: der er ingen undtagelsesfil; ret afhængigheden (`npm audit fix`/opgradering), eller dokumentér i BUGS.md, hvorfor en høj sårbarhed i produktion ikke berører systemet, og aftal med Jan, hvordan trinnet midlertidigt lempes.
 
 ## Lokalt
