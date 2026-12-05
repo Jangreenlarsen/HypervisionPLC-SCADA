@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.2 build 0524] — 2026-12-05 — Låsefil til paramiko 5.1
+
+`backend/requirements.lock` fra CI-workflowets manuelle låsejob (Linux/Python 3.13, uden --upgrade): kun paramiko 3.5.1 → 5.1.0 og ny transitiv invoke 3.0.3; alle andre versioner uændrede.
+
 ## [6.51.2 build 0523] — 2026-12-05 — paramiko 5.1 (PYSEC-2026-2858 løst); værtsnøglens fingeraftryk vises med ét SHA256-præfiks
 
 `backend/requirements.txt` `paramiko>=5.1,<6`, ny `backend/requirements.lock` (pip-compile i CI, Linux/Python 3.13; ny transitiv `invoke`, BSD-2-Clause). Undtagelsen i `.github/security/pip-audit-ignore.txt` er fjernet. Afprøvet mod en rigtig OpenSSH-server med `_Sftp`/`_Scp`/`_ssh_connect`: ukendt/ændret værtsnøgle afvises, forkert adgangskode afvises, put/list/delete med både SFTP og SCP. Samtidig rettet: fingeraftrykket blev vist som `SHA256:SHA256:…` (paramiko giver allerede præfikset) — `_sha256_fp` med test. `backend/app/services/backup_targets.py`, `backend/tests/test_backup_targets.py`, `docs/SIKKERHED_CI.md`, `docs/TRUSSELSMODEL.md`, `FEATURES.md`.
