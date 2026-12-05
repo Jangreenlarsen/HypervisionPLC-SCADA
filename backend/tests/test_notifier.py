@@ -589,7 +589,9 @@ def test_alarm_raise_and_clear_reach_the_webhook_in_batches(api, mock_plc):
     assert body["events"][0]["event"] == "raise" and body["events"][0]["priority"] == "high" and "Kedel" in body["events"][0]["message"]
     mock_plc.state.hr[5] = 100                      # tilbage til normal → ophører
     _wait(lambda: any(e["event"] == "clear" for r in rec.requests for e in json.loads(r.content)["events"]))
-    assert n.sent["webhook"] >= 2 and n.failing() == {}
+    # tælleren øges først, når svaret er modtaget — modtageren kan have set "clear" et øjeblik før (fejlede af og til parallelt)
+    _wait(lambda: n.sent["webhook"] >= 2)
+    assert n.failing() == {}
     ack = api.post("/api/alarms/ack", json={"all": True})
     assert ack.status_code == 200
     time.sleep(0.6)

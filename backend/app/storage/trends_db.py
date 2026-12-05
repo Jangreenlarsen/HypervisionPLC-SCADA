@@ -22,7 +22,6 @@ Nedsampling (NY-5, additiv skemaudvidelse — `CREATE TABLE IF NOT EXISTS`, så 
 from __future__ import annotations
 
 import math
-import os
 import sqlite3
 import logging
 import threading
@@ -31,6 +30,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from .. import safeio
 from ..logthrottle import log_throttle
 
 _SCHEMA = """
@@ -293,7 +293,7 @@ class TrendDatabase:
                 original = self._conn.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
                 if copied != original:
                     raise OSError(f"Kopien har {copied} rækker, originalen {original}")
-                os.replace(tmp, new_path)
+                safeio.replace(tmp, new_path)
                 conn = sqlite3.connect(str(new_path), check_same_thread=False, isolation_level=None)
                 conn.execute("PRAGMA trusted_schema=OFF")
                 conn.execute("PRAGMA journal_mode=WAL")
@@ -315,7 +315,7 @@ class TrendDatabase:
             old.close()
         moved = old_path.with_name(old_path.name + ".moved")
         moved.unlink(missing_ok=True)
-        os.replace(old_path, moved)
+        safeio.replace(old_path, moved)
         for suffix in ("-wal", "-shm"):
             Path(str(old_path) + suffix).unlink(missing_ok=True)
         return moved

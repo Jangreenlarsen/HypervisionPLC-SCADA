@@ -4,6 +4,30 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.2 build 0526] — 2026-12-05 — OTA-testen: låste versioner, den gamle version selv udelukker, springes over
+
+CI's OTA-overgang installerer v6.29.0 med den nye låsefil som constraints; efter paramiko 5 (gammel kræver `paramiko<4`) kunne pip ikke løse det. Constraints filtreres nu mod den gamle versions `requirements.txt` (pip's packaging i et midlertidigt venv), så kun de modstridende pins udelades. `.github/ci/ota-test.sh`.
+
+## [6.51.2 build 0525] — 2026-12-05 — Gamle værtsnøgle-fingeraftryk vises rettet
+
+Destinationer godkendt før v6.51.2 har fingeraftrykket gemt som `SHA256:SHA256:…`; `public()` viser det nu med ét præfiks (kun visning — nøglen kontrolleres på type+key). Test af at en gammel godkendelsesstreng afvises uden at gemme noget (fail-closed). Fra reviewerens forslag. `backend/app/services/backup_targets.py`, `backend/tests/test_backup_targets.py`.
+
+## [6.51.2 build 0524] — 2026-12-05 — Låsefil til paramiko 5.1
+
+`backend/requirements.lock` fra CI-workflowets manuelle låsejob (Linux/Python 3.13, uden --upgrade): kun paramiko 3.5.1 → 5.1.0 og ny transitiv invoke 3.0.3; alle andre versioner uændrede.
+
+## [6.51.2 build 0523] — 2026-12-05 — paramiko 5.1 (PYSEC-2026-2858 løst); værtsnøglens fingeraftryk vises med ét SHA256-præfiks
+
+`backend/requirements.txt` `paramiko>=5.1,<6`, ny `backend/requirements.lock` (pip-compile i CI, Linux/Python 3.13; ny transitiv `invoke`, BSD-2-Clause). Undtagelsen i `.github/security/pip-audit-ignore.txt` er fjernet. Afprøvet mod en rigtig OpenSSH-server med `_Sftp`/`_Scp`/`_ssh_connect`: ukendt/ændret værtsnøgle afvises, forkert adgangskode afvises, put/list/delete med både SFTP og SCP. Samtidig rettet: fingeraftrykket blev vist som `SHA256:SHA256:…` (paramiko giver allerede præfikset) — `_sha256_fp` med test. `backend/app/services/backup_targets.py`, `backend/tests/test_backup_targets.py`, `docs/SIKKERHED_CI.md`, `docs/TRUSSELSMODEL.md`, `FEATURES.md`.
+
+## [6.51.1 build 0522] — 2026-12-05 — Ustabile tests: Windows-fillås ved omdøbning og faste frister
+
+Rodårsag til de fleste tilfældige testfejl under parallel kørsel: `os.replace` fejler på Windows med WinError 5, når virusscanneren kortvarigt holder en nyskrevet fil åben (set i `safeio.write_text_durable` → secrets.json, `drawings.staging`, repair-venv). Ny `safeio.replace`: på Linux (drift) uændret ét `os.replace`; kun på Windows prøves igen i op til ca. 2 s. Brugt alle steder, hvor app'en omdøber filer/mapper. Desuden: notifier-testen venter på tælleren i stedet for at antage den (øges først efter svaret), health-alarm- og netconfig-testene har tidsbaserede frister (20 s / 60 s). Fem fulde kørsler i træk uden fejl (før: fejl i ca. hver anden). `backend/app/safeio.py`, `backend/app/storage/files.py`, `backend/app/storage/trends_db.py`, `backend/app/services/backup.py`, `backend/app/services/tls_admin.py`, `backend/app/tool.py`, `backend/tests/test_safeio.py`, `backend/tests/test_notifier.py`, `backend/tests/test_health_alarms.py`, `backend/tests/test_netconfig.py`, `BUGS.md`.
+
+## [6.51.1 build 0521] — 2026-12-05 — Dagpalettens ok- og alarmfarve når WCAG AA
+
+`--ok` #2e7d32 → #256b29 og `--alarm` #c62828 → #b71c1c i dagpaletten, så tekst i de farver har mindst 4,5:1 mod alle flader (før 3,6–4,4:1 på de grå). Alarmgløden og hvid tekst på alarmflader er uændrede. Backup-sidens ok-tekst bruger nu tokenet i stedet for en fast farve. Kontrasttesten kræver nu 4,5:1 for begge paletter uden undtagelse. `frontend/src/app.css`, `frontend/src/lib/theme.test.ts`, `frontend/src/lib/BackupTargets.svelte`, `BUGS.md`.
+
 ## [6.51.0 build 0520] — 2026-12-04 — QA-6 frontend: Tegn-editoren og symbolguiden delt op
 
 Ren omstrukturering. `pages/DrawEditor.svelte` (2028 → 210 linjer) er en skal om controllere i `lib/draw/*.svelte.ts` (session, drawingIO, drafts, connState, messageCenter, symbolActions, palette) og rene moduler (`editorTypes`, `editorPrefs`, `connCheck`, `messages` med tests) samt komponenter (`DrawToolbar`, menuer, `SizePanel`, `SelectionPanel`, `SymbolPalette`, `DrawDialogs`). `lib/SymbolGuide.svelte` (1453 → 170) bruger ny `lib/guide/` (`guideSession`, `guideEdit`, `guideLogic` med test, en komponent pr. trin + `Look*`). Kladder/autosave, base_version, changeTracker, modalGuard og SIK-10's scoping er flyttet uændret; `engine.ts` urørt. Bevis: 42 skærmbilleder før/efter ved 1600 og 500 px (41 pixel-identiske, 1 med 6 px anti-aliasing), vitest 1502 → 1528, e2e 9/9. `ARCHITECTURE.md`.

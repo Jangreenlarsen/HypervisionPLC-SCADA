@@ -188,7 +188,28 @@ echo "Gammel: $OV build $OB — ny: $NV build $NB"
 # Den gamle version (fra før de låste afhængigheder) henter fra PyPI inden for brede grænser — ikke deterministisk: en ny fastapi
 # sammen med en uforenelig opentelemetry-api gav 500 i /api/health (CI 2026-12-04). Den installeres derfor med den nye pakkes
 # låste versioner som constraints (de ligger inden for den gamle versions grænser).
-tar -xOf "$NEW" scada/backend/requirements.lock | tr -d '\r' | grep -oE '^[A-Za-z0-9][A-Za-z0-9._-]*==[^ \\;]+' > "$T/old-constraints.txt"
+tar -xOf "$NEW" scada/backend/requirements.lock | tr -d '\r' | grep -oE '^[A-Za-z0-9][A-Za-z0-9._-]*==[^ \\;]+' > "$T/old-constraints.txt.all"
+# Låste versioner, den gamle version selv udelukker (fx paramiko 5 mod den gamles paramiko<4, v6.51.2), springes over — ellers
+# kan pip ikke løse dem; resten fastholdes stadig.
+tar -xOf "$OLD" scada/backend/requirements.txt | tr -d '\r' > "$T/old-requirements.txt"
+python3 -m venv "$T/pyfilter"    # systemets python3 har ingen pip; venv'en har (til pip._vendor.packaging)
+"$T/pyfilter/bin/python" - "$T/old-requirements.txt" "$T/old-constraints.txt.all" > "$T/old-constraints.txt" <<'PY'
+import re, sys
+from pip._vendor.packaging.requirements import Requirement
+norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+spec = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.split("#", 1)[0].strip()
+    if line and not line.startswith("-"):
+        r = Requirement(line)
+        spec[norm(r.name)] = r.specifier
+for pin in open(sys.argv[2], encoding="utf-8"):
+    name, ver = pin.strip().split("==", 1)
+    if norm(name) in spec and not spec[norm(name)].contains(ver, prereleases=True):
+        print(f"springer over: {pin.strip()} (gammel kræver {spec[norm(name)]})", file=sys.stderr)
+        continue
+    print(pin.strip())
+PY
 install_old() {
     mkdir -p "$T/old"
     tar -xf "$OLD" -C "$T/old"

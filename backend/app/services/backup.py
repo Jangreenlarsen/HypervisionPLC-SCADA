@@ -36,6 +36,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from .. import safeio
 from ..config import read_version
 from ..logthrottle import log_throttle
 from ..storage.files import DrawingFiles
@@ -394,7 +395,7 @@ class BackupService:
                         gz.write(view[i:i + MB])
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, path)
+            safeio.replace(tmp, path)
             _fsync_dir(self.backup_dir)
         finally:
             tmp.unlink(missing_ok=True)
@@ -478,7 +479,7 @@ class BackupService:
                     shutil.copyfileobj(src, gz, MB)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, path)
+            safeio.replace(tmp, path)
             _fsync_dir(self.backup_dir)
         finally:
             for p in (raw, clean, tmp):

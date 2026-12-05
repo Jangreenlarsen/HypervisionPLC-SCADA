@@ -7,9 +7,9 @@
   --text: #1f1f1f;
   --muted: #5c5c5c;
   --accent: #1f5f99;
-  --ok: #2e7d32;
+  --ok: #256b29;     /* WCAG AA (≥ 4,5:1) som tekst mod --bg, --panel, --panel-2 og hvid (4,6–6,5:1) */
   --warn: #8a5100;   /* WCAG AA (≥ 4,5:1) som tekst mod --bg, --panel og hvid; hvid tekst på --warn: 6,5:1 */
-  --alarm: #c62828;
+  --alarm: #b71c1c;  /* WCAG AA (≥ 4,5:1) som tekst mod alle flader (4,7–6,6:1); gløden (--alarm-glow) er uændret */
   --writable: #6a1b9a;
   --radius: 4px;
   /* Flader og tilstandsfarver, der skifter i natvisning (NY-10): ét sted, så komponenterne aldrig hårdkoder en lys flade */

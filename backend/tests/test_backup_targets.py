@@ -402,3 +402,33 @@ async def test_host_key_is_only_trusted_if_it_matches_the_fingerprint_shown(sche
     assert not r["ok"] and "ikke den, du godkendte" in r["error"] and sched._get(t["id"])["host_key"] is None
     r = await sched.test(t["id"], trust_fingerprint=now_key["fingerprint"])
     assert r["ok"] and sched._get(t["id"])["host_key"]["key"] == "BBBB"
+
+
+def test_host_key_fingerprint_has_one_sha256_prefix():
+    """paramiko giver allerede "SHA256:…"; visningen må ikke få præfikset to gange (set mod en rigtig sshd, v6.51.2)."""
+    from app.services.backup_targets import _sha256_fp
+    assert _sha256_fp("SHA256:abc") == "SHA256:abc"
+    assert _sha256_fp("abc") == "SHA256:abc"
+
+
+@pytest.mark.anyio
+async def test_old_double_prefix_trust_string_is_refused_and_nothing_is_saved(sched):
+    """Klikket "Test" før v6.51.2 og "Godkend" efter: det gamle "SHA256:SHA256:…" matcher ikke → afvist, intet gemt (fail-closed)."""
+    t = _target(sched)
+    key = {"type": "ssh-ed25519", "key": "AAAA", "fingerprint": "ssh-ed25519 SHA256:abc"}
+
+    def factory(target, seen=None):
+        if not target.get("host_key"):
+            seen.append(key)
+            raise bt.HostKeyError("Værtsnøglen er ikke godkendt endnu")
+        return FakeRemote(target, sched._secret(target["id"]))
+
+    sched.transport_factory = factory
+    r = await sched.test(t["id"], trust_fingerprint="ssh-ed25519 SHA256:SHA256:abc")
+    assert not r["ok"] and "ikke den, du godkendte" in r["error"] and sched._get(t["id"])["host_key"] is None
+
+
+def test_old_double_prefix_fingerprint_is_shown_corrected(sched):
+    t = _target(sched)
+    sched._set_host_key(t["id"], {"type": "ssh-ed25519", "key": "AAAA", "fingerprint": "ssh-ed25519 SHA256:SHA256:abc"})
+    assert sched.public(sched._get(t["id"]))["host_key"] == "ssh-ed25519 SHA256:abc"

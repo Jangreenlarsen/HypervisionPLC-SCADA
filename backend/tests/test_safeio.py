@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from app import maint, tool
+from app import maint, safeio, tool
 from app.config import Settings
 from app.safeio import SafeDir, UnsafePath, read_nofollow, refuse_symlinks
 from tests.test_tool import env, make_db  # noqa: F401  (fixture + hjælper)
@@ -483,3 +483,43 @@ def test_in_datadir_handles_a_symlinked_data_directory(tmp_path):
     assert tool._in_datadir(real / "backups" / "x.db", link)
     assert tool._in_datadir(link / "backups" / "x.db", real)
     assert not tool._in_datadir(tmp_path / "andet" / "x.db", real)
+
+
+# ---- replace: kun Windows prøver igen ved PermissionError (virusscanner/indeksering); Linux er ét os.replace
+
+def _flaky_replace(fails: int):
+    calls = []
+
+    def fake(src, dst):
+        calls.append((src, dst))
+        if len(calls) <= fails:
+            raise PermissionError(5, "Access is denied")
+    return fake, calls
+
+
+def test_replace_retries_permission_error_on_windows(monkeypatch):
+    fake, calls = _flaky_replace(2)
+    monkeypatch.setattr(safeio, "_WINDOWS", True)
+    monkeypatch.setattr(safeio.os, "replace", fake)
+    monkeypatch.setattr(safeio.time, "sleep", lambda s: None)
+    safeio.replace("a", "b")
+    assert len(calls) == 3
+
+
+def test_replace_gives_up_on_windows_after_the_last_try(monkeypatch):
+    fake, calls = _flaky_replace(99)
+    monkeypatch.setattr(safeio, "_WINDOWS", True)
+    monkeypatch.setattr(safeio.os, "replace", fake)
+    monkeypatch.setattr(safeio.time, "sleep", lambda s: None)
+    with pytest.raises(PermissionError):
+        safeio.replace("a", "b")
+    assert len(calls) == 7
+
+
+def test_replace_does_not_retry_on_linux(monkeypatch):
+    fake, calls = _flaky_replace(1)
+    monkeypatch.setattr(safeio, "_WINDOWS", False)
+    monkeypatch.setattr(safeio.os, "replace", fake)
+    with pytest.raises(PermissionError):
+        safeio.replace("a", "b")
+    assert len(calls) == 1

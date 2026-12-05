@@ -31,6 +31,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from .. import safeio
 from .errors import ServiceError
 
 log = logging.getLogger("scada.tls")
@@ -395,7 +396,7 @@ class TlsAdmin:
             self._write_private(tmp / "privkey.pem", key)
             self._write_private(tmp / "fullchain.pem", cert)
             shutil.rmtree(pending, ignore_errors=True)
-            tmp.rename(pending)
+            safeio.replace(tmp, pending)
         return self._apply(source, "install", warnings, prepare)
 
     def _apply(self, source: str, action: str, warnings: list[str], prepare: Any = None) -> dict[str, Any]:

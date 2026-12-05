@@ -266,6 +266,11 @@ class _Transport:
         return str(PurePosixPath(self.t["path"] or ".") / name)
 
 
+def _sha256_fp(fp: str) -> str:
+    """paramiko's PKey.fingerprint har allerede formen "SHA256:…" (3.x og 5.x) — før blev præfikset sat på en gang til ("SHA256:SHA256:…")."""
+    return fp if fp.startswith("SHA256:") else f"SHA256:{fp}"
+
+
 def _ssh_connect(t: dict[str, Any], secret: Callable[[str], str | None], seen_key: list[Any] | None = None) -> Any:
     import paramiko
     sock = socket.create_connection((t["host"], t["port"]), timeout=TIMEOUT_S)
@@ -273,7 +278,7 @@ def _ssh_connect(t: dict[str, Any], secret: Callable[[str], str | None], seen_ke
     tr.banner_timeout = tr.auth_timeout = TIMEOUT_S
     tr.start_client(timeout=TIMEOUT_S)
     key = tr.get_remote_server_key()
-    fp = f"{key.get_name()} SHA256:{key.fingerprint}" if hasattr(key, "fingerprint") else f"{key.get_name()} {key.get_base64()[:16]}"
+    fp = f"{key.get_name()} {_sha256_fp(key.fingerprint)}" if hasattr(key, "fingerprint") else f"{key.get_name()} {key.get_base64()[:16]}"
     stored = t.get("host_key")
     if seen_key is not None:
         seen_key.append({"type": key.get_name(), "key": key.get_base64(), "fingerprint": fp})
@@ -630,7 +635,8 @@ class BackupScheduler:
         sec = self._secret(t["id"])
         pub = self.secrets.get_secret(SECRET_SECTION, f"{t['id']}.public_key")
         return {"send_db": False, **{k: v for k, v in t.items() if k != "host_key"},
-                "host_key": t["host_key"]["fingerprint"] if t.get("host_key") else None,
+                # godkendt før v6.51.2: fingeraftrykket blev gemt som "SHA256:SHA256:…" — vises rettet (kun visning; nøglen tjekkes på type+key)
+                "host_key": t["host_key"]["fingerprint"].replace("SHA256:SHA256:", "SHA256:") if t.get("host_key") else None,
                 "has_password": sec("password") is not None, "public_key": pub,
                 "last": self.results.get(t["id"]), "fails": self.fails.get(t["id"], 0),
                 "uploads": self.uploads.get(t["id"], {"ok": 0, "error": 0}),

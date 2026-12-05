@@ -2,6 +2,15 @@
 
 ---
 
+## v6.51.2 — 2026-12-05 — Sikkerhedsopdatering af SSH-biblioteket
+
+- Biblioteket til backup over SFTP/SCP (paramiko) er opdateret til version 5.1, som lukker en kendt svaghed. Backup-destinationer virker som før.
+- Værtsnøglens fingeraftryk vises nu korrekt (før stod "SHA256:" to gange).
+
+## v6.51.1 — 2026-12-05 — Bedre læsbarhed af grøn og rød tekst
+
+- Grøn (ok) og rød (alarm) tekst i dagvisningen er gjort en anelse mørkere, så den kan læses tydeligt på de grå flader (WCAG AA).
+
 ## v6.51.0 — 2026-12-04 — Natvisning og kiosk
 
 - **Natvisning**: et dæmpet mørkt tema til kontrolrum om natten — vælg Dag, Nat eller Automatisk (efter klokken eller computerens indstilling) i brugermenuen. Alarmfarverne beholder deres betydning.
