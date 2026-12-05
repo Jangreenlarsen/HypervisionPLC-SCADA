@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from . import envcheck
+from . import safeio
 from .safeio import SafeDir, UnsafePath, drop_privileges, read_nofollow, refuse_symlinks
 
 APP = Path(os.environ.get("SCADA_APP_DIR") or "/opt/hypervisionplc-scada")      # (ikke det generiske "APP": det kan arves fra miljøet)
@@ -407,7 +408,7 @@ def cmd_repair_venv(a: argparse.Namespace) -> int:
         """Det nye miljø kasseres, og det gamle (hvis der var et) sættes tilbage på sin plads; virkede det, startes tjenesten igen."""
         shutil.rmtree(venv, ignore_errors=True)
         if os.path.lexists(old):
-            os.rename(old, venv)
+            safeio.replace(old, venv)
         say(why)
         if was_working:
             run(["systemctl", "start", UNITS["scada"]], 120)
@@ -421,7 +422,7 @@ def cmd_repair_venv(a: argparse.Namespace) -> int:
     # plads, og det gamle ligger imens som venv.old
     try:
         if os.path.lexists(venv):
-            os.rename(venv, old)
+            safeio.replace(venv, old)
     except OSError as exc:
         say(f"Det nuværende venv kunne ikke flyttes ({exc}) — afbrudt, intet er ændret.")
         if was_working:
@@ -851,12 +852,12 @@ def switch_link(link: Path, target: str) -> None:
         os.unlink(tmp)
     os.symlink(target, tmp, target_is_directory=True)
     try:
-        os.replace(tmp, link)
+        os.replace(tmp, link)     # bevidst uden safeio.replace's genforsøg: Windows-reserven nedenfor tager PermissionError straks
     except PermissionError:
         if os.name != "nt":
             raise
         os.rmdir(link) if link.is_dir() and not link.is_symlink() else os.unlink(link)    # (Windows/udvikling: ikke atomisk)
-        os.replace(tmp, link)
+        safeio.replace(tmp, link)
     getattr(os, "sync", lambda: None)()
 
 
@@ -943,7 +944,7 @@ def snapshot_db(s: Any, dest: Path) -> int | None:
                 shutil.copyfileobj(f, out, 1024 * 1024)
                 out.flush()
                 os.fsync(out.fileno())
-        os.replace(part, dest)
+        safeio.replace(part, dest)
     finally:
         with drop_privileges(s.data_dir):
             shutil.rmtree(work, ignore_errors=True)

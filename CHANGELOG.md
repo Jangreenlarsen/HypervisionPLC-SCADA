@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.1 build 0522] — 2026-12-05 — Ustabile tests: Windows-fillås ved omdøbning og faste frister
+
+Rodårsag til de fleste tilfældige testfejl under parallel kørsel: `os.replace` fejler på Windows med WinError 5, når virusscanneren kortvarigt holder en nyskrevet fil åben (set i `safeio.write_text_durable` → secrets.json, `drawings.staging`, repair-venv). Ny `safeio.replace`: på Linux (drift) uændret ét `os.replace`; kun på Windows prøves igen i op til ca. 2 s. Brugt alle steder, hvor app'en omdøber filer/mapper. Desuden: notifier-testen venter på tælleren i stedet for at antage den (øges først efter svaret), health-alarm- og netconfig-testene har tidsbaserede frister (20 s / 60 s). Fem fulde kørsler i træk uden fejl (før: fejl i ca. hver anden). `backend/app/safeio.py`, `backend/app/storage/files.py`, `backend/app/storage/trends_db.py`, `backend/app/services/backup.py`, `backend/app/services/tls_admin.py`, `backend/app/tool.py`, `backend/tests/test_safeio.py`, `backend/tests/test_notifier.py`, `backend/tests/test_health_alarms.py`, `backend/tests/test_netconfig.py`, `BUGS.md`.
+
 ## [6.51.1 build 0521] — 2026-12-05 — Dagpalettens ok- og alarmfarve når WCAG AA
 
 `--ok` #2e7d32 → #256b29 og `--alarm` #c62828 → #b71c1c i dagpaletten, så tekst i de farver har mindst 4,5:1 mod alle flader (før 3,6–4,4:1 på de grå). Alarmgløden og hvid tekst på alarmflader er uændrede. Backup-sidens ok-tekst bruger nu tokenet i stedet for en fast farve. Kontrasttesten kræver nu 4,5:1 for begge paletter uden undtagelse. `frontend/src/app.css`, `frontend/src/lib/theme.test.ts`, `frontend/src/lib/BackupTargets.svelte`, `BUGS.md`.

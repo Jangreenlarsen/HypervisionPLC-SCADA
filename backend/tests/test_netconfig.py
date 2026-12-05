@@ -233,8 +233,10 @@ def run(env, timeout=60):
     subprocess.run([SH, str(SCRIPT)], env=env, check=False, timeout=timeout)
 
 
-def wait_for_state(tmp, state):
-    for _ in range(200):
+def wait_for_state(tmp, state, timeout=60.0):
+    # Fristen er tid, ikke antal forsøg: Git Bash' sh starter langsomt under parallel kørsel (fejlede af og til ved 20 s)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         try:
             if status(tmp)["state"] == state:
                 return

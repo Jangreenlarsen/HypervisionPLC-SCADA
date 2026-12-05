@@ -183,7 +183,7 @@ def api(tmp_path):
         yield c
 
 
-def _wait(predicate, timeout=8.0):
+def _wait(predicate, timeout=20.0):   # rigelig frist: under parallel kørsel kan baggrundsløkken være forsinket
     deadline = time.monotonic() + timeout
     while not (value := predicate()):
         if time.monotonic() > deadline:

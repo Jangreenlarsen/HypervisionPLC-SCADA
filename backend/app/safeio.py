@@ -18,6 +18,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Iterator
@@ -59,6 +60,25 @@ def read_nofollow(path: Path | str, limit: int = 1024 * 1024) -> bytes:
             os.close(fd)
 
 
+_WINDOWS = os.name == "nt"
+
+
+def replace(src: Path | str, dst: Path | str) -> None:
+    """os.replace (fil eller mappe). På Linux (drift) præcis ét os.replace. Kun på Windows (udviklingsmaskinen) prøves igen i op til
+    ca. 2 s ved PermissionError (WinError 5/32): virusscanneren eller indekseringen holder kortvarigt en nyskrevet fil åben, hvilket gav
+    tilfældige testfejl under parallel kørsel (BUGS: tidsfølsomme tests)."""
+    if not _WINDOWS:
+        os.replace(src, dst)
+        return
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.6, 0.8):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(src, dst)
+
+
 def write_text_durable(path: Path | str, text: str, mode: int | None = None) -> None:
     """Atomisk og holdbar tekstfil (DRI-6): midlertidig fil → fsync → omdøbning → fsync af mappen.
 
@@ -79,7 +99,7 @@ def write_text_durable(path: Path | str, text: str, mode: int | None = None) -> 
             if hasattr(os, "fchmod"):
                 os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        replace(tmp, path)
     except BaseException:
         try:
             tmp.unlink()
@@ -205,7 +225,7 @@ class SafeDir:
         if self.fd is not None:
             os.replace(s, d, src_dir_fd=self.fd, dst_dir_fd=self.fd)
         else:
-            os.replace(s, d)
+            replace(s, d)
 
     def subdir(self, name: str, *, create: bool = False, mode: int = 0o750, owner: tuple[int, int] | None = None) -> "SafeDir":
         """En undermappe (aldrig et symlink). `create`: oprettes, hvis den mangler, og gives `owner`."""

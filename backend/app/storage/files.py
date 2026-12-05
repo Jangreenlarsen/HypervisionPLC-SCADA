@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import threading
 from pathlib import Path
+
+from ..safeio import replace
 
 _SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 
@@ -29,7 +30,7 @@ class DrawingFiles:
         d.mkdir(parents=True, exist_ok=True)
         tmp = d / f"v{version}.svg.tmp"
         tmp.write_text(svg, encoding="utf-8")
-        os.replace(tmp, d / f"v{version}.svg")
+        replace(tmp, d / f"v{version}.svg")
 
     def read(self, drawing_id: str, version: int) -> str | None:
         path = self._dir(drawing_id) / f"v{version}.svg"
@@ -81,13 +82,13 @@ class DrawingFiles:
         """Byt staging ind som aktiv; returnerer den gamle mappe (til tilbagerulning/sletning)."""
         old = self.root.with_name(self.root.name + ".old")
         shutil.rmtree(old, ignore_errors=True)
-        os.replace(self.root, old)
-        os.replace(staging, self.root)
+        replace(self.root, old)
+        replace(staging, self.root)
         return old
 
     def swap_back(self, old: Path) -> None:
         failed = self.root.with_name(self.root.name + ".failed")
         shutil.rmtree(failed, ignore_errors=True)
-        os.replace(self.root, failed)
-        os.replace(old, self.root)
+        replace(self.root, failed)
+        replace(old, self.root)
         shutil.rmtree(failed, ignore_errors=True)
