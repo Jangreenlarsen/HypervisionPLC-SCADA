@@ -236,5 +236,5 @@
   .nowrap { white-space: nowrap; }
   .ok-box { background: #e8f5e9; border-color: #a5d6a7; }
   .error-text { color: var(--err, #b3261e); }
-  .ok-text { color: #2e7d32; }
+  .ok-text { color: var(--ok); }
 </style>

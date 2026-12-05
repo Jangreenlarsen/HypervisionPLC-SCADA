@@ -149,10 +149,8 @@ describe('farvetokens: kontrast (WCAG AA ≥ 4,5:1 for tekst, ≥ 3:1 for grafik
   for (const [name, T] of [['dag', DAY], ['nat', NIGHT]] as const) {
     it(`${name}: tekst- og alarmfarver mod alle flader`, () => {
       for (const s of surfaces) for (const t of textTokens) {
-        // Kendt hul i dagvisningen (eksisterede før NY-10, uændret for ikke at flytte dagens udseende): --ok og --alarm når 3,6-4,4:1 på de
-        // grå flader (fed/stor tekst og ikoner: ≥ 3:1). Natvisning opfylder AA fuldt ud.
-        const gap = name === 'dag' && (t === '--ok' || t === '--alarm');
-        expect(contrast(T[t], T[s]), `${t} på ${s} (${name})`).toBeGreaterThanOrEqual(gap ? 3 : 4.5);
+        // Dagens --ok og --alarm blev gjort mørkere i v6.51.1 (før 3,6-4,4:1 på de grå flader); begge paletter opfylder nu AA fuldt ud.
+        expect(contrast(T[t], T[s]), `${t} på ${s} (${name})`).toBeGreaterThanOrEqual(4.5);
       }
     });
     it(`${name}: hvid tekst på knap-, advarsel- og alarmflader`, () => {

@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.1 build 0521] — 2026-12-05 — Dagpalettens ok- og alarmfarve når WCAG AA
+
+`--ok` #2e7d32 → #256b29 og `--alarm` #c62828 → #b71c1c i dagpaletten, så tekst i de farver har mindst 4,5:1 mod alle flader (før 3,6–4,4:1 på de grå). Alarmgløden og hvid tekst på alarmflader er uændrede. Backup-sidens ok-tekst bruger nu tokenet i stedet for en fast farve. Kontrasttesten kræver nu 4,5:1 for begge paletter uden undtagelse. `frontend/src/app.css`, `frontend/src/lib/theme.test.ts`, `frontend/src/lib/BackupTargets.svelte`, `BUGS.md`.
+
 ## [6.51.0 build 0520] — 2026-12-04 — QA-6 frontend: Tegn-editoren og symbolguiden delt op
 
 Ren omstrukturering. `pages/DrawEditor.svelte` (2028 → 210 linjer) er en skal om controllere i `lib/draw/*.svelte.ts` (session, drawingIO, drafts, connState, messageCenter, symbolActions, palette) og rene moduler (`editorTypes`, `editorPrefs`, `connCheck`, `messages` med tests) samt komponenter (`DrawToolbar`, menuer, `SizePanel`, `SelectionPanel`, `SymbolPalette`, `DrawDialogs`). `lib/SymbolGuide.svelte` (1453 → 170) bruger ny `lib/guide/` (`guideSession`, `guideEdit`, `guideLogic` med test, en komponent pr. trin + `Look*`). Kladder/autosave, base_version, changeTracker, modalGuard og SIK-10's scoping er flyttet uændret; `engine.ts` urørt. Bevis: 42 skærmbilleder før/efter ved 1600 og 500 px (41 pixel-identiske, 1 med 6 px anti-aliasing), vitest 1502 → 1528, e2e 9/9. `ARCHITECTURE.md`.
