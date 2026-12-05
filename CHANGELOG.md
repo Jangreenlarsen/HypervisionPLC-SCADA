@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.2 build 0526] — 2026-12-05 — OTA-testen: låste versioner, den gamle version selv udelukker, springes over
+
+CI's OTA-overgang installerer v6.29.0 med den nye låsefil som constraints; efter paramiko 5 (gammel kræver `paramiko<4`) kunne pip ikke løse det. Constraints filtreres nu mod den gamle versions `requirements.txt` (pip's packaging i et midlertidigt venv), så kun de modstridende pins udelades. `.github/ci/ota-test.sh`.
+
 ## [6.51.2 build 0525] — 2026-12-05 — Gamle værtsnøgle-fingeraftryk vises rettet
 
 Destinationer godkendt før v6.51.2 har fingeraftrykket gemt som `SHA256:SHA256:…`; `public()` viser det nu med ét præfiks (kun visning — nøglen kontrolleres på type+key). Test af at en gammel godkendelsesstreng afvises uden at gemme noget (fail-closed). Fra reviewerens forslag. `backend/app/services/backup_targets.py`, `backend/tests/test_backup_targets.py`.
