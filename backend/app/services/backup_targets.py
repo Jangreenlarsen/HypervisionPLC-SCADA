@@ -635,7 +635,8 @@ class BackupScheduler:
         sec = self._secret(t["id"])
         pub = self.secrets.get_secret(SECRET_SECTION, f"{t['id']}.public_key")
         return {"send_db": False, **{k: v for k, v in t.items() if k != "host_key"},
-                "host_key": t["host_key"]["fingerprint"] if t.get("host_key") else None,
+                # godkendt før v6.51.2: fingeraftrykket blev gemt som "SHA256:SHA256:…" — vises rettet (kun visning; nøglen tjekkes på type+key)
+                "host_key": t["host_key"]["fingerprint"].replace("SHA256:SHA256:", "SHA256:") if t.get("host_key") else None,
                 "has_password": sec("password") is not None, "public_key": pub,
                 "last": self.results.get(t["id"]), "fails": self.fails.get(t["id"], 0),
                 "uploads": self.uploads.get(t["id"], {"ok": 0, "error": 0}),

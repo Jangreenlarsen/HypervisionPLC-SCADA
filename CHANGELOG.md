@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.2 build 0525] — 2026-12-05 — Gamle værtsnøgle-fingeraftryk vises rettet
+
+Destinationer godkendt før v6.51.2 har fingeraftrykket gemt som `SHA256:SHA256:…`; `public()` viser det nu med ét præfiks (kun visning — nøglen kontrolleres på type+key). Test af at en gammel godkendelsesstreng afvises uden at gemme noget (fail-closed). Fra reviewerens forslag. `backend/app/services/backup_targets.py`, `backend/tests/test_backup_targets.py`.
+
 ## [6.51.2 build 0524] — 2026-12-05 — Låsefil til paramiko 5.1
 
 `backend/requirements.lock` fra CI-workflowets manuelle låsejob (Linux/Python 3.13, uden --upgrade): kun paramiko 3.5.1 → 5.1.0 og ny transitiv invoke 3.0.3; alle andre versioner uændrede.
