@@ -64,13 +64,13 @@ def storage_info(data_dir: Path) -> dict[str, Any]:
 
 
 def parse_ip_addr(text: str) -> list[dict[str, Any]]:
-    """`ip -j addr` → netkort (uden loopback) med MAC, link og IPv4-adresser."""
+    """`ip -j addr` → netkort (uden loopback) med MAC, link og IPv4-adresser (`dynamic` = adressen har en levetid, dvs. fra DHCP)."""
     out = []
     for link in json.loads(text):
         name = link.get("ifname", "")
         if name == "lo" or "LOOPBACK" in (link.get("flags") or []):
             continue
-        addrs = [{"ip": a["local"], "prefix": a.get("prefixlen")}
+        addrs = [{"ip": a["local"], "prefix": a.get("prefixlen"), "dynamic": bool(a.get("dynamic"))}
                  for a in link.get("addr_info", []) if a.get("family") == "inet" and a.get("local")]
         out.append({"name": name, "mac": link.get("address") or "", "state": (link.get("operstate") or "").lower(),
                     "addresses": addrs})

@@ -108,6 +108,18 @@ def test_tilstandsmaskine_bekraeft_kun_naar_der_venter(tmp_path):
     assert svc.status()["saved"]["ip"] == "10.1.1.50"
 
 
+@pytest.mark.parametrize("mode", ["dhcp", "dhcp_static", "dhcp_fallback"])
+def test_dns_med_dhcp_afvises_paa_ifupdown_men_ikke_med_networkmanager(tmp_path, mode):
+    svc, state = make_service(tmp_path)
+    cfg = netconfig.validate_network({**STATIC, "mode": mode, "dns": ["10.1.1.1"]}, ["eth0"])
+    (state / "capabilities").write_text("backend=ifupdown\ndhcp=1\n")
+    with pytest.raises(ServiceError, match="vælg Fast IP"):
+        svc.request_apply(cfg, "admin")
+    assert not (tmp_path / "config" / "network.request").exists()
+    (state / "capabilities").write_text("backend=nm\ndhcp=1\n")
+    assert svc.request_apply(cfg, "admin")["state"] == "queued"
+
+
 def test_udloebet_frist_giver_stalled_og_gemmer_ikke(tmp_path):
     svc, state = make_service(tmp_path)
     svc.request_apply(netconfig.validate_network(STATIC, ["eth0"]), "admin")

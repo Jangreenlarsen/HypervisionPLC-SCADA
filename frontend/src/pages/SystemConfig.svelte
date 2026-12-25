@@ -3,10 +3,11 @@
   import { ask } from '../lib/ask';
   import { api, get } from '../lib/api';
   import { checkLines, confirmBody, needsAck, type NetChecks } from '../lib/netChecks';
+  import { dnsEditable, onlyDns, startSetup, type NicAddr } from '../lib/netForm';
   import TimeConfig from '../lib/TimeConfig.svelte';
   import { rollupDeleteText, rollupLowered, type RollupImpact } from '../lib/trendRollup';
 
-  interface Nic { name: string; mac: string; state: string; addresses: { ip: string; prefix: number | null }[] }
+  interface Nic { name: string; mac: string; state: string; addresses: NicAddr[] }
   interface Config {
     storage: { path: string; files: { name: string; size: number }[]; folders: { name: string; size: number }[];
       disk: { total: number; used: number; free: number } | null };
@@ -117,19 +118,17 @@
     idle: '', queued: 'Anmodning sendt …', applying: 'Anvender …', waiting_confirm: 'Venter på din bekræftelse',
     confirmed: 'Bekræftet', reverted: 'Gendannet', failed: 'Mislykkedes', stalled: 'Hjælperen svarer ikke',
   };
+  const nicAddrs = (): NicAddr[] => cfg?.network.interfaces.find((n) => n.name === nIface)?.addresses ?? [];
   const dnsList = (): string[] => nDns.split(/[\s,;]+/).filter(Boolean);
+  const dnsOnly = $derived(onlyDns(net?.backend, nMode, nIp, nPrefix ?? 0, nGateway, nicAddrs(), cfg?.network.gateway ?? '', dnsList()));
   const left = $derived(net?.deadline ? Math.max(0, Math.ceil(net.deadline - now)) : 0);
 
   function fillNet(t: NetTarget | null): void {
     const nic = cfg?.network.interfaces ?? [];
     nIface = t?.interface && nic.some((n) => n.name === t.interface) ? t.interface : (nic[0]?.name ?? '');
-    const first = nic.find((n) => n.name === nIface)?.addresses[0];
-    nMode = t?.mode ?? 'dhcp';
-    nIp = t?.ip || first?.ip || '';
-    nPrefix = t?.prefix || first?.prefix || 24;
-    nGateway = t?.gateway ?? cfg?.network.gateway ?? '';
-    nDns = (t?.dns ?? cfg?.network.dns ?? []).join(', ');
-    nHost = t?.hostname || cfg?.network.hostname || '';
+    const live = { gateway: cfg?.network.gateway ?? '', dns: cfg?.network.dns ?? [], hostname: cfg?.network.hostname ?? '' };
+    const s = startSetup(t, nic.find((n) => n.name === nIface)?.addresses ?? [], live);
+    nMode = s.mode; nIp = s.ip; nPrefix = s.prefix ?? 24; nGateway = s.gateway; nDns = s.dns.join(', '); nHost = s.hostname;
     nFallback = t?.fallback_after || 5;
   }
 
@@ -143,7 +142,10 @@
       else netError = (e as Error).message;
     }
     now = Date.now() / 1000;
-    if (net && !net.busy && poll) { clearInterval(poll); poll = null; }
+    if (net && !net.busy && poll) {
+      clearInterval(poll); poll = null;
+      if (net.state === 'confirmed') await refresh();      // vis de nye værdier (også uden bekræftelse: ren DNS-ændring)
+    }
   }
   function startPolling(): void {
     if (!poll) poll = setInterval(refreshNet, 2000);
@@ -151,15 +153,20 @@
 
   async function applyNet(): Promise<void> {
     netError = '';
-    const msg = nMode === 'dhcp'
+    const fixed = nicAddrs().find((a) => a.dynamic === false);
+    const warn = nMode !== 'static' && fixed
+      ? `Maskinen har i dag fast IP ${fixed.ip}. Findes der ingen DHCP-server på nettet, mister den forbindelsen, til den gamle opsætning er gendannet.\n\n` : '';
+    const msg = dnsOnly
+      ? 'Gem DNS og værtsnavn?\n\nAdressen er uændret, så netkortet afbrydes normalt ikke. Beder siden alligevel om en bekræftelse, så tryk Bekræft.'
+      : warn + (nMode === 'dhcp'
       ? 'Skift til DHCP?\n\nAdressen bestemmes af routeren og kan ændre sig. Du får 90 sekunder til at åbne siden på den nye adresse og trykke Bekræft — ellers gendannes den gamle opsætning.'
-      : `Skift til ${MODE_TEXT[nMode]} med ${nIp}/${nPrefix}?\n\nDu får 90 sekunder til at åbne siden på ${nIp} og trykke Bekræft — ellers gendannes den gamle opsætning automatisk.`;
+      : `Skift til ${MODE_TEXT[nMode]} med ${nIp}/${nPrefix}?\n\nDu får 90 sekunder til at åbne siden på ${nIp} og trykke Bekræft — ellers gendannes den gamle opsætning automatisk.`);
     if (!await ask(msg, { danger: true })) return;
     netBusy = true;
     try {
       net = await api<NetState>('PUT', '/api/system/config/network', {
         interface: nIface, mode: nMode, ip: nMode === 'dhcp' ? '' : nIp, prefix: nMode === 'dhcp' ? 0 : Number(nPrefix),
-        gateway: nMode === 'static' || nMode === 'dhcp_fallback' ? nGateway : '', dns: dnsList(), hostname: nHost,
+        gateway: nMode === 'static' || nMode === 'dhcp_fallback' ? nGateway : '', dns: dnsEditable(net?.backend, nMode) ? dnsList() : [], hostname: nHost,
         fallback_after: Number(nFallback),
       });
       startPolling();
@@ -481,12 +488,20 @@
         {#if nMode === 'static' || nMode === 'dhcp_fallback'}
           <label>Gateway (valgfri) <input bind:value={nGateway} placeholder="192.168.1.1" disabled={net.busy} /></label>
         {/if}
-        <label>DNS-servere (kommasepareret, højst 3){nMode === 'static' ? '' : ' — tom = fra DHCP'}
-          <input bind:value={nDns} placeholder="192.168.1.1, 8.8.8.8" disabled={net.busy} />
-        </label>
+        {#if dnsEditable(net.backend, nMode)}
+          <label>DNS-servere (kommasepareret, højst 3){nMode === 'static' ? '' : ' — tom = fra DHCP'}
+            <input bind:value={nDns} placeholder="192.168.1.1, 8.8.8.8" disabled={net.busy} />
+          </label>
+        {:else}
+          <p class="muted small">DNS kommer fra DHCP-serveren. Vælg Fast IP for selv at angive DNS.</p>
+        {/if}
         <label>Værtsnavn <input bind:value={nHost} placeholder="scada" disabled={net.busy} /></label>
         <div class="row"><button class="primary" type="submit" disabled={netBusy || net.busy || !nIface}>Anvend netværksopsætning</button></div>
-        <p class="muted small">Opsætningen anvendes med det samme. Du har derefter {net.confirm_s} sekunder til at bekræfte fra den nye adresse — ellers gendannes den gamle automatisk, så du ikke låser dig ude.</p>
+        {#if dnsOnly}
+          <p class="muted small">Adresse og gateway er uændret: DNS og værtsnavn gemmes med det samme, uden at netkortet afbrydes.</p>
+        {:else}
+          <p class="muted small">Opsætningen anvendes med det samme. Du har derefter {net.confirm_s} sekunder til at bekræfte fra den nye adresse — ellers gendannes den gamle automatisk, så du ikke låser dig ude.</p>
+        {/if}
       </form>
     {/if}
   </section>

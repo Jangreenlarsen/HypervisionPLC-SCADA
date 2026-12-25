@@ -270,6 +270,8 @@ class NetworkService:
         caps = self.capabilities()
         if cfg["mode"] != "static" and not caps["dhcp_available"]:
             raise ServiceError(400, "Maskinen har ingen (understøttet) DHCP-klient — på ifupdown kræves dhcpcd (apt install dhcpcd-base). Vælg Fast IP, eller installér klienten (siden opdateres selv inden for et halvt minut)")
+        if cfg["mode"] != "static" and cfg["dns"] and caps["backend"] == "ifupdown":
+            raise ServiceError(400, "DNS: med DHCP kommer DNS fra DHCP-serveren på denne maskine — vælg Fast IP for selv at angive DNS")
         if self.status()["busy"]:
             raise ServiceError(409, "En netværksændring er allerede i gang")
         probes: list[str] = []

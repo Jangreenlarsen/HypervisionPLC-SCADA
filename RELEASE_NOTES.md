@@ -2,6 +2,12 @@
 
 ---
 
+## v6.51.3 — 2026-12-25 — DNS kan skiftes uden afbrydelse
+
+- **Netværk**: formularen starter nu med den opsætning, maskinen kører med. Før stod den på DHCP, og en DNS-ændring kunne derfor tage en server med fast IP af nettet.
+- Ændrer du kun DNS eller værtsnavn på en server med fast IP (ifupdown), gemmes det med det samme uden afbrydelse.
+- Fortrydes en netværksændring, gendannes DNS også. Skift fra fast IP til DHCP giver en advarsel.
+
 ## v6.51.2 — 2026-12-05 — Sikkerhedsopdatering af SSH-biblioteket
 
 - Biblioteket til backup over SFTP/SCP (paramiko) er opdateret til version 5.1, som lukker en kendt svaghed. Backup-destinationer virker som før.
