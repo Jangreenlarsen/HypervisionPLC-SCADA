@@ -215,9 +215,9 @@ class AssistTools:
             lines.append(f"Kvitteret af {clean(a['acked_by'], 40)} {ago(a.get('acked_at'), now)}")
         if a.get("kind") in ("state", "high", "low") and a.get("tag"):
             t = self.db_get_tag(a["tag"])
-            for label, field in (("Konsekvens", "alarm_consequence"), ("Foreskrevet handling", "alarm_action")):
-                if t and t.get(field):
-                    lines.append(f"{label}: {clean(t[field], 200)}")
+            for label, key in (("Konsekvens", "alarm_consequence"), ("Foreskrevet handling", "alarm_action")):
+                if t and t.get(key):
+                    lines.append(f"{label}: {clean(t[key], 200)}")
             if t and t.get("alarm_response_min") is not None:
                 lines.append(f"Svartid: {t['alarm_response_min']} min")
         return "\n".join(lines), a.get("tag") or None, f"{ALARM_HINTS.get(a.get('kind', ''), '')} {clean(a['message'], 120)}"
