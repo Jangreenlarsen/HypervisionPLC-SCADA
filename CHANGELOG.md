@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.3 build 0527] — 2026-12-25 — DNS kan skiftes uden at tage serveren af nettet
+
+Netværksformularen starter med maskinens faktiske opsætning i stedet for DHCP og advarer før skift fra fast IP til DHCP. `apply-config.sh` (ifupdown): en ren DNS-/værtsnavnsændring gemmes uden ifdown/ifup og uden bekræftelse, og kun `dns-nameservers` skiftes i filen; `resolv.conf` gemmes og gendannes ved fortryd, timeout og afbrud; DNS sammen med DHCP afvises. DHCP-vagtens opsætning følger med. `deploy/apply-config.sh`, `backend/app/services/netconfig.py`, `backend/app/services/sysconfig.py`, `frontend/src/lib/netForm.ts`, `frontend/src/pages/SystemConfig.svelte`, manualen og tests.
+
 ## [6.51.2 build 0526] — 2026-12-05 — OTA-testen: låste versioner, den gamle version selv udelukker, springes over
 
 CI's OTA-overgang installerer v6.29.0 med den nye låsefil som constraints; efter paramiko 5 (gammel kræver `paramiko<4`) kunne pip ikke løse det. Constraints filtreres nu mod den gamle versions `requirements.txt` (pip's packaging i et midlertidigt venv), så kun de modstridende pins udelades. `.github/ci/ota-test.sh`.

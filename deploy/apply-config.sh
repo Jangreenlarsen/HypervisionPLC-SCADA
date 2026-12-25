@@ -204,22 +204,67 @@ build_new_file() {
     mv "$NEWFILE.tmp" "$NEWFILE"
 }
 
+# resolv.conf gemmes før en ændring: DHCP-klienten kan overskrive eller tømme den, og ifup med fast IP skriver den ikke igen
+save_resolv() {
+    rm -f "$W/resolv.before"
+    if [ -f "$RESOLV" ] && [ ! -L "$RESOLV" ]; then
+        cat "$RESOLV" > "$W/resolv.before.tmp" && mv "$W/resolv.before.tmp" "$W/resolv.before" || log "resolv.conf kunne ikke gemmes"
+    fi
+}
+restore_resolv() {
+    [ -f "$W/resolv.before" ] || return 0
+    if [ -L "$RESOLV" ]; then log "DNS er ikke gendannet: $RESOLV er nu et symlink"; return 0; fi
+    if cat "$W/resolv.before" > "$RESOLV"; then rm -f "$W/resolv.before"; else log "DNS kunne ikke gendannes"; fi
+}
+
+# Er det kun DNS eller værtsnavn, der ændres? (fast IP i filen, og netkortet har allerede præcis adressen og gatewayen)
+# Så skal netkortet ikke ned, og der er intet at bekræfte: forbindelsen til maskinen berøres ikke.
+only_dns_change() {
+    [ "$MODE" = static ] && [ -n "$DNS" ] || return 1
+    { [ -f "$RESOLV" ] && [ ! -L "$RESOLV" ]; } || return 1      # styrer systemet selv DNS, skal ændringen gennem ifup
+    if grep -q '\\$' "$IFFILE"; then return 1; fi                  # fortsatte linjer: den almindelige vej
+    awk -v n="$IFACE" '/^[^ \t]/ && $1 == "iface" && $2 == n && $3 == "inet" { c++; if ($4 == "static") s++ } END { exit (c == 1 && s == 1) ? 0 : 1 }' "$IFFILE" || return 1
+    $IPCMD -4 addr show dev "$IFACE" 2>/dev/null | awk -v a="$IP/$PREFIX" '
+        { for (i = 1; i < NF; i++) if ($i == "inet") { n++; if ($(i + 1) == a && $0 !~ / dynamic( |$)/) f = 1 } }
+        END { exit (n == 1 && f) ? 0 : 1 }' || return 1
+    cur=$($IPCMD -4 route show default dev "$IFACE" 2>/dev/null | awk '/^default/ { for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }')
+    [ "$cur" = "$GATEWAY" ]
+}
+
+# Kun dns-nameservers skiftes i netkortets egen blok; alt andet (mtu, ruter, dns-search, post-up …) bevares linje for linje
+build_dns_file() {
+    awk -v IFN="$IFACE" -v DNS="$(printf '%s' "$DNS" | tr ',' ' ')" '
+        /^[^ \t#]/ { mine = ($1 == "iface" && $2 == IFN && $3 == "inet"); print; if (mine) print "    dns-nameservers " DNS; next }
+        mine && ($1 == "dns-nameservers" || $1 == "dns-nameserver") { next }
+        { print }
+    ' "$IFFILE" > "$NEWFILE.tmp" && mv "$NEWFILE.tmp" "$NEWFILE"
+}
+
+# DHCP-vagtens opsætning følger den gældende tilstand (ellers kan en gammel DHCP-tilstand blive ved med at lægge reserve-IP på)
+write_watchdog_if() {
+    { printf 'BACKEND=ifupdown\nMODE=%s\nIFACE=%s\nUUID=\nIP=%s\nPREFIX=%s\nGATEWAY=%s\nFALLBACK_AFTER=%s\n' \
+        "$MODE" "$IFACE" "$IP" "$PREFIX" "$GATEWAY" "$FALLBACK_AFTER"; } > "$W/watchdog.conf.tmp" && mv "$W/watchdog.conf.tmp" "$W/watchdog.conf"
+    rm -f "$W/watchdog.state"
+}
+
 restore_if() {
     log "Gendanner den gamle opsætning (ifupdown)"
     $IFRUN $TIMEOUT_CMD 60 $IFDOWN --force -i "$NEWFILE" "$IFACE" >> "$LOG" 2>&1
     $IFRUN $TIMEOUT_CMD 90 $IFUP -i "$IFFILE" "$IFACE" >> "$LOG" 2>&1
+    restore_resolv
 }
 
 # ifupdown: gør ændringen varig — sikkerhedskopi (de 3 nyeste beholdes), atomisk udskiftning, DNS i en almindelig resolv.conf
 finalize_if() {
+    DNS_SAVED=1
     bak="$IFFILE.hypervision-bak-$(date +%Y%m%d%H%M%S)"
     cp -p "$IFFILE" "$bak" || return 1
     cp -p "$IFFILE" "$IFFILE.hv-new" && cat "$NEWFILE" > "$IFFILE.hv-new" && mv "$IFFILE.hv-new" "$IFFILE" || return 1
-    rm -f "$W/ifupdown.state"     # ændringen er varig: --recover må ikke længere rulle den tilbage
+    rm -f "$W/ifupdown.state" "$W/resolv.before"     # ændringen er varig: --recover må ikke længere rulle den tilbage
     find "$(dirname "$IFFILE")" -maxdepth 1 -name "$(basename "$IFFILE").hypervision-bak-*" 2>/dev/null | sort -r | tail -n +4 | while read -r f; do rm -f "$f"; done
     if [ -n "$DNS" ] && [ -f "$RESOLV" ] && [ ! -L "$RESOLV" ]; then
         { grep -v '^nameserver' "$RESOLV" 2>/dev/null; for d in $(printf '%s' "$DNS" | tr ',' ' '); do printf 'nameserver %s\n' "$d"; done; } > "$W/resolv.tmp" \
-            && cat "$W/resolv.tmp" > "$RESOLV" || log "DNS kunne ikke skrives"
+            && cat "$W/resolv.tmp" > "$RESOLV" || { DNS_SAVED=0; log "DNS kunne ikke skrives"; }
         rm -f "$W/resolv.tmp"
     elif [ -n "$DNS" ]; then
         log "DNS er ikke ændret: $RESOLV styres af systemet (symlink)"
@@ -394,11 +439,28 @@ if [ "$BACKEND" = ifupdown ]; then
     { [ -f "$IFFILE" ] && [ ! -L "$IFFILE" ]; } || fail "Netværksfilen findes ikke eller er et symlink"
     check_if_file || fail "Netværksfilen har et format, der ikke kan omskrives sikkert (CRLF, indrykkede nøgleord eller ukendte linjer) — ret den selv"
     iface_exists || fail "Netkortets opsætning står ikke i netværksfilen (fx i interfaces.d) — ændringen er afvist"
+    if [ "$MODE" != static ] && [ -n "$DNS" ]; then
+        fail "Med DHCP kommer DNS fra DHCP-serveren på denne maskine — vælg Fast IP for selv at angive DNS"
+    fi
+    # Rester efter et strømsvigt midt i en ændring: den gamle netværksfil gælder igen, men DNS kan være overskrevet — gendan den først
+    rm -f "$W/ifupdown.state"
+    restore_resolv
+    if only_dns_change; then
+        build_dns_file || fail "Den nye netværksfil kunne ikke bygges"
+        log "Anmodet af $BY: kun DNS/værtsnavn dns=$DNS host=$HOSTNAME_NEW iface=$IFACE (netkortet røres ikke)"
+        finalize_if || fail "Ændringen kunne ikke gemmes varigt — netkortet er ikke rørt"
+        [ "$DNS_SAVED" = 1 ] || fail "DNS kunne ikke skrives i $RESOLV — netkortet er ikke rørt, men netværksfilen har den nye DNS"
+        status confirmed "DNS og værtsnavn er gemt — netkortet blev ikke afbrudt"
+        write_watchdog_if
+        apply_hostname
+        exit 0
+    fi
     build_new_file || fail "Den nye netværksfil kunne ikke bygges"
     printf 'iface_changed=%s\n' "$IFACE" > "$W/ifupdown.state"
     log "Anmodet af $BY: $MODE ip=$IP/$PREFIX gw=$GATEWAY dns=$DNS host=$HOSTNAME_NEW iface=$IFACE (ifupdown)"
 
     status applying "Anvender netværksopsætningen"
+    save_resolv
     $IFRUN $TIMEOUT_CMD 60 $IFDOWN --force -i "$IFFILE" "$IFACE" >> "$LOG" 2>&1 || log "ifdown meldte fejl (fortsætter)"
     if ! $IFRUN $TIMEOUT_CMD 90 $IFUP -i "$NEWFILE" "$IFACE" >> "$LOG" 2>&1; then
         restore_if; status failed "Netkortet kunne ikke komme op med den nye opsætning — den gamle er gendannet"; exit 1
@@ -415,9 +477,8 @@ if [ "$BACKEND" = ifupdown ]; then
                 log "Kunne ikke gemme varigt"; restore_if; status failed "Ændringen kunne ikke gemmes varigt — den gamle opsætning er gendannet"; exit 1
             fi
             apply_hostname
-            { printf 'BACKEND=ifupdown\nMODE=%s\nIFACE=%s\nUUID=\nIP=%s\nPREFIX=%s\nGATEWAY=%s\nFALLBACK_AFTER=%s\n' \
-                "$MODE" "$IFACE" "$IP" "$PREFIX" "$GATEWAY" "$FALLBACK_AFTER"; } > "$W/watchdog.conf.tmp" && mv "$W/watchdog.conf.tmp" "$W/watchdog.conf"
-            rm -f "$W/watchdog.state" "$W/ifupdown.state"
+            write_watchdog_if
+            rm -f "$W/ifupdown.state"
             log "Bekræftet og gemt"
             status confirmed "Netværksopsætningen er bekræftet og gemt"
             exit 0

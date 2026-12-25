@@ -15,7 +15,7 @@ IP_ADDR = json.dumps([
      "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8}]},
     {"ifname": "eth0", "flags": ["UP"], "address": "dc:a6:32:01:02:03", "operstate": "UP",
      "addr_info": [{"family": "inet", "local": "10.1.1.31", "prefixlen": 24},
-                   {"family": "inet", "local": "192.168.100.10", "prefixlen": 24},
+                   {"family": "inet", "local": "192.168.100.10", "prefixlen": 24, "dynamic": True},
                    {"family": "inet6", "local": "fe80::1", "prefixlen": 64}]},
 ])
 IP_ROUTE = json.dumps([{"dst": "10.1.1.0/24", "dev": "eth0"}, {"dst": "default", "gateway": "10.1.1.1", "dev": "eth0"}])
@@ -25,7 +25,8 @@ def test_parse_ip_addr_springer_loopback_og_ipv6_over():
     nics = sysconfig.parse_ip_addr(IP_ADDR)
     assert [n["name"] for n in nics] == ["eth0"]
     assert nics[0]["state"] == "up" and nics[0]["mac"] == "dc:a6:32:01:02:03"
-    assert nics[0]["addresses"] == [{"ip": "10.1.1.31", "prefix": 24}, {"ip": "192.168.100.10", "prefix": 24}]
+    assert nics[0]["addresses"] == [{"ip": "10.1.1.31", "prefix": 24, "dynamic": False},
+                                    {"ip": "192.168.100.10", "prefix": 24, "dynamic": True}]
 
 
 def test_parse_default_route():

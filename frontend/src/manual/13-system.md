@@ -281,7 +281,7 @@ Står der endnu en reverse proxy foran maskinen, fx i en DMZ, skal dens adresse 
 
 ![Netværk: netkort, fast IP eller DHCP, gateway, DNS og værtsnavn](../../public/manual/netvaerk.png)
 
-Nederst på siden kan du sætte maskinens netværk. Vælg **netkort** og **tilstand**:
+Nederst på siden kan du sætte maskinens netværk. Formularen starter med den tilstand, maskinen kører med nu. Vælg **netkort** og **tilstand**:
 
 | Tilstand | Betydning |
 | --- | --- |
@@ -300,7 +300,7 @@ Alle felter kontrolleres (gyldig adresse, gateway i samme subnet, højst 3 DNS-s
 
 > **Understøttede netværkssystemer:** *NetworkManager* (Raspberry Pi OS) og *ifupdown* (`/etc/network/interfaces` — Debian/Ubuntu-servere og VM'er, fx på en ESXi-server). Installationen (`sh deploy/install.sh`, som en OTA-opdatering også kører) finder selv ud af hvilket, og siden viser det. Mangler begge, eller er installationen ikke kørt, viser siden en besked, der siger **hvad** der mangler, i stedet for formularen.
 >
-> **ifupdown:** ændringen prøves uden at røre `/etc/network/interfaces`, og filen skrives først, når du har bekræftet (der laves en sikkerhedskopi `interfaces.hypervision-bak-…`; de 3 nyeste beholdes). Kun netkortets egen `iface`-blok i hovedfilen ændres — står den i `interfaces.d`, afvises ændringen. **DHCP** kræver DHCP-klienten **dhcpcd** (`apt install dhcpcd-base`): den prøver uden ende og giver adresserne en levetid, som DHCP-vagten bruger. Mangler den, er kun *Fast IP* valgbar. Egen DNS i DHCP-tilstandene kan blive overskrevet af DHCP-klienten ved næste fornyelse — brug *Fast IP*, hvis DNS skal ligge fast. DNS skrives i `/etc/resolv.conf`, hvis den er en almindelig fil (er den et symlink, styrer systemet den selv, og den røres ikke).
+> **ifupdown:** ændringen prøves uden at røre `/etc/network/interfaces`, og filen skrives først, når du har bekræftet (der laves en sikkerhedskopi `interfaces.hypervision-bak-…`; de 3 nyeste beholdes). Kun netkortets egen `iface`-blok i hovedfilen ændres — står den i `interfaces.d`, afvises ændringen. **DHCP** kræver DHCP-klienten **dhcpcd** (`apt install dhcpcd-base`): den prøver uden ende og giver adresserne en levetid, som DHCP-vagten bruger. Mangler den, er kun *Fast IP* valgbar. Med DHCP kommer DNS altid fra DHCP-serveren, og feltet er skjult — vælg *Fast IP* for selv at angive DNS. **Ændrer du kun DNS eller værtsnavn** på en maskine med fast IP, gemmes det med det samme: netkortet afbrydes ikke, og der er intet at bekræfte. Gendannes den gamle opsætning, gendannes DNS også. DNS skrives i `/etc/resolv.conf`, hvis den er en almindelig fil (er den et symlink, styrer systemet den selv, og den røres ikke).
 
 Flytning af hele datamappen (databasen med tags, tegninger og brugere) understøttes ikke; det er trend-databasen, der fylder og skriver mest.
 

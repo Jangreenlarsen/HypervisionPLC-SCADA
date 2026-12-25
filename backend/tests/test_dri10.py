@@ -80,7 +80,7 @@ def test_dhcp_gateway_is_found_from_the_default_route(net):
 @needs_sh
 def test_static_without_gateway_skips_the_gateway_checks(net):
     tmp, env = net
-    c = run_to_wait(tmp, env, GATEWAY="")
+    c = run_to_wait(tmp, env, IP="10.1.1.51", GATEWAY="")      # en ny adresse (ellers er det en ren DNS-ændring uden kontrol)
     assert c["gateway"] == "" and c["gateway_source"] == "none" and c["arp"] == "skipped" and c["ok"] is True
 
 
