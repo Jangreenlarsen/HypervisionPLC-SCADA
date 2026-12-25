@@ -2,6 +2,10 @@
 
 ---
 
+## v6.51.4 — 2026-12-25 — Teknisk genudgivelse
+
+- Samme indhold som v6.51.3, som ikke nåede at blive udgivet.
+
 ## v6.51.3 — 2026-12-25 — DNS kan skiftes uden afbrydelse
 
 - **Netværk**: formularen starter nu med den opsætning, maskinen kører med. Før stod den på DHCP, og en DNS-ændring kunne derfor tage en server med fast IP af nettet.

@@ -4,6 +4,10 @@ Nyeste øverst. Format: `## [version build NNNN] — YYYY-MM-DD — beskrivelse`
 
 ---
 
+## [6.51.4 build 0528] — 2026-12-25 — Omdøbt løkkevariabel, så CI's nyere ruff godkender koden
+
+ruff 0.17.8 i CI afviste en gammel linje (F402: `field` skyggede for importen fra dataclasses), så v6.51.3 blev aldrig udgivet på GitHub. Variablen hedder nu `key`; ingen ændring i, hvad programmet gør. Berørte filer: `backend/app/services/assist_tools.py`, `version.json`.
+
 ## [6.51.3 build 0527] — 2026-12-25 — DNS kan skiftes uden at tage serveren af nettet
 
 Netværksformularen starter med maskinens faktiske opsætning i stedet for DHCP og advarer før skift fra fast IP til DHCP. `apply-config.sh` (ifupdown): en ren DNS-/værtsnavnsændring gemmes uden ifdown/ifup og uden bekræftelse, og kun `dns-nameservers` skiftes i filen; `resolv.conf` gemmes og gendannes ved fortryd, timeout og afbrud; DNS sammen med DHCP afvises. DHCP-vagtens opsætning følger med. `deploy/apply-config.sh`, `backend/app/services/netconfig.py`, `backend/app/services/sysconfig.py`, `frontend/src/lib/netForm.ts`, `frontend/src/pages/SystemConfig.svelte`, manualen og tests.
